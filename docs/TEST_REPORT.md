@@ -1,6 +1,7 @@
 # VideoNormalizer 验证报告
 
 日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.2.0
+仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
 

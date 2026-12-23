@@ -2,6 +2,8 @@
 
 MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或目录，预览规范命名前后对比，确认后执行重命名并可回滚。
 
+GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
+
 ## 特性（v0.2.0 已实现）
 
 - 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
