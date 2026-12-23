@@ -1,0 +1,10 @@
+
+.vn-apppage[data-v-26e79741] {
+  width: 100%;
+  min-width: 0;
+  padding: 18px 20px 24px;
+}
+@media (max-width: 640px) {
+.vn-apppage[data-v-26e79741] { padding: 10px 10px 18px;
+}
+}

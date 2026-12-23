@@ -1,0 +1,1349 @@
+"""VideoNormalizer —— MoviePilot V3「视频规范命名」插件。
+
+本模块是插件主类与全部 HTTP API。命名、ffprobe、provenance 三段纯逻辑分别在
+同目录的 ``naming.py`` / ``probe.py`` / ``provenance.py`` 中（只依赖标准库）。
+
+接口契约见 ``docs/API_CONTRACT.md``：
+完整 URL = ``/api/v1/plugin/VideoNormalizer/<path>``，全部 ``auth="bear"``。
+所有接口统一返回 ``{"success": bool, "message": str, "data": ...}``，
+出错时捕获异常并返回中文 message，不向 UI 抛裸 500。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+import uuid
+from collections.abc import Mapping
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+try:  # FastAPI 是 MoviePilot 宿主的依赖；单元测试环境可能没有。
+    from fastapi import Request
+except Exception:  # pragma: no cover - 仅本地隔离测试时
+    Request = Any  # type: ignore
+
+from app.chain.media import MediaChain
+from app.schemas.types import MediaSource, MediaType
+from app.sdk.media import MediaInfo, MetaInfoPath
+from app.sdk.plugin import _PluginBase
+
+try:
+    from app.sdk.logging import logger
+except Exception:  # pragma: no cover - 仅本地隔离测试时
+    import logging as _logging
+
+    logger = _logging.getLogger("videonormalizer")
+
+from . import naming as naming_mod
+from . import probe as probe_mod
+from . import provenance as provenance_mod
+
+__all__ = ["VideoNormalizer"]
+
+DEFAULT_ALLOWED_ROOTS: List[str] = [
+    "/mnt/user/media/影视库",
+    "/mnt/user/media/downloads/pending_scrape",
+]
+
+HISTORY_KEY = "video_normalizer_history"
+HISTORY_MAX = 200
+PREVIEW_TTL_SECONDS = 1800
+PREVIEW_CACHE_MAX = 2000
+
+BATCH_PROBE_PLACEHOLDER: Dict[str, Any] = {"ok": False, "error": "批量预览未探测"}
+
+_FALLBACK_MEDIA_EXTS = frozenset(
+    {
+        ".strm",
+        ".mkv",
+        ".mp4",
+        ".m4v",
+        ".avi",
+        ".mov",
+        ".wmv",
+        ".flv",
+        ".webm",
+        ".ts",
+        ".m2ts",
+        ".mts",
+        ".mpg",
+        ".mpeg",
+        ".rmvb",
+        ".rm",
+        ".iso",
+        ".vob",
+        ".asf",
+        ".3gp",
+        ".ogm",
+        ".mpv",
+    }
+)
+
+
+# ---------------------------------------------------------------------------
+# 通用小工具
+# ---------------------------------------------------------------------------
+
+
+def _ok(data: Any = None, message: str = "") -> Dict[str, Any]:
+    return {"success": True, "message": message or "", "data": data}
+
+
+def _fail(message: str) -> Dict[str, Any]:
+    return {"success": False, "message": message, "data": None}
+
+
+def _now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    return str(value).strip()
+
+
+def _opt_text(value: Any) -> Optional[str]:
+    text = _as_text(value)
+    return text or None
+
+
+def _to_int(value: Any) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    text = str(value).strip()
+    if re.fullmatch(r"[+-]?\d+", text):
+        try:
+            return int(text)
+        except ValueError:
+            return None
+    return None
+
+
+def _get(obj: Any, key: str, default: Any = None) -> Any:
+    """从 dict 或对象里取一个属性（兼容测试里的 dict 快照）。"""
+    if obj is None:
+        return default
+    if isinstance(obj, Mapping):
+        return obj.get(key, default)
+    try:
+        return getattr(obj, key, default)
+    except Exception:
+        return default
+
+
+def _first(obj: Any, *names: str) -> Any:
+    for name in names:
+        value = _get(obj, name, None)
+        if value is not None and value != "":
+            return value
+    return None
+
+
+def _enum_text(value: Any) -> Optional[str]:
+    """把 MediaSource / MediaType 之类的枚举转成可 JSON 的字符串。"""
+    if value is None:
+        return None
+    inner = getattr(value, "value", None)
+    if isinstance(inner, str):
+        return str(inner)
+    if inner is not None:
+        return str(inner)
+    if isinstance(value, str):
+        return str(value)
+    return str(value)
+
+
+def _media_type_label(value: Any) -> str:
+    """MediaType 枚举 → 中文“电影 / 电视剧”（稳妥处理枚举/字符串/None）。"""
+    if value is None:
+        return ""
+    raw_candidates: List[str] = []
+    for attr in ("value", "name"):
+        try:
+            v = getattr(value, attr, None)
+        except Exception:
+            v = None
+        if isinstance(v, str) and v.strip():
+            raw_candidates.append(v.strip())
+    raw_candidates.append(str(value))
+
+    for raw in raw_candidates:
+        low = raw.strip().lower()
+        if (
+            "电视剧" in raw
+            or "剧集" in raw
+            or low in {"tv", "tvshow", "tv_show", "tvseries", "tv_series", "series"}
+        ):
+            return "电视剧"
+        if "电影" in raw or low in {"movie", "movies", "film"}:
+            return "电影"
+    return raw_candidates[0] if raw_candidates else str(value)
+
+
+def _normalise_allowed_roots(value: Any) -> List[str]:
+    """配置里的 allowed_roots 既可能是 list，也可能是多行/逗号分隔字符串。"""
+    raw_items: List[Any]
+    if value is None:
+        raw_items = list(DEFAULT_ALLOWED_ROOTS)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            raw_items = []
+        elif text.startswith("["):
+            try:
+                parsed = json.loads(text)
+                raw_items = parsed if isinstance(parsed, list) else [text]
+            except Exception:
+                raw_items = re.split(r"[\r\n,，]+", text)
+        else:
+            raw_items = re.split(r"[\r\n,，]+", text)
+    elif isinstance(value, (list, tuple, set)):
+        raw_items = list(value)
+    else:
+        raw_items = [value]
+
+    out: List[str] = []
+    seen: set = set()
+    for item in raw_items:
+        text = _as_text(item).strip().strip('"').strip("'")
+        if not text:
+            continue
+        # 保留用户写的原始绝对路径（不在这里 resolve，避免 Windows 下改写 /mnt/...）。
+        normalized = text.rstrip("/\\") or text
+        if normalized not in seen:
+            seen.add(normalized)
+            out.append(normalized)
+    return out
+
+
+def _get_media_exts() -> frozenset:
+    """优先用宿主 settings.RMT_MEDIAEXT，补上内置兜底列表。"""
+    exts = set(_FALLBACK_MEDIA_EXTS)
+    try:
+        from app.sdk.config import settings
+
+        raw = getattr(settings, "RMT_MEDIAEXT", None) or []
+        for suffix in raw:
+            text = str(suffix).strip().lower()
+            if not text:
+                continue
+            if not text.startswith("."):
+                text = "." + text
+            exts.add(text)
+    except Exception:
+        pass
+    return frozenset(exts)
+
+
+def _is_media_path(path: Path) -> bool:
+    try:
+        return path.suffix.lower() in _get_media_exts()
+    except Exception:
+        return path.suffix.lower() in _FALLBACK_MEDIA_EXTS
+
+
+def _summarize(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    summary: Dict[str, Any] = {
+        "total": len(items),
+        "ready": 0,
+        "unrecognized": 0,
+        "error": 0,
+        "same": 0,
+        "warning_count": 0,
+    }
+    for item in items:
+        status = item.get("status")
+        if status in summary and status not in ("total", "warning_count"):
+            summary[status] += 1
+        summary["warning_count"] += len(item.get("warnings") or [])
+    return summary
+
+
+# ---------------------------------------------------------------------------
+# 识别结果 / MetaInfoPath 快照
+# ---------------------------------------------------------------------------
+
+
+def _meta_snapshot(meta: Any) -> Dict[str, Any]:
+    """把 MetaInfoPath 的解析结果安全转成 JSON（缺失的给出 None / ""）。"""
+    if meta is None:
+        return {}
+    return {
+        "name": _as_text(_first(meta, "name", "cn_name")),
+        "year": _as_text(_get(meta, "year", "")),
+        "begin_season": _to_int(_first(meta, "begin_season", "season")),
+        "begin_episode": _to_int(_first(meta, "begin_episode", "episode")),
+        "end_season": _to_int(_get(meta, "end_season")),
+        "end_episode": _to_int(_get(meta, "end_episode")),
+        "season_episode": _as_text(_get(meta, "season_episode", "")),
+        "resource_type": _as_text(_get(meta, "resource_type", "")),
+        "resource_pix": _as_text(_get(meta, "resource_pix", "")),
+        "resource_effect": _as_text(_get(meta, "resource_effect", "")),
+        "video_encode": _as_text(_get(meta, "video_encode", "")),
+        "video_bit": _as_text(_get(meta, "video_bit", "")),
+        "audio_encode": _as_text(_get(meta, "audio_encode", "")),
+        "fps": _as_text(_get(meta, "fps", "")),
+        "web_source": _as_text(_get(meta, "web_source", "")),
+        "resource_team": _as_text(_get(meta, "resource_team", "")),
+        "type": _media_type_label(_get(meta, "type")),
+    }
+
+
+_FILENAME_PROBE_KEYS = frozenset(
+    {
+        "resolution",
+        "video_codec",
+        "video_bit",
+        "effect",
+        "fps",
+        "audio_codec",
+        "audio_channels",
+        "audio_count",
+    }
+)
+
+
+def _codec_label_from_name(raw: str) -> str:
+    """把 MetaInfoPath 从文件名解析出的 video_encode 归一成编码大类。"""
+    text = raw.strip()
+    if not text:
+        return ""
+    low = text.lower()
+    if "265" in low or "hevc" in low:
+        return "H265"
+    if "264" in low or "avc" in low:
+        return "H264"
+    if "av1" in low:
+        return "AV1"
+    if "vp9" in low:
+        return "VP9"
+    return text
+
+
+def _probe_from_meta(meta: Any) -> Dict[str, Any]:
+    """目录批量预览的轻量兜底：用 MetaInfoPath 从原文件名解析出的技术字段。
+
+    这不是 ffprobe 的真实流信息，仅用于批量目录预览时仍能给出较完整的建议名。
+    单文件预览会重新用 ffprobe 校准，并把来源标回 ffprobe。
+    """
+    if meta is None:
+        return {}
+
+    pix = _as_text(_get(meta, "resource_pix"))
+    video_encode = _as_text(_get(meta, "video_encode"))
+    video_bit = _as_text(_get(meta, "video_bit"))
+    if not video_bit and video_encode:
+        m = re.search(r"(\d{1,2})\s*bit", video_encode, re.IGNORECASE)
+        if m:
+            video_bit = m.group(1) + "bit"
+
+    audio_encode = _as_text(_get(meta, "audio_encode"))
+    audio_codec = ""
+    audio_channels = ""
+    audio_count: Optional[int] = None
+    if audio_encode:
+        m = re.search(r"(\d+)\s*Audios?\b", audio_encode, re.IGNORECASE)
+        if m:
+            audio_count = _to_int(m.group(1))
+            audio_encode = (audio_encode[: m.start()] + audio_encode[m.end() :]).strip()
+        m = re.search(r"(?<!\d)(\d\.\d)(?!\d)", audio_encode)
+        if m:
+            audio_channels = m.group(1)
+            audio_codec = (audio_encode[: m.start()] + " " + audio_encode[m.end() :]).strip()
+        else:
+            audio_codec = audio_encode.strip()
+        audio_codec = re.sub(r"\s+", " ", audio_codec).strip()
+
+    result: Dict[str, Any] = {
+        "ok": True,
+        "error": None,
+        "source": "filename",
+        "_from_filename": True,
+        "video_format": pix,
+        "video_codec": _codec_label_from_name(video_encode),
+        "video_bit": video_bit,
+        "effects": _as_text(_get(meta, "resource_effect")),
+        "fps": _get(meta, "fps"),
+        "audio_codec": audio_codec,
+        "audio_channels": audio_channels,
+        "atmos": "atmos" in audio_encode.lower() or "全景声" in audio_encode,
+        "audio_count": audio_count,
+    }
+    return result
+
+
+def _recognized_dict(media: Any, meta: Any) -> Optional[Dict[str, Any]]:
+    """把 MediaInfo + MetaInfoPath 归一成 API 契约里的 recognized 结构。"""
+    if media is None:
+        return None
+
+    title = _as_text(_get(media, "title")) or _as_text(_get(meta, "name"))
+    year = _as_text(_get(media, "year")) or _as_text(_get(meta, "year"))
+    tmdb_id = _to_int(_get(media, "tmdb_id"))
+    if tmdb_id is None:
+        tmdb_id = _to_int(_get(media, "tmdbid"))
+    imdb_id = _opt_text(_get(media, "imdb_id"))
+
+    media_source = _enum_text(_get(media, "media_source"))
+    media_id = _opt_text(_get(media, "media_id"))
+    if not media_id and tmdb_id is not None and (media_source is None):
+        media_source = "themoviedb"
+        media_id = str(tmdb_id)
+
+    season = _to_int(_first(meta, "begin_season", "season"))
+    if season is None:
+        season = _to_int(_get(media, "season"))
+    episode = _to_int(_first(meta, "begin_episode", "episode"))
+    if episode is None:
+        episode = _to_int(_get(media, "episode"))
+
+    season_episode = re.sub(r"\s+", "", _as_text(_get(meta, "season_episode", ""))).upper()
+    if not season_episode and season is not None and episode is not None:
+        end_episode = _to_int(_get(meta, "end_episode"))
+        episode_value: Any = episode
+        if end_episode is not None and end_episode != episode:
+            episode_value = "%s-%s" % (episode, end_episode)
+        season_episode = naming_mod.format_episode(season, episode_value)
+
+    return {
+        "title": title,
+        "en_title": _as_text(_get(media, "en_title")),
+        "original_title": _as_text(_get(media, "original_title")),
+        "original_language": _as_text(_get(media, "original_language")),
+        "year": year,
+        "type": _media_type_label(_get(media, "type")) or _media_type_label(_get(meta, "type")),
+        "tmdb_id": tmdb_id,
+        "imdb_id": imdb_id,
+        "media_source": media_source,
+        "media_id": media_id,
+        "season": season,
+        "episode": episode,
+        "season_episode": season_episode,
+        "poster_path": _as_text(_get(media, "poster_path")),
+        "overview": _as_text(_get(media, "overview")),
+    }
+
+
+def _candidate_dict(candidate: Any) -> Dict[str, Any]:
+    """候选媒体 → 前端候选项（API_CONTRACT /candidates）。"""
+    return {
+        "media_source": _enum_text(_get(candidate, "media_source")),
+        "media_id": _opt_text(_get(candidate, "media_id")),
+        "tmdb_id": _to_int(_get(candidate, "tmdb_id")),
+        "title": _as_text(_get(candidate, "title")),
+        "en_title": _as_text(_get(candidate, "en_title")),
+        "original_title": _as_text(_get(candidate, "original_title")),
+        "year": _as_text(_get(candidate, "year")),
+        "type": _media_type_label(_get(candidate, "type")),
+        # 兼容一些前端习惯；非契约必需字段。
+        "name": _as_text(_get(candidate, "title")) or _as_text(_get(candidate, "name")),
+        "poster_path": _as_text(_get(candidate, "poster_path")),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 插件主类
+# ---------------------------------------------------------------------------
+
+
+class VideoNormalizer(_PluginBase):
+    """手动选择文件/目录 → 识别 → 预览 → 确认改名 → 历史与回滚。"""
+
+    plugin_name = "视频规范命名"
+    plugin_desc = "手动选择文件或目录，按统一规范预览改名前后的字段与来源，确认后执行规范化重命名。"
+    plugin_icon = (
+        "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
+        "refs/heads/main/icons/ffmpeg.png"
+    )
+    plugin_version = "0.2.0"
+    plugin_author = "johnn"
+    author_url = "https://github.com/johnn"
+    plugin_config_prefix = "videonormalizer_"
+    plugin_order = 50
+    auth_level = 1
+
+    # ------------------------------------------------------------------
+    # 生命周期与配置
+    # ------------------------------------------------------------------
+
+    def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
+        cfg = config if isinstance(config, dict) else {}
+        self._enabled = bool(cfg.get("enabled", False))
+        self._allowed_roots = _normalise_allowed_roots(cfg.get("allowed_roots"))
+        if not isinstance(getattr(self, "_preview_cache", None), dict):
+            self._preview_cache = {}
+        self._prune_preview_cache()
+
+    def get_state(self) -> bool:
+        return bool(getattr(self, "_enabled", False))
+
+    def stop_service(self) -> None:
+        cache = getattr(self, "_preview_cache", None)
+        if isinstance(cache, dict):
+            cache.clear()
+
+    @staticmethod
+    def get_render_mode() -> Tuple[str, Optional[str]]:
+        """Vue 联邦模式：前端产物位于 plugins.v3/videonormalizer/dist/assets。"""
+        return "vue", "dist/assets"
+
+    def get_form(self) -> Tuple[Optional[List[Dict[str, Any]]], Dict[str, Any]]:
+        # Vue 模式下不需要 Vuetify JSON 表单，只要返回默认配置模型。
+        return None, {
+            "enabled": self.get_state(),
+            "allowed_roots": self._allowed_roots_list(),
+        }
+
+    def get_page(self) -> Optional[List[Dict[str, Any]]]:
+        return []
+
+    def get_sidebar_nav(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "nav_key": "main",
+                "title": self.plugin_name,
+                "icon": "mdi-rename-box",
+                "section": "organize",
+                "permission": "manage",
+                "order": 70,
+            }
+        ]
+
+    def get_api(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "path": "/config",
+                "endpoint": self.api_config,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取插件启用状态与允许的根目录",
+            },
+            {
+                "path": "/roots",
+                "endpoint": self.api_roots,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "列出允许操作的根目录",
+            },
+            {
+                "path": "/browse",
+                "endpoint": self.api_browse,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "浏览允许根目录下的目录与媒体文件",
+            },
+            {
+                "path": "/preview",
+                "endpoint": self.api_preview,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "预览单个文件或目录的规范命名结果",
+            },
+            {
+                "path": "/candidates",
+                "endpoint": self.api_candidates,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "搜索并返回候选媒体",
+            },
+            {
+                "path": "/rename",
+                "endpoint": self.api_rename,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "按预览 token 执行同目录改名",
+            },
+            {
+                "path": "/history",
+                "endpoint": self.api_history,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "查看改名历史（新在前）",
+            },
+            {
+                "path": "/rollback",
+                "endpoint": self.api_rollback,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "按历史记录 id 回滚一次改名",
+            },
+        ]
+
+    # ------------------------------------------------------------------
+    # 路径白名单 / 根目录 / 浏览
+    # ------------------------------------------------------------------
+
+    def _allowed_roots_list(self) -> List[str]:
+        roots = getattr(self, "_allowed_roots", None)
+        if roots is None:
+            return list(DEFAULT_ALLOWED_ROOTS)
+        return list(roots)
+
+    def _resolve_allowed(self, raw_path: Any) -> Path:
+        """把用户路径 resolve 后校验必须在 allowed_roots 内，否则抛 ValueError。"""
+        text = _as_text(raw_path)
+        if not text:
+            raise ValueError("路径不能为空")
+        try:
+            path = Path(text).expanduser()
+        except Exception as exc:
+            raise ValueError("路径格式无效：%s" % exc)
+        if not path.is_absolute():
+            raise ValueError("必须使用绝对路径")
+        try:
+            resolved = path.resolve()
+        except Exception as exc:
+            raise ValueError("无法解析路径：%s" % exc)
+
+        for root in self._allowed_roots_list():
+            try:
+                root_path = Path(root).expanduser().resolve()
+            except Exception:
+                continue
+            try:
+                if resolved == root_path or resolved.is_relative_to(root_path):
+                    return resolved
+            except Exception:
+                continue
+        raise ValueError("路径不在允许的根目录内：%s" % resolved)
+
+    def _entry_info(self, entry: Path) -> Dict[str, Any]:
+        is_dir = False
+        is_file = False
+        try:
+            is_dir = entry.is_dir()
+            is_file = entry.is_file()
+        except OSError:
+            pass
+        size: Optional[int] = None
+        if is_file:
+            try:
+                size = entry.stat().st_size
+            except OSError:
+                size = None
+        return {
+            "name": entry.name,
+            "path": str(entry),
+            "type": "dir" if is_dir else "file",
+            "is_media": bool(is_file and _is_media_path(entry)),
+            "size": size,
+        }
+
+    async def api_config(self) -> Dict[str, Any]:
+        try:
+            return _ok(
+                {
+                    "enabled": self.get_state(),
+                    "allowed_roots": self._allowed_roots_list(),
+                }
+            )
+        except Exception as exc:  # pragma: no cover - 防御
+            logger.exception("VideoNormalizer /config 失败: %s", exc)
+            return _fail("读取配置失败：%s" % exc)
+
+    async def api_roots(self) -> Dict[str, Any]:
+        try:
+            return _ok({"roots": self._allowed_roots_list()})
+        except Exception as exc:  # pragma: no cover
+            logger.exception("VideoNormalizer /roots 失败: %s", exc)
+            return _fail("读取根目录失败：%s" % exc)
+
+    async def api_browse(self, path: Optional[str] = None) -> Dict[str, Any]:
+        try:
+            if not path:
+                entries = [self._entry_info(Path(root)) for root in self._allowed_roots_list()]
+                entries.sort(key=lambda e: (0 if e["type"] == "dir" else 1, e["name"].lower()))
+                return _ok(
+                    {
+                        "path": None,
+                        "parent": None,
+                        "entries": entries,
+                        "roots": self._allowed_roots_list(),
+                        "truncated": False,
+                    }
+                )
+
+            directory = self._resolve_allowed(path)
+            if not directory.exists():
+                return _fail("路径不存在：%s" % directory)
+            if not directory.is_dir():
+                return _fail("不是目录：%s" % directory)
+
+            all_entries: List[Dict[str, Any]] = []
+            try:
+                for entry in directory.iterdir():
+                    try:
+                        all_entries.append(self._entry_info(entry))
+                    except OSError:
+                        continue
+            except OSError as exc:
+                return _fail("无法读取目录：%s" % exc)
+
+            all_entries.sort(key=lambda e: (0 if e["type"] == "dir" else 1, e["name"].lower()))
+            truncated = len(all_entries) > 500
+            entries = all_entries[:500]
+
+            parent: Optional[str] = None
+            try:
+                parent_path = directory.parent.resolve()
+                for root in self._allowed_roots_list():
+                    root_path = Path(root).expanduser().resolve()
+                    if parent_path == root_path or parent_path.is_relative_to(root_path):
+                        parent = str(parent_path)
+                        break
+            except Exception:
+                parent = None
+
+            return _ok(
+                {
+                    "path": str(directory),
+                    "parent": parent,
+                    "entries": entries,
+                    "roots": self._allowed_roots_list(),
+                    "truncated": truncated,
+                }
+            )
+        except ValueError as exc:
+            return _fail(str(exc))
+        except Exception as exc:
+            logger.exception("VideoNormalizer /browse 失败: %s", exc)
+            return _fail("浏览目录失败：%s" % exc)
+
+    # ------------------------------------------------------------------
+    # preview token 缓存
+    # ------------------------------------------------------------------
+
+    def _cache(self) -> Dict[str, Dict[str, Any]]:
+        cache = getattr(self, "_preview_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._preview_cache = cache
+        return cache
+
+    def _prune_preview_cache(self) -> None:
+        cache = self._cache()
+        now = time.time()
+        expired = [
+            key
+            for key, value in cache.items()
+            if now - float(value.get("created_at") or 0) > PREVIEW_TTL_SECONDS
+        ]
+        for key in expired:
+            cache.pop(key, None)
+        if len(cache) > PREVIEW_CACHE_MAX:
+            ordered = sorted(cache.items(), key=lambda kv: kv[1].get("created_at") or 0)
+            for key, _ in ordered[: len(cache) - PREVIEW_CACHE_MAX]:
+                cache.pop(key, None)
+
+    def _issue_preview_token(
+        self, item: Dict[str, Any], recognized: Dict[str, Any]
+    ) -> str:
+        cache = self._cache()
+        self._prune_preview_cache()
+        token = uuid.uuid4().hex
+        cache[token] = {
+            "created_at": time.time(),
+            "path": item.get("path"),
+            "old_name": item.get("old_name"),
+            "new_name": item.get("new_name"),
+            "new_path": item.get("new_path"),
+            "title": recognized.get("title") or "",
+            "tmdb_id": recognized.get("tmdb_id"),
+            "media_source": recognized.get("media_source"),
+            "media_id": recognized.get("media_id"),
+            "year": recognized.get("year") or "",
+            "media_type": recognized.get("type") or "",
+            "warnings": list(item.get("warnings") or []),
+        }
+        self._prune_preview_cache()
+        return token
+
+    # ------------------------------------------------------------------
+    # 识别与单项 preview
+    # ------------------------------------------------------------------
+
+    def _metainfo_for(self, path: Path) -> Any:
+        try:
+            return MetaInfoPath(Path(path))
+        except Exception:
+            return None
+
+    async def _recognize_candidate(
+        self, meta: Any, candidate: Mapping
+    ) -> Any:
+        if not isinstance(candidate, Mapping):
+            raise ValueError("candidate 必须是对象")
+        media_source_raw = candidate.get("media_source")
+        media_id_raw = candidate.get("media_id")
+        if not media_source_raw or media_id_raw in (None, ""):
+            raise ValueError("candidate 缺少 media_source 或 media_id")
+        try:
+            if isinstance(media_source_raw, MediaSource):
+                source: Any = media_source_raw
+            else:
+                source = MediaSource(str(media_source_raw))
+        except Exception:
+            raise ValueError("无效的 media_source：%s" % media_source_raw)
+
+        media_id = str(media_id_raw)
+        mtype_raw = candidate.get("mtype") or candidate.get("media_type") or candidate.get("type")
+        mtype: Any = None
+        if isinstance(mtype_raw, MediaType):
+            mtype = mtype_raw
+        elif mtype_raw is not None:
+            label = _media_type_label(mtype_raw)
+            if label == "电视剧":
+                mtype = MediaType.TV
+            elif label == "电影":
+                mtype = MediaType.MOVIE
+        async def _try_with_type(try_type: Any) -> Any:
+            try:
+                return await MediaChain().async_recognize_by_meta(
+                    metainfo=meta, mtype=try_type, media_source=source, media_id=media_id
+                )
+            except TypeError:
+                # 兼容个别小版本；v3.3.8 的 by_meta 已接受 media_id。
+                return await MediaChain().async_recognize_media(
+                    meta=meta, mtype=try_type, media_source=source, media_id=media_id
+                )
+
+        if mtype is not None:
+            return await _try_with_type(mtype)
+        # 前端只传 media_source/media_id 时未知媒体类型：按电影、电视剧各试一次。
+        for fallback_type in (MediaType.MOVIE, MediaType.TV):
+            result = await _try_with_type(fallback_type)
+            if result is not None:
+                return result
+        return None
+
+    async def _preview_one(
+        self,
+        path: Path,
+        *,
+        probe_enabled: bool,
+        candidate: Optional[Mapping] = None,
+        fallback_media: Any = None,
+    ) -> Dict[str, Any]:
+        old_name = path.name
+        ext = path.suffix
+        item: Dict[str, Any] = {
+            "path": str(path),
+            "directory": str(path.parent),
+            "old_name": old_name,
+            "new_name": "",
+            "new_path": "",
+            "ext": ext,
+            "status": "error",
+            "error": None,
+            "warnings": [],
+            "recognized": None,
+            "meta": {},
+            "probe": {},
+            "provenance": {},
+            "fields": [],
+            "preview_token": "",
+            "candidates": [],
+        }
+
+        try:
+            if probe_enabled:
+                probe_result = await asyncio.to_thread(probe_mod.probe_media, str(path))
+            else:
+                probe_result = dict(BATCH_PROBE_PLACEHOLDER)
+            item["probe"] = probe_result
+            provenance = provenance_mod.parse_provenance(str(path))
+            item["provenance"] = provenance
+
+            ctx = await MediaChain().async_recognize_by_path(
+                str(path), obtain_images=False
+            )
+            media = _get(ctx, "media_info")
+            meta = _get(ctx, "meta_info")
+            if meta is None:
+                meta = self._metainfo_for(path)
+
+            if candidate is not None:
+                media = await self._recognize_candidate(meta, candidate)
+
+            if media is None and fallback_media is not None:
+                media = fallback_media
+
+            item["meta"] = _meta_snapshot(meta)
+            if not probe_enabled:
+                fallback_probe = _probe_from_meta(meta)
+                if fallback_probe:
+                    probe_result = fallback_probe
+                    item["probe"] = fallback_probe
+
+            if media is None:
+                item["status"] = "unrecognized"
+                item["warnings"].append("未识别到媒体信息，可使用候选搜索或传入 candidate 重试")
+                return item
+
+            recognized = _recognized_dict(media, meta)
+            item["recognized"] = recognized
+
+            built = naming_mod.build_preview(
+                recognized,
+                probe=probe_result,
+                provenance=provenance,
+                original_filename=path.name,
+                file_ext=path.suffix,
+            )
+            new_name = _as_text(built.get("filename"))
+            item["fields"] = list(built.get("fields") or [])
+            item["warnings"] = list(built.get("warnings") or [])
+            if not probe_enabled and probe_result.get("_from_filename"):
+                for field in item["fields"]:
+                    if field.get("key") in _FILENAME_PROBE_KEYS:
+                        field["source"] = "原文件名"
+                item["warnings"].append(
+                    "批量预览：技术参数来自原文件名，未做 ffprobe；单文件预览会用 ffprobe 校准"
+                )
+
+            if not new_name:
+                item["status"] = "error"
+                item["error"] = "未能生成规范文件名"
+                return item
+            if "/" in new_name or "\\" in new_name or new_name in (".", ".."):
+                item["status"] = "error"
+                item["error"] = "生成的新文件名包含非法路径字符"
+                return item
+
+            item["new_name"] = new_name
+            item["new_path"] = str(path.with_name(new_name))
+            if new_name == old_name:
+                item["status"] = "same"
+            else:
+                item["status"] = "ready"
+                item["preview_token"] = self._issue_preview_token(item, recognized)
+            return item
+
+        except ValueError as exc:
+            item["status"] = "error"
+            item["error"] = str(exc) or "预览失败"
+            return item
+        except Exception as exc:
+            logger.exception("VideoNormalizer 预览失败 %s: %s", path, exc)
+            item["status"] = "error"
+            item["error"] = "预览失败：%s" % exc
+            return item
+
+    def _collect_media_files(self, directory: Path, limit: int = 60) -> List[Path]:
+        out: List[Path] = []
+        try:
+            candidates = sorted(directory.rglob("*"), key=lambda p: str(p).lower())
+        except Exception:
+            return out
+        for path in candidates:
+            try:
+                if path.is_file() and _is_media_path(path):
+                    out.append(path)
+                    if len(out) >= limit:
+                        break
+            except OSError:
+                continue
+        return out
+
+    async def _preview_directory(self, directory: Path) -> Dict[str, Any]:
+        files = self._collect_media_files(directory, 60)
+
+        directory_media = None
+        directory_recognition: Optional[Dict[str, Any]] = None
+        try:
+            dctx = await MediaChain().async_recognize_by_path(
+                str(directory), obtain_images=False
+            )
+            directory_media = _get(dctx, "media_info")
+            dmeta = _get(dctx, "meta_info")
+            if dmeta is None:
+                dmeta = self._metainfo_for(directory)
+            if directory_media is not None:
+                directory_recognition = _recognized_dict(directory_media, dmeta)
+        except Exception as exc:
+            logger.warning("VideoNormalizer 目录识别失败 %s: %s", directory, exc)
+
+        items: List[Dict[str, Any]] = []
+        for file_path in files:
+            try:
+                item = await self._preview_one(
+                    file_path, probe_enabled=False, fallback_media=directory_media
+                )
+            except Exception as exc:  # _preview_one 已兜底，这里再保一层
+                logger.exception("VideoNormalizer 目录子项预览失败 %s: %s", file_path, exc)
+                item = {
+                    "path": str(file_path),
+                    "directory": str(file_path.parent),
+                    "old_name": file_path.name,
+                    "new_name": "",
+                    "new_path": "",
+                    "ext": file_path.suffix,
+                    "status": "error",
+                    "error": "预览失败：%s" % exc,
+                    "warnings": [],
+                    "recognized": None,
+                    "meta": {},
+                    "probe": dict(BATCH_PROBE_PLACEHOLDER),
+                    "provenance": {},
+                    "fields": [],
+                    "preview_token": "",
+                    "candidates": [],
+                }
+            items.append(item)
+
+        if directory_recognition is None:
+            for item in items:
+                if item.get("recognized"):
+                    directory_recognition = item["recognized"]
+                    break
+
+        return {
+            "mode": "directory",
+            "directory": str(directory),
+            "directory_recognition": directory_recognition,
+            "items": items,
+            "summary": _summarize(items),
+        }
+
+    # ------------------------------------------------------------------
+    # POST /preview
+    # ------------------------------------------------------------------
+
+    async def api_preview(self, request: Request) -> Dict[str, Any]:
+        try:
+            try:
+                body = await request.json()
+            except Exception:
+                return _fail("请求体不是有效的 JSON")
+            if not isinstance(body, dict):
+                return _fail("请求体必须是 JSON 对象")
+
+            raw_path = body.get("path") or body.get("directory") or body.get("dir")
+            candidate = body.get("candidate")
+            if candidate is not None and not isinstance(candidate, dict):
+                return _fail("candidate 必须是对象或 null")
+            if isinstance(candidate, dict) and not candidate:
+                candidate = None
+
+            if not raw_path:
+                return _fail("缺少 path")
+
+            target = self._resolve_allowed(raw_path)
+            if not target.exists():
+                return _fail("路径不存在：%s" % target)
+
+            if target.is_dir():
+                if candidate is not None:
+                    return _fail("candidate 只支持单文件预览，不能用于目录")
+                data = await self._preview_directory(target)
+                return _ok(data)
+
+            if not target.is_file():
+                return _fail("不是普通文件：%s" % target)
+            if not _is_media_path(target):
+                return _fail("不是受支持的媒体文件：%s" % target.name)
+
+            item = await self._preview_one(
+                target, probe_enabled=True, candidate=candidate
+            )
+            data = {
+                "mode": "file",
+                "directory": str(target.parent),
+                "directory_recognition": None,
+                "items": [item],
+                "summary": _summarize([item]),
+            }
+            return _ok(data)
+
+        except ValueError as exc:
+            return _fail(str(exc))
+        except Exception as exc:
+            logger.exception("VideoNormalizer /preview 失败: %s", exc)
+            return _fail("预览失败：%s" % exc)
+
+    # ------------------------------------------------------------------
+    # POST /candidates
+    # ------------------------------------------------------------------
+
+    async def api_candidates(self, request: Request) -> Dict[str, Any]:
+        try:
+            try:
+                body = await request.json()
+            except Exception:
+                return _fail("请求体不是有效的 JSON")
+            if not isinstance(body, dict):
+                return _fail("请求体必须是 JSON 对象")
+
+            raw_path = body.get("path")
+            query = _as_text(body.get("query"))
+            if not raw_path and not query:
+                return _fail("缺少 path 或 query")
+
+            if raw_path:
+                path = self._resolve_allowed(raw_path)
+            else:
+                path = None
+
+            if not query:
+                try:
+                    query = _as_text(MetaInfoPath(Path(str(path))).name)
+                except Exception:
+                    query = ""
+            if not query:
+                return _fail("无法得到搜索关键词，请传入 query")
+
+            result = await MediaChain().async_search(title=query, mtype=None)
+            candidates: Any = []
+            if isinstance(result, tuple) and len(result) == 2:
+                candidates = result[1]
+            elif isinstance(result, list):
+                candidates = result
+
+            items: List[Dict[str, Any]] = []
+            for candidate in candidates or []:
+                if isinstance(candidate, MediaInfo):
+                    items.append(_candidate_dict(candidate))
+
+            return _ok({"query": query, "candidates": items})
+
+        except ValueError as exc:
+            return _fail(str(exc))
+        except Exception as exc:
+            logger.exception("VideoNormalizer /candidates 失败: %s", exc)
+            return _fail("候选搜索失败：%s" % exc)
+
+    # ------------------------------------------------------------------
+    # 历史读写 / 回滚
+    # ------------------------------------------------------------------
+
+    def _load_history(self) -> List[Dict[str, Any]]:
+        try:
+            raw = self.get_data(HISTORY_KEY)
+        except Exception:
+            return []
+        if raw is None:
+            return []
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except Exception:
+                return []
+        if not isinstance(raw, list):
+            return []
+        return [dict(item) for item in raw if isinstance(item, dict)]
+
+    def _save_history(self, records: List[Dict[str, Any]]) -> None:
+        self.save_data(HISTORY_KEY, records[:HISTORY_MAX])
+
+    async def api_history(self, limit: int = 50) -> Dict[str, Any]:
+        try:
+            try:
+                count = int(limit)
+            except (TypeError, ValueError):
+                count = 50
+            count = max(1, min(count, HISTORY_MAX))
+            records = self._load_history()
+            records.sort(key=lambda item: item.get("ts") or "", reverse=True)
+            return _ok({"items": records[:count], "total": len(records)})
+        except Exception as exc:
+            logger.exception("VideoNormalizer /history 失败: %s", exc)
+            return _fail("读取历史失败：%s" % exc)
+
+    # ------------------------------------------------------------------
+    # POST /rename
+    # ------------------------------------------------------------------
+
+    async def api_rename(self, request: Request) -> Dict[str, Any]:
+        try:
+            try:
+                body = await request.json()
+            except Exception:
+                return _fail("请求体不是有效的 JSON")
+            if not isinstance(body, dict):
+                return _fail("请求体必须是 JSON 对象")
+
+            raw_path = body.get("path")
+            token = _as_text(body.get("preview_token"))
+            if not token:
+                return _fail("缺少 preview_token，请先预览")
+            if not raw_path:
+                return _fail("缺少 path")
+
+            self._prune_preview_cache()
+            cache = self._cache()
+            record = cache.get(token)
+            if not isinstance(record, dict):
+                return _fail("预览已失效或不存在，请重新预览")
+            if time.time() - float(record.get("created_at") or 0) > PREVIEW_TTL_SECONDS:
+                cache.pop(token, None)
+                return _fail("预览已过期，请重新预览")
+
+            try:
+                current = self._resolve_allowed(raw_path)
+            except ValueError as exc:
+                return _fail(str(exc))
+
+            try:
+                recorded_path = Path(record.get("path") or "").resolve()
+            except Exception:
+                recorded_path = None
+            if recorded_path is None or current != recorded_path:
+                return _fail("路径与预览记录不一致，请重新预览")
+
+            old_name = current.name
+            if old_name != record.get("old_name"):
+                return _fail("文件名已发生变化，与预览记录不一致，请重新预览")
+
+            new_name = _as_text(record.get("new_name"))
+            if not new_name or "/" in new_name or "\\" in new_name or new_name in (".", ".."):
+                return _fail("预览记录中的新文件名非法")
+
+            try:
+                new_target = self._resolve_allowed(str(current.with_name(new_name)))
+            except ValueError as exc:
+                return _fail(str(exc))
+            if new_target.parent != current.parent:
+                return _fail("只允许在同一目录内改名")
+            if new_target.name != new_name:
+                return _fail("新文件名非法")
+
+            if not current.exists():
+                return _fail("源文件不存在：%s" % current)
+            if not current.is_file():
+                return _fail("源路径不是普通文件：%s" % current)
+            if new_target.exists():
+                return _fail("目标文件已存在，拒绝覆盖：%s" % new_target)
+            if new_target == current:
+                return _fail("新文件名与旧文件名相同，无需改名")
+
+            try:
+                current.rename(new_target)
+            except OSError as exc:
+                return _fail("重命名失败：%s" % exc)
+
+            records = self._load_history()
+            new_record: Dict[str, Any] = {
+                "id": uuid.uuid4().hex,
+                "ts": _now_iso(),
+                "original_path": str(current),
+                "new_path": str(new_target),
+                "original_name": old_name,
+                "old_name": old_name,
+                "new_name": new_name,
+                "title": record.get("title") or "",
+                "tmdb_id": record.get("tmdb_id"),
+                "media_source": record.get("media_source"),
+                "media_id": record.get("media_id"),
+                "year": record.get("year") or "",
+                "media_type": record.get("media_type") or "",
+                "status": "completed",
+                "undone_at": None,
+                "warnings": list(record.get("warnings") or []),
+            }
+            try:
+                self._save_history([new_record] + records)
+            except Exception as exc:
+                try:
+                    new_target.rename(current)
+                except Exception:
+                    pass
+                logger.exception("VideoNormalizer 写历史失败，已尝试回退: %s", exc)
+                return _fail("写入历史失败，已尝试回退改名：%s" % exc)
+
+            cache.pop(token, None)
+            return _ok(
+                {
+                    "id": new_record["id"],
+                    "original_path": new_record["original_path"],
+                    "new_path": new_record["new_path"],
+                    "new_name": new_record["new_name"],
+                }
+            )
+        except Exception as exc:
+            logger.exception("VideoNormalizer /rename 失败: %s", exc)
+            return _fail("改名失败：%s" % exc)
+
+    # ------------------------------------------------------------------
+    # POST /rollback
+    # ------------------------------------------------------------------
+
+    async def api_rollback(self, request: Request) -> Dict[str, Any]:
+        try:
+            try:
+                body = await request.json()
+            except Exception:
+                return _fail("请求体不是有效的 JSON")
+            if not isinstance(body, dict):
+                return _fail("请求体必须是 JSON 对象")
+
+            record_id = _as_text(body.get("id"))
+            if not record_id:
+                return _fail("缺少记录 id")
+
+            records = self._load_history()
+            index: Optional[int] = None
+            for i, record in enumerate(records):
+                if _as_text(record.get("id")) == record_id:
+                    index = i
+                    break
+            if index is None:
+                return _fail("找不到对应的历史记录：%s" % record_id)
+
+            record = dict(records[index])
+            if record.get("status") != "completed":
+                return _fail("该记录当前状态不可回滚（可能已回滚）")
+
+            try:
+                original_path = self._resolve_allowed(record.get("original_path"))
+                new_path = self._resolve_allowed(record.get("new_path"))
+            except ValueError as exc:
+                return _fail(str(exc))
+
+            if original_path.exists():
+                return _fail("原始路径已存在，无法回滚：%s" % original_path)
+            if not new_path.exists():
+                return _fail("改名后的文件不存在，无法回滚：%s" % new_path)
+            if not new_path.is_file():
+                return _fail("改名后的路径不是普通文件：%s" % new_path)
+            expected_original_name = _as_text(
+                record.get("original_name") or record.get("old_name")
+            )
+            if expected_original_name and original_path.name != expected_original_name:
+                return _fail("历史记录中的原始文件名不一致")
+            expected_new_name = _as_text(record.get("new_name"))
+            if expected_new_name and new_path.name != expected_new_name:
+                return _fail("历史记录中的新文件名不一致")
+
+            try:
+                new_path.rename(original_path)
+            except OSError as exc:
+                return _fail("回滚失败：%s" % exc)
+
+            record["status"] = "undone"
+            record["undone_at"] = _now_iso()
+            records[index] = record
+            try:
+                self._save_history(records)
+            except Exception as exc:
+                try:
+                    original_path.rename(new_path)
+                except Exception:
+                    pass
+                logger.exception("VideoNormalizer 回滚写历史失败，已尝试恢复: %s", exc)
+                return _fail("回滚后写历史失败，已尝试恢复：%s" % exc)
+
+            return _ok(record)
+        except Exception as exc:
+            logger.exception("VideoNormalizer /rollback 失败: %s", exc)
+            return _fail("回滚失败：%s" % exc)

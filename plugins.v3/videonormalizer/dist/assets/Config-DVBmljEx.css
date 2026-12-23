@@ -1,0 +1,83 @@
+
+.vn-config-root[data-v-beb137fe] {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 4px;
+  line-height: 1.55;
+  font-size: 14px;
+  color: inherit;
+  box-sizing: border-box;
+}
+.vn-config-root[data-v-beb137fe] * { box-sizing: border-box;
+}
+.vn-config-head[data-v-beb137fe] { display: flex; align-items: center; gap: 12px;
+}
+.vn-config-mark[data-v-beb137fe] {
+  flex: 0 0 40px;
+  width: 40px; height: 40px; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  color: #fff; font-weight: 800;
+  background: linear-gradient(135deg, #1976d2, #00897b);
+}
+.vn-config-head h2[data-v-beb137fe] { margin: 0; font-size: 18px; font-weight: 700;
+}
+.vn-config-head p[data-v-beb137fe] { margin: 2px 0 0; font-size: 12.5px; opacity: 0.68;
+}
+.vn-check[data-v-beb137fe] {
+  display: flex; align-items: flex-start; gap: 9px;
+  padding: 12px 14px; border: 1px solid rgba(127, 127, 127, 0.28);
+  border-radius: 10px; background: rgba(127, 127, 127, 0.05); cursor: pointer;
+}
+.vn-check input[data-v-beb137fe] { margin-top: 3px; width: 17px; height: 17px; accent-color: #1976d2;
+}
+.vn-check-text strong[data-v-beb137fe] { display: block; font-size: 14px;
+}
+.vn-check-text small[data-v-beb137fe] { display: block; margin-top: 2px; font-size: 12px; opacity: 0.62;
+}
+.vn-config-field[data-v-beb137fe] { display: flex; flex-direction: column; gap: 5px;
+}
+.vn-config-label[data-v-beb137fe] { font-size: 13px; font-weight: 600;
+}
+.vn-config-count[data-v-beb137fe] { margin-left: 4px; font-weight: 400; font-size: 12px; opacity: 0.65;
+}
+.vn-config-textarea[data-v-beb137fe] {
+  width: 100%; min-height: 155px; padding: 9px 10px;
+  border: 1px solid rgba(127, 127, 127, 0.4); border-radius: 8px;
+  background: rgba(127, 127, 127, 0.06); color: inherit;
+  font: inherit; font-size: 12.5px; line-height: 1.65; resize: vertical; outline: none;
+}
+.vn-config-textarea[data-v-beb137fe]:focus { border-color: #1976d2; box-shadow: 0 0 0 2px rgba(25, 118, 210, 0.12);
+}
+.vn-config-mono[data-v-beb137fe] { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+.vn-config-hint[data-v-beb137fe] { margin: 0; font-size: 12px; opacity: 0.64;
+}
+.vn-config-warn[data-v-beb137fe] {
+  margin: 0; padding: 6px 9px; font-size: 12px;
+  border-left: 3px solid rgba(178, 106, 0, 0.7); border-radius: 4px;
+  background: rgba(178, 106, 0, 0.1); overflow-wrap: anywhere;
+}
+.vn-config-note[data-v-beb137fe] { padding: 7px 10px; border: 1px solid rgba(46, 125, 50, 0.4); border-radius: 7px; background: rgba(46, 125, 50, 0.1); font-size: 12.5px;
+}
+.vn-config-actions[data-v-beb137fe] { display: flex; flex-wrap: wrap; gap: 8px;
+}
+.vn-btn[data-v-beb137fe] {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 8px 16px; border: 1px solid rgba(127, 127, 127, 0.42);
+  border-radius: 8px; background: transparent; color: inherit; font: inherit; font-size: 13px;
+  cursor: pointer; white-space: nowrap;
+}
+.vn-btn[data-v-beb137fe]:hover { background: rgba(127, 127, 127, 0.08);
+}
+.vn-btn-primary[data-v-beb137fe] { background: #1976d2; border-color: #1976d2; color: #fff;
+}
+.vn-btn-primary[data-v-beb137fe]:hover { background: #1565c0; border-color: #1565c0;
+}
+.vn-btn-ghost[data-v-beb137fe] { border-color: transparent; opacity: 0.72;
+}
+.vn-btn-ghost[data-v-beb137fe]:hover { border-color: rgba(127, 127, 127, 0.28);
+}

@@ -1,0 +1,16 @@
+{
+  "VideoNormalizer": {
+    "name": "视频规范命名",
+    "description": "手动选择文件或目录，按统一规范预览改名前后的字段与来源，确认后执行规范化重命名。",
+    "labels": "媒体管理,重命名",
+    "version": "0.2.0",
+    "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/refs/heads/main/icons/ffmpeg.png",
+    "author": "johnn",
+    "level": 1,
+    "system_version": ">=3.3.0,<4",
+    "history": {
+      "0.2.0": "完整里程碑：识别预览、ffprobe 与原文件名解析、规范命名、确认改名与回滚、目录级识别与候选选择。",
+      "0.1.0": "首个里程碑：V3 插件骨架与可视化面板。"
+    }
+  }
+}

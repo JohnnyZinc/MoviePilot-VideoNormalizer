@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+node_modules/
+tmp/
+*.log
+.DS_Store
+pytest-cache-files-*/
+tests/v3/videonormalizer/vn-probe-*/

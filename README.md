@@ -1,0 +1,47 @@
+# MoviePilot-VideoNormalizer
+
+MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或目录，预览规范命名前后对比，确认后执行重命名并可回滚。
+
+## 特性（v0.2.0 已实现）
+
+- 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
+- `ffprobe` 读取真实技术参数：分辨率、视频编码、位深、HDR/DoVi、帧率、主音轨、声道、音轨数。
+- 从原始文件名 / 目录名解析剪辑版本、平台、来源、REMUX、发布修订、制作组。
+- 预览每个字段的值与来源；确认后只改文件名（不移动目录，不改扩展名），保存历史并支持回滚。
+- 支持目录模式：剧情文件名缺少信息时综合目录名识别。
+
+## 安装（V3）
+
+1. 新建一个 GitHub 仓库，把本仓库内容放到默认分支根目录（`package.v3.json` 与 `plugins.v3/` 必须在根目录）。
+2. 在 MoviePilot 的插件市场设置里把该仓库地址追加到插件市场源（多个地址用英文逗号分隔，不要覆盖官方地址）。
+3. 刷新插件市场，搜索「视频规范命名」安装；
+4. 在插件配置中设置允许操作的根目录（默认 `/mnt/user/media/影视库`），启用并保存。
+
+本地开发：把仓库放到 MoviePilot 容器可读的本地路径，设置 `PLUGIN_LOCAL_REPO_PATHS`，可选 `PLUGIN_AUTO_RELOAD=true`。
+
+## 文档
+
+- [规格说明](docs/SPEC.md)
+- [验证报告与截图](docs/TEST_REPORT.md)
+- 调研：[V3 后端契约](docs/research/v3-backend.md)、[V3 前端契约](docs/research/v3-frontend.md)
+
+## 开发状态
+
+- [x] M0 规格与环境确认
+- [x] M1 V3 脚手架 / 可视化空壳
+- [x] M2 识别预览
+- [x] M3 ffprobe + 原文件名解析
+- [x] M4 命名生成器与预览
+- [x] M5 确认改名 + 回滚
+- [x] M6 目录级综合识别
+- [x] M7 最终面板与发布
+
+## 目录
+
+```text
+plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/provenance.py + dist/assets
+frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
+tests/v3/videonormalizer/     # 204 个纯函数测试
+docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
+package.v3.json               # V3 插件市场索引（version=0.2.0）
+```
