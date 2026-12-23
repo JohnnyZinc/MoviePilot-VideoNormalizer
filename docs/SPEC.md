@@ -31,6 +31,13 @@ MoviePilot V3（本机 v3.3.8）的独立第三方插件 **VideoNormalizer**（�
 5. 生成规范文件名（只改文件名，不移动目录；扩展名保持不变），预览每个字段的值与来源。
 6. 用户确认后执行 `Path.rename`；不覆盖已存在目标；写操作记录并支持回滚。
 7. 设置项：允许操作的根目录白名单（默认建议 `/mnt/user/media/影视库` 等，必须可配置）。
+8. 字段明细（v0.3）：同一张五列表展示「字段 / 值 / 来源 / ffprobe 获得的值 / 原文件名推断获得的值」；
+   不再单列 ffprobe 摘要和 provenance 摘要。
+9. 流信息（v0.3）：列出全部内嵌音轨与全部内嵌字幕流（编码、语言、标题、默认/强制/SDH 标记）。
+   字幕只展示、不写入规范文件名；外挂 `.srt/.ass` 文件不在视频流里，需要另外扫描。
+10. 大目录预览（v0.3）：目录预览对每个媒体文件真实调用 ffprobe，最多扫描 500 个文件；
+    以内存后台任务执行（4 并发），前端轮询进度并逐步显示结果；前端使用分页（默认 20 条/页）、
+    状态筛选、搜索与逐条展开的紧凑行，绝不把 291 个文件全部平铺成大块。
 
 ## 目标文件名格式
 
@@ -55,6 +62,7 @@ MoviePilot V3（本机 v3.3.8）的独立第三方插件 **VideoNormalizer**（�
 | 帧率 `fps` | ffprobe `avg_frame_rate`（回退 `r_frame_rate`）→ 四位取整，如 `24fps` |
 | 音频编码 / 声道 / Atmos | ffprobe 主音轨 `codec_name` / profile / channels / channel_layout / tags |
 | 音轨数 `N Audio` | ffprobe `streams` 中 `codec_type == "audio"` 的数量 → `3Audio` |
+| 字幕轨道（仅展示，不入名） | ffprobe `streams` 中 `codec_type == "subtitle"`：codec / language / title / default / forced / hearing_impaired |
 | 剪辑版本 | 原文件名 provenance：`Extended` / `Uncut` / `Director's Cut` / `IMAX` 等 |
 | 平台 `webSource` | 原文件名 provenance：`NF` / `DSNP` / `AMZN` / `ATVP` / `TVB` / `TX` 等 |
 | 来源 `resourceType` | 原文件名 provenance：`WEB-DL` / `WEBRip` / `BluRay` / `UHD.BluRay` / `BDRip` / `HDTV` ... |
@@ -104,3 +112,5 @@ MoviePilot V3（本机 v3.3.8）的独立第三方插件 **VideoNormalizer**（�
 - 不做目录监听 / 自动整理 / 与 115 STRM 助手竞争。
 - 不替换 MP 的自动整理模板；二者并存。
 - 不改 `.nfo`、字幕、图片等伴随文件（V1 仅重命名视频文件，是否联动待后续）。
+- 目录名与文件名一起重命名：延期，等 Sample、合集、跨季/多段问题解决后再做。
+- Sample 过滤、合集目录 fallback 收窄、CD/Part 多段命名：尚未实现。

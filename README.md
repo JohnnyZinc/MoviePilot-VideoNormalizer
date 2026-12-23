@@ -4,13 +4,25 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## 特性（v0.2.0 已实现）
+## 特性（v0.3.2）
 
 - 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
 - `ffprobe` 读取真实技术参数：分辨率、视频编码、位深、HDR/DoVi、帧率、主音轨、声道、音轨数。
 - 从原始文件名 / 目录名解析剪辑版本、平台、来源、REMUX、发布修订、制作组。
 - 预览每个字段的值与来源；确认后只改文件名（不移动目录，不改扩展名），保存历史并支持回滚。
 - 支持目录模式：剧情文件名缺少信息时综合目录名识别。
+- **目录预览对每个媒体文件真实调用 ffprobe**，并在后台以最多 4 并发执行；大目录（实测 291 个文件）在页面显示完成进度。
+- **内嵌字幕流列表**：`ffprobe` 读取 ASS / PGS / SRT 等字幕的编码、语言、标题、默认/强制/SDH 标记（外挂字幕文件除外）。
+- **字段明细五列对比**：字段 / 值 / 来源 / ffprobe 获得的值 / 原文件名推断获得的值；无候选时留空。
+- **大目录页面**：紧凑行 + 分页（20/50/100 条每页）+ 搜索 + 状态筛选 + 单条展开详情，最多扫描 500 个媒体文件。
+
+> v0.3 暂不包含：目录名与文件名一起改名、Sample 过滤、合集目录 fallback 收窄、CD/Part 多段命名；这些计划在后续处理。
+
+### v0.3 截图
+
+- [任务进度条](docs/screenshots/09-job-progress.png)
+- [五列字段 + 音轨/字幕 + 分页紧凑列表](docs/screenshots/10-dir-detail.png)
+- [291 个文件的目录分页](docs/screenshots/11-large-dir-291.png)
 
 ## 安装（V3）
 
@@ -43,7 +55,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 ```text
 plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/provenance.py + dist/assets
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
-tests/v3/videonormalizer/     # 204 个纯函数测试
+tests/v3/videonormalizer/     # 207 个纯函数测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=0.2.0）
+package.v3.json               # V3 插件市场索引（version=0.3.2）
 ```

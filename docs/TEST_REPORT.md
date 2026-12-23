@@ -1,6 +1,6 @@
 # VideoNormalizer 验证报告
 
-日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.2.0
+日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.3.2（下文 01–08 为 v0.2.0 首轮基线，09–10 与“v0.3 迭代验证”为当前版本）
 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
@@ -33,8 +33,8 @@
 
 ## 测试清理（重要）
 
-- 隔离测试目录 `/mnt/user/media/_videonormalizer_test` 是临时创建的，验收后已删除；插件 `allowed_roots` 已恢复为
-  `["/mnt/user/media/影视库", "/mnt/user/media/downloads/pending_scrape"]`；插件测试历史已 reset 为空。
+- 隔离测试目录 `/mnt/user/media/_videonormalizer_test` 是临时创建的，v0.2 验收后已删除。v0.3 部署/测试时实机
+  `allowed_roots` 为 `["/mnt/user/media"]`；本轮的 v0.3 测试结束后会删除新的临时目录与测试历史。
 - 注意：测试时把样例复制进 `pending_scrape` 曾被 MoviePilot 的目录监控自动整理，生成了一个
   `影视库/电影/华语电影/寶貝計劃.Rob-B-Hood.2006` 目录；已立刻删除，并删除了对应的整理历史记录（id 14129），
   原媒体库文件未改。**不要把实验文件放到 `pending_scrape`，它不是安全的暂存目录。**
@@ -44,3 +44,42 @@
 1. MoviePilot → 左侧「视频规范命名」→ `#/plugin-app/VideoNormalizer/main`。
 2. 输入 `/mnt/user/media/影视库/电影/华语电影/宝贝计划(2006)/宝贝计划(2006)-1080p-BluRay-x265 10bit-AC3 3Audios-CMCT.strm` → 预览。
 3. （可选）用 `/mnt/user/media/_videonormalizer_test` 之类的隔离目录复制样例做确认改名；测试后删除隔离目录。
+
+## v0.3 迭代验证（当前版本 v0.3.2）
+
+### 1. 字幕与五列字段（真实页面）
+
+- 目录 `孤独摇滚！(2022)/Season 1`（12 个 `.strm`）在页面上点「预览」后进入后台任务：12 项在约 **5–7 秒**内完成，
+  每项 `probe.ok=true`、`probe.source=strm`，并对每一项真实执行了 ffprobe。
+- 展开第 1 项 `孤独摇滚！-S01E01-1080p-BDRIP-x265-FLAC.strm`：
+  - 五列表示例：视频编码 | `H265` | ffprobe | `H265` | `x265`；分辨率 | `1080p` | ffprobe | `1080p` | `1080p`；
+    音轨数 | `AC3 3Audio`（电影样例） | ffprobe | `3Audio` | `3Audio`；来源 | `BDRip` | 原文件名 | 空 | `BDRip`。
+  - 流信息：**音轨 1 条**（FLAC · 2.0 · jpn · 默认）；**字幕 2 条**（ASS · chi · `[KitaujiSub]CHS` 默认、ASS · chi · `[KitaujiSub]CHT` 默认）。
+  - 单独的 ffprobe 摘要块与 provenance 块已移除，原文件名推断值与 ffprobe 值并入同一张表。
+  - 截图：`screenshots/09-job-progress.png`（进度条 0/12）、`screenshots/10-dir-detail.png`（五列表 + 音轨 + 字幕 + 12 行分页紧凑列表）。
+- 单文件 `宝贝计划(2006)...strm`：五列显示 ffprobe 3 条音轨、字幕 3 条 ASS（国配简体/粤配繁体/导评简体）。
+  `确认改名` → 磁盘改名成功；`回滚` → 磁盘恢复旧名（v0.3.2 真机复核）。
+
+### 2. 大目录 291 项的真实后台任务
+
+目录 `龙珠Z(1989)/Season 1`（291 个 `.strm`）：
+
+- `POST /preview` 立即返回 `state=running, total=291`；后台最多 4 并发逐项调用 ffprobe。
+- 轮询进度实测：21s=62/291、42s=129/291、63s=196/291、84s=266/291、**93.2s=291/291 done**。
+- 最终 `summary={"total":291,"ready":291,"unrecognized":0,"error":0,"same":0,"warning_count":0}`；
+  每项 `probe.ok=true`，首项 `audio_count=1, subtitle_count=0`，`video_format=480p` 来自实际 ffprobe（原文件名写的是 720p）。
+- 同一流程在浏览器页面验证过：运行中显示进度条且每完成一个文件就逐步出现，完成后显示
+  `第 1 / 15 页 · 匹配 291 项，共 291 项`，一页只渲染 20 条摘要；支持搜索、状态筛选与单条展开。
+  点击「下一页」后为 `第 2 / 15 页`，首行 `#21`，仍只渲染 20 个 `<details>`；截图 `screenshots/11-large-dir-291.png`。
+
+### 3. 自动化测试
+
+- 原有 `test_naming.py` + `test_probe.py` + `test_provenance.py`：204 passed。
+- 新增 `test_subtitles.py`：内嵌字幕流编码/语言/标题/default/forced/SDH 与无字幕情形；合共 **207 passed**。
+- `python -m py_compile` 通过。
+
+### 4. 本轮测试清理
+
+- 临时目录 `/mnt/user/media/_videonormalizer_test` 已删除；临时测试账号 `vn_ui_verifier` 已删除；
+- 插件测试历史经 reset 后重新应用了原配置 `enabled=true, allowed_roots=["/mnt/user/media"]`；
+- 未改动正式影视库文件。
