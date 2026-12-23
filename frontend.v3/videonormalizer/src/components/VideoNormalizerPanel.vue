@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onMounted, reactive, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { createClient, errText, formatSize, rootsToText, textToRoots } from '../api.js'
 
 const props = defineProps({
@@ -30,12 +30,15 @@ const renamingPath = ref('')
 const rollingId = ref('')
 const flash = ref(null)
 const candState = reactive({})
+const dirView = reactive({ page: 1, pageSize: 20, query: '', status: 'all', expanded: '' })
 
 const loading = reactive({ config: false, roots: false, browse: false, preview: false, history: false })
 const settings = reactive({ open: false, enabled: false, rootsText: '', saving: false })
 
 let flashSeq = 0
 let flashTimer = null
+let jobTimer = null
+let currentJobId = ''
 
 function notify(kind, text) {
   flash.value = { kind, text }
@@ -213,6 +216,48 @@ function clearCandidateStates() {
   for (const key of Object.keys(candState)) delete candState[key]
 }
 
+function stopJobPolling() {
+  if (jobTimer) {
+    clearTimeout(jobTimer)
+    jobTimer = null
+  }
+  currentJobId = ''
+}
+
+function resetDirectoryView() {
+  dirView.page = 1
+  dirView.query = ''
+  dirView.status = 'all'
+  dirView.expanded = ''
+}
+
+function scheduleJobPoll(jobId, delay = 800) {
+  if (jobId !== currentJobId) return
+  jobTimer = setTimeout(async () => {
+    jobTimer = null
+    if (jobId !== currentJobId) return
+    try {
+      const snap = await client.value.get('preview_job', { id: jobId })
+      if (jobId !== currentJobId) return
+      preview.value = snap || {}
+      if (snap && snap.state === 'running') {
+        scheduleJobPoll(jobId)
+      } else if (snap && snap.state === 'error') {
+        notify('error', snap.error || '目录预览失败')
+      } else {
+        const total = (snap && snap.summary && snap.summary.total !== undefined)
+          ? snap.summary.total
+          : ((snap && snap.items) || []).length
+        notify('success', `目录预览完成：共 ${total} 项`)
+        emit('action')
+      }
+    } catch (e) {
+      if (jobId !== currentJobId) return
+      notify('error', '读取目录预览进度失败：' + errText(e))
+    }
+  }, delay)
+}
+
 async function runPreview(target, candidate) {
   const p = (typeof target === 'string' ? target : pathInput.value).trim()
   if (!p) {
@@ -220,6 +265,7 @@ async function runPreview(target, candidate) {
     return
   }
   if (loading.preview) return
+  stopJobPolling()
   loading.preview = true
   try {
     const body = { path: p }
@@ -227,12 +273,21 @@ async function runPreview(target, candidate) {
     const data = await client.value.post('preview', body)
     preview.value = data || {}
     previewPathUsed.value = p
-    if (!candidate) clearCandidateStates()
-    const total = (data && data.summary && data.summary.total !== undefined)
-      ? data.summary.total
-      : ((data && data.items) || []).length
-    notify('success', candidate ? '已用所选候选重新预览' : `预览完成：共 ${total} 项`)
-    emit('action')
+    if (!candidate) {
+      clearCandidateStates()
+      resetDirectoryView()
+    }
+    if (data && data.job_id && data.state === 'running') {
+      currentJobId = data.job_id
+      scheduleJobPoll(data.job_id)
+      notify('info', '目录预览已开始：正在逐个运行 ffprobe…')
+    } else {
+      const total = (data && data.summary && data.summary.total !== undefined)
+        ? data.summary.total
+        : ((data && data.items) || []).length
+      notify('success', candidate ? '已用所选候选重新预览' : `预览完成：共 ${total} 项`)
+      emit('action')
+    }
     return data
   } catch (e) {
     notify('error', (candidate ? '候选预览失败：' : '预览失败：') + errText(e))
@@ -242,17 +297,20 @@ async function runPreview(target, candidate) {
 }
 
 function clearPreview() {
+  stopJobPolling()
   preview.value = null
   previewPathUsed.value = ''
   clearCandidateStates()
+  resetDirectoryView()
 }
 
 const previewSummary = computed(() => {
   const items = preview.value && Array.isArray(preview.value.items) ? preview.value.items : []
   const s = (preview.value && preview.value.summary) || {}
+  const plannedTotal = preview.value && preview.value.total !== undefined ? preview.value.total : null
   const count = (st) => items.filter((x) => x.status === st).length
   return {
-    total: s.total !== undefined ? s.total : items.length,
+    total: plannedTotal !== null ? plannedTotal : (s.total !== undefined ? s.total : items.length),
     ready: s.ready !== undefined ? s.ready : count('ready'),
     unrecognized: s.unrecognized !== undefined ? s.unrecognized : count('unrecognized'),
     error: s.error !== undefined ? s.error : count('error'),
@@ -262,6 +320,92 @@ const previewSummary = computed(() => {
       : items.reduce((n, x) => n + ((x.warnings && x.warnings.length) || 0), 0),
   }
 })
+
+const isDirectoryMode = computed(() => !!(preview.value && (preview.value.mode === 'directory' || preview.value.job_id)))
+const isJobRunning = computed(() => isDirectoryMode.value && !!preview.value && preview.value.state === 'running')
+const jobPercent = computed(() => {
+  const p = preview.value || {}
+  const total = Number(p.total || 0)
+  const done = Number(p.processed || 0)
+  if (!total) return 0
+  return Math.max(0, Math.min(100, Math.round((done * 100) / total)))
+})
+const dirStatusCounts = computed(() => {
+  const counts = { all: 0, ready: 0, unrecognized: 0, same: 0, error: 0 }
+  for (const item of (preview.value && preview.value.items) || []) {
+    counts.all += 1
+    if (item && Object.prototype.hasOwnProperty.call(counts, item.status)) counts[item.status] += 1
+  }
+  return counts
+})
+
+const filteredItems = computed(() => {
+  const items = preview.value && Array.isArray(preview.value.items) ? preview.value.items : []
+  if (!isDirectoryMode.value) return items
+  const q = dirView.query.trim().toLowerCase()
+  return items.filter((it) => {
+    if (dirView.status !== 'all' && it.status !== dirView.status) return false
+    if (!q) return true
+    return [it.old_name, it.new_name, it.path].some((v) => String(v || '').toLowerCase().includes(q))
+  })
+})
+
+const pageCount = computed(() => {
+  if (!isDirectoryMode.value) return 1
+  return Math.max(1, Math.ceil(filteredItems.value.length / dirView.pageSize))
+})
+
+const currentPage = computed(() => {
+  return Math.min(Math.max(1, dirView.page), pageCount.value)
+})
+
+const displayedItems = computed(() => {
+  if (!isDirectoryMode.value) {
+    return (preview.value && preview.value.items) || []
+  }
+  const page = currentPage.value
+  const start = (page - 1) * dirView.pageSize
+  return filteredItems.value.slice(start, start + dirView.pageSize)
+})
+
+function itemNumber(item) {
+  const arr = (preview.value && preview.value.items) || []
+  const idx = arr.indexOf(item)
+  return idx >= 0 ? idx + 1 : '?'
+}
+
+function setDirFilter(status) {
+  dirView.status = status
+  dirView.page = 1
+  dirView.expanded = ''
+}
+
+function onDirSearch() {
+  dirView.page = 1
+  dirView.expanded = ''
+}
+
+function onDirPageSize() {
+  dirView.page = 1
+  dirView.expanded = ''
+}
+
+function goDirPage(delta) {
+  const next = Math.min(Math.max(1, dirView.page + delta), pageCount.value)
+  dirView.page = next
+  dirView.expanded = ''
+}
+
+function isDetailOpen(item) {
+  if (!isDirectoryMode.value) return true
+  return dirView.expanded === item.path
+}
+
+function onItemToggle(item, event) {
+  if (!isDirectoryMode.value) return
+  if (event.target.open) dirView.expanded = item.path
+  else if (dirView.expanded === item.path) dirView.expanded = ''
+}
 
 /* ------------------------------------------------------------------ */
 /* display helpers                                                      */
@@ -474,6 +618,11 @@ onMounted(async () => {
   if (!hasApi.value) return
   await reloadAll()
 })
+
+onBeforeUnmount(() => {
+  stopJobPolling()
+  if (flashTimer) clearTimeout(flashTimer)
+})
 </script>
 
 <template>
@@ -566,7 +715,7 @@ onMounted(async () => {
             {{ loading.preview ? '预览中…' : '预览' }}
           </button>
         </div>
-        <p class="vn-hint">可以填写一个文件，也可以填写一个目录。目录预览最多列出 60 个媒体文件。</p>
+          <p class="vn-hint">可以填写一个文件，也可以填写一个目录。目录预览最多扫描 500 个媒体文件，并对每个文件真实运行 ffprobe；结果会随进度逐步显示。</p>
 
         <div v-if="browseVisible" class="vn-browser">
           <div class="vn-browser-head">
@@ -655,22 +804,73 @@ onMounted(async () => {
           </details>
         </section>
 
-        <div v-if="!preview.items || !preview.items.length" class="vn-card vn-empty">
+        <section v-if="isJobRunning" class="vn-card vn-jobbar">
+          <div class="vn-job-head">
+            <span><strong>正在逐个运行 ffprobe</strong> <span class="vn-muted vn-small">已完成 {{ preview.processed || 0 }} / {{ preview.total || 0 }} 项</span></span>
+            <span class="vn-job-pct">{{ jobPercent }}%</span>
+          </div>
+          <div class="vn-progress" role="progressbar" :aria-valuenow="jobPercent" aria-valuemin="0" aria-valuemax="100">
+            <span :style="{ width: jobPercent + '%' }"></span>
+          </div>
+          <p class="vn-hint">每个文件都会真实调用 ffprobe。结果随进度逐步出现，无需等全部完成即可查看已识别项。</p>
+        </section>
+        <div v-if="preview.state === 'error'" class="vn-banner vn-banner-error">{{ preview.error || '目录预览失败' }}</div>
+
+        <section v-if="isDirectoryMode && (preview.items || []).length" class="vn-card vn-dir-tools">
+          <div class="vn-dir-tools-row">
+            <input
+              v-model="dirView.query"
+              class="vn-input vn-dir-search"
+              type="search"
+              placeholder="搜索旧名或新名…"
+              aria-label="搜索预览项"
+              @input="onDirSearch"
+            />
+            <select v-model.number="dirView.pageSize" class="vn-input vn-page-size" aria-label="每页条数" @change="onDirPageSize">
+              <option :value="20">20 条/页</option>
+              <option :value="50">50 条/页</option>
+              <option :value="100">100 条/页</option>
+            </select>
+          </div>
+          <div class="vn-filter-row">
+            <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'all' }" @click="setDirFilter('all')">全部 {{ dirStatusCounts.all }}</button>
+            <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'ready' }" @click="setDirFilter('ready')">可改名 {{ dirStatusCounts.ready }}</button>
+            <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'unrecognized' }" @click="setDirFilter('unrecognized')">未识别 {{ dirStatusCounts.unrecognized }}</button>
+            <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'same' }" @click="setDirFilter('same')">已规范 {{ dirStatusCounts.same }}</button>
+            <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'error' }" @click="setDirFilter('error')">错误 {{ dirStatusCounts.error }}</button>
+          </div>
+          <p class="vn-hint">大目录分页显示，每页最多 100 项；点击某项展开字段明细。单个目录最多扫描 500 个媒体文件。</p>
+        </section>
+
+        <div v-if="!isJobRunning && (!preview.items || !preview.items.length)" class="vn-card vn-empty">
           这个路径下没有可预览的文件。
         </div>
+        <div v-else-if="!isJobRunning && isDirectoryMode && !filteredItems.length" class="vn-card vn-empty">
+          没有符合当前搜索或状态筛选条件的项目。
+        </div>
 
-        <article
-          v-for="(item, idx) in (preview.items || [])"
+        <details
+          v-for="(item, idx) in displayedItems"
           :key="item.path || idx"
           class="vn-card vn-item"
-          :class="['vn-item-' + (item.status || 'error'), { 'vn-item-renamed': item._renamed }]"
+          :class="['vn-item-' + (item.status || 'error'), { 'vn-item-renamed': item._renamed, 'vn-dir-item': isDirectoryMode }]"
+          :open="isDetailOpen(item)"
+          @toggle="onItemToggle(item, $event)"
         >
+          <summary class="vn-item-summary">
+            <span class="vn-status-badge" :class="'vn-st-' + (item.status || 'error')">{{ item._renamed ? '已改名' : statusLabel(item.status) }}</span>
+            <span class="vn-num">#{{ itemNumber(item) }}</span>
+            <span class="vn-sum-old vn-mono" :title="item.old_name">{{ item.old_name }}</span>
+            <span class="vn-sum-arrow" aria-hidden="true">→</span>
+            <span class="vn-sum-new vn-mono" :class="{ 'vn-filename-empty': !item.new_name }" :title="item.new_name">{{ item.new_name || '（未生成）' }}</span>
+            <span class="vn-open-hint">{{ isDirectoryMode ? (isDetailOpen(item) ? '收起' : '详情') : '' }}</span>
+          </summary>
           <div class="vn-item-head">
             <div class="vn-item-id">
               <span class="vn-status-badge" :class="'vn-st-' + (item.status || 'error')">
                 {{ item._renamed ? '已改名' : statusLabel(item.status) }}
               </span>
-              <span class="vn-num">#{{ idx + 1 }}</span>
+              <span class="vn-num">#{{ itemNumber(item) }}</span>
               <span class="vn-item-dir vn-mono" :title="item.path">{{ item.directory || "" }}</span>
             </div>
             <div class="vn-item-actions">
@@ -686,7 +886,7 @@ onMounted(async () => {
                 v-if="item.status === 'ready' && !item._renamed"
                 type="button"
                 class="vn-btn vn-btn-sm vn-btn-primary"
-                :disabled="renamingPath === item.path"
+                :disabled="renamingPath === item.path || isJobRunning"
                 @click="confirmRename(item)"
               >
                 {{ renamingPath === item.path ? '改名中…' : '确认改名' }}
@@ -695,7 +895,7 @@ onMounted(async () => {
             </div>
           </div>
 
-          <div class="vn-name-block">
+          <div v-if="!isDirectoryMode" class="vn-name-block">
             <div class="vn-name-row">
               <span class="vn-name-tag">旧名</span>
               <span class="vn-filename vn-mono">{{ item.old_name || '' }}</span>
@@ -725,31 +925,32 @@ onMounted(async () => {
             <span v-if="item.probe && item.probe.ok === false" class="vn-tag vn-tag-amber">ffprobe 未成功</span>
           </div>
 
-          <details class="vn-details" :open="showDetailsByDefault()">
+          <details class="vn-details" open>
             <summary>字段明细 <span class="vn-count">{{ item.fields ? item.fields.length : 0 }}</span></summary>
-            <table v-if="item.fields && item.fields.length" class="vn-field-table">
-              <thead>
-                <tr><th>字段</th><th>值</th><th>来源</th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="(f, fi) in item.fields" :key="f.key || fi">
-                  <td class="vn-field-label">{{ f.label || f.key }}</td>
-                  <td class="vn-field-value vn-mono">{{ showValue(f.value) }}</td>
-                  <td><span class="vn-source">{{ f.source || '—' }}</span></td>
-                </tr>
-              </tbody>
-            </table>
-            <p v-else class="vn-muted vn-pad">没有字段明细。</p>
+            <div class="vn-table-scroll">
+              <table v-if="item.fields && item.fields.length" class="vn-field-table vn-field-table-five">
+                <thead>
+                  <tr>
+                    <th>字段</th><th>值</th><th>来源</th><th>ffprobe 获得的值</th><th>原文件名推断获得的值</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(f, fi) in item.fields" :key="f.key || fi">
+                    <td class="vn-field-label">{{ f.label || f.key }}</td>
+                    <td class="vn-field-value vn-mono">{{ showValue(f.value) }}</td>
+                    <td><span class="vn-source">{{ f.source || '—' }}</span></td>
+                    <td class="vn-field-candidate vn-mono">{{ f.probe_value || '' }}</td>
+                    <td class="vn-field-candidate vn-mono">{{ f.filename_value || '' }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p v-if="!item.fields || !item.fields.length" class="vn-muted vn-pad">没有字段明细。</p>
           </details>
 
-          <details class="vn-details" :open="showDetailsByDefault()">
-            <summary>ffprobe 摘要 <span v-if="item.probe && item.probe.ok" class="vn-count">成功</span></summary>
+          <div class="vn-streams">
             <template v-if="item.probe && item.probe.ok">
-              <div class="vn-chip-grid">
-                <div v-for="chip in probeChips(item.probe)" :key="chip[0]" class="vn-kv-item">
-                  <span class="vn-kv-key">{{ chip[0] }}</span><span class="vn-kv-val">{{ chip[1] }}</span>
-                </div>
-              </div>
+              <div class="vn-stream-title">音轨 <span class="vn-count">{{ item.probe.audio_count !== undefined && item.probe.audio_count !== null ? item.probe.audio_count : ((item.probe.audio_tracks || []).length) }}</span></div>
               <ul v-if="item.probe.audio_tracks && item.probe.audio_tracks.length" class="vn-audio-list">
                 <li v-for="(t, ti) in item.probe.audio_tracks" :key="ti">
                   <span class="vn-muted">音轨 {{ ti + 1 }}</span>
@@ -758,18 +959,23 @@ onMounted(async () => {
                   <span v-if="t.atmos" class="vn-tag">Atmos</span>
                 </li>
               </ul>
-            </template>
-            <p v-else class="vn-muted vn-pad">{{ (item.probe && item.probe.error) || '没有 ffprobe 结果（目录预览可能为提速而省略）。' }}</p>
-          </details>
+              <p v-else class="vn-muted vn-small">没有检测到音轨。</p>
 
-          <details class="vn-details" :open="showDetailsByDefault()">
-            <summary>原文件名推断（provenance）</summary>
-            <div class="vn-chip-grid">
-              <div v-for="row in provenanceRows(item.provenance)" :key="row.label" class="vn-kv-item">
-                <span class="vn-kv-key">{{ row.label }}</span><span class="vn-kv-val">{{ row.value }}</span>
-              </div>
-            </div>
-          </details>
+              <div class="vn-stream-title">字幕 <span class="vn-count">{{ item.probe.subtitle_count || 0 }}</span></div>
+              <ul v-if="item.probe.subtitle_tracks && item.probe.subtitle_tracks.length" class="vn-audio-list vn-subtitle-list">
+                <li v-for="(t, ti) in item.probe.subtitle_tracks" :key="t.index !== undefined ? t.index : ti">
+                  <span class="vn-muted">字幕 {{ ti + 1 }}</span>
+                  {{ [t.codec, t.language, t.title].filter(Boolean).join(' · ') || '—' }}
+                  <span v-if="t.default" class="vn-tag">默认</span>
+                  <span v-if="t.forced" class="vn-tag">强制</span>
+                  <span v-if="t.hearing_impaired" class="vn-tag">SDH</span>
+                </li>
+              </ul>
+              <p v-else class="vn-muted vn-small">没有内嵌字幕（外挂 .srt/.ass 文件不在视频流里，ffprobe 对视频看不出来）。</p>
+              <p class="vn-hint">探测方式：{{ item.probe.source || '—' }}</p>
+            </template>
+            <p v-else class="vn-muted vn-pad">{{ (item.probe && item.probe.error) || 'ffprobe 未运行或没有返回结果。' }}</p>
+          </div>
 
           <div v-if="candState[item.path] && candState[item.path].open" class="vn-candidates">
             <div class="vn-cand-head">
@@ -822,7 +1028,13 @@ onMounted(async () => {
               </li>
             </ul>
           </div>
-        </article>
+        </details>
+
+        <nav v-if="isDirectoryMode && filteredItems.length" class="vn-card vn-pager" aria-label="目录预览分页">
+          <button type="button" class="vn-btn vn-btn-sm" :disabled="currentPage <= 1" @click="goDirPage(-1)">上一页</button>
+          <span class="vn-pager-info">第 <strong>{{ currentPage }}</strong> / {{ pageCount }} 页 <span class="vn-muted vn-small">· 匹配 {{ filteredItems.length }} 项，共 {{ previewSummary.total }} 项</span></span>
+          <button type="button" class="vn-btn vn-btn-sm" :disabled="currentPage >= pageCount" @click="goDirPage(1)">下一页</button>
+        </nav>
       </template>
 
       <!-- 3. history -->
@@ -1316,6 +1528,64 @@ onMounted(async () => {
 .vn-item-error { border-left: 3px solid rgba(198, 40, 40, 0.75); }
 .vn-item-renamed { opacity: 0.72; }
 
+.vn-jobbar { padding: 12px 16px; border-color: rgba(25, 118, 210, 0.35); }
+.vn-job-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.vn-job-pct { font-family: var(--vn-mono); font-size: 12px; opacity: 0.75; }
+.vn-progress { height: 7px; margin: 9px 0 2px; overflow: hidden; border-radius: 999px; background: var(--vn-soft); }
+.vn-progress > span { display: block; height: 100%; border-radius: inherit; background: var(--vn-blue); transition: width 0.3s ease; }
+
+.vn-dir-tools { padding: 12px 16px; }
+.vn-dir-tools-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.vn-dir-search { flex: 1 1 260px; }
+.vn-page-size { flex: 0 0 auto; width: auto; padding: 5px 8px; }
+.vn-filter-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.vn-filter-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--vn-line);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.vn-filter-btn:hover { background: var(--vn-soft); }
+.vn-filter-on { border-color: var(--vn-blue); background: var(--vn-blue-soft); color: var(--vn-blue); font-weight: 600; }
+
+.vn-item { overflow: hidden; contain: inline-size; }
+.vn-item > .vn-item-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.vn-item > .vn-item-summary::-webkit-details-marker { display: none; }
+.vn-item > .vn-item-summary::before {
+  content: "▸";
+  flex: 0 0 auto;
+  opacity: 0.5;
+  font-size: 12px;
+}
+.vn-item[open] > .vn-item-summary::before { content: "▾"; }
+.vn-item > .vn-item-summary::after { content: none; }
+.vn-item-summary .vn-status-badge { flex: 0 0 auto; }
+.vn-item-summary .vn-num { flex: 0 0 auto; }
+.vn-sum-old, .vn-sum-new {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+.vn-sum-old { opacity: 0.62; }
+.vn-sum-new { font-weight: 600; }
+.vn-sum-arrow { flex: 0 0 auto; opacity: 0.45; }
+.vn-open-hint { flex: 0 0 auto; margin-left: 4px; font-size: 11.5px; opacity: 0.55; white-space: nowrap; }
+.vn-item[open] > .vn-item-summary { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--vn-line); }
+
 .vn-item-head {
   display: flex;
   justify-content: space-between;
@@ -1428,6 +1698,11 @@ onMounted(async () => {
 .vn-field-label { white-space: nowrap; font-weight: 600; }
 .vn-field-value { word-break: break-word; }
 .vn-source { font-size: 11.5px; opacity: 0.75; white-space: nowrap; }
+.vn-table-scroll { overflow-x: auto; }
+.vn-field-table-five { min-width: 720px; }
+.vn-field-table-five th, .vn-field-table-five td { white-space: normal; }
+.vn-field-table-five th:nth-child(4), .vn-field-table-five th:nth-child(5) { min-width: 145px; }
+.vn-field-candidate { opacity: 0.88; word-break: break-word; }
 
 .vn-chip-grid {
   display: grid;
@@ -1442,6 +1717,12 @@ onMounted(async () => {
 .vn-audio-list { margin-top: 8px; font-size: 12px; }
 .vn-audio-list li { padding: 3px 0; border-bottom: 1px solid rgba(127, 127, 127, 0.12); }
 .vn-audio-list li:last-child { border-bottom: 0; }
+.vn-streams { margin-top: 11px; padding: 9px 11px; border: 1px solid var(--vn-line); border-radius: 8px; background: var(--vn-soft2); }
+.vn-stream-title { margin-top: 7px; font-size: 12.5px; font-weight: 600; }
+.vn-stream-title:first-child { margin-top: 0; }
+.vn-subtitle-list { margin-top: 5px; }
+.vn-pager { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; }
+.vn-pager-info { font-size: 12.5px; }
 
 .vn-candidates {
   margin-top: 11px;

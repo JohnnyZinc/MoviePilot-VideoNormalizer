@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/VideoNormalizerPanel-GT5jp4iv.css","assets/Page-CHbRN-R8.css","assets/Config-DVBmljEx.css","assets/AppPage-koI0BI8x.css"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/VideoNormalizerPanel-Bp3KskBh.css","assets/Page-CHbRN-R8.css","assets/Config-DVBmljEx.css","assets/AppPage-koI0BI8x.css"])))=>i.map(i=>d[i]);
 import { t as init$1 } from "./dist-C_Si945e.js";
 import { t as share } from "./helpers-BNnGRgYn.js";
 import { t as __vitePreload } from "./vite-preload-helper-DCCMlpyX.js";
@@ -43,7 +43,7 @@ var virtual_mf_exposes___mfe_internal__VideoNormalizer__assets_remoteEntry_js_de
 	"./Page": async () => {
 		await injectCssAssets("./Page");
 		await Promise.all([]);
-		const importModule = await loadExposedModule("./Page", () => __vitePreload(() => import("./Page-DboAPfUU.js"), __vite__mapDeps([0,1])));
+		const importModule = await loadExposedModule("./Page", () => __vitePreload(() => import("./Page-BZLQtuKI.js"), __vite__mapDeps([0,1])));
 		const dependencyPending = importModule && importModule.__mf_remote_dependency_pending;
 		if (dependencyPending && typeof dependencyPending.then === "function") await dependencyPending;
 		const exportModule = {};
@@ -57,7 +57,7 @@ var virtual_mf_exposes___mfe_internal__VideoNormalizer__assets_remoteEntry_js_de
 	"./Config": async () => {
 		await injectCssAssets("./Config");
 		await Promise.all([]);
-		const importModule = await loadExposedModule("./Config", () => __vitePreload(() => import("./Config-CS3CV44f.js"), __vite__mapDeps([2])));
+		const importModule = await loadExposedModule("./Config", () => __vitePreload(() => import("./Config-AcQRupm0.js"), __vite__mapDeps([2])));
 		const dependencyPending = importModule && importModule.__mf_remote_dependency_pending;
 		if (dependencyPending && typeof dependencyPending.then === "function") await dependencyPending;
 		const exportModule = {};
@@ -71,7 +71,7 @@ var virtual_mf_exposes___mfe_internal__VideoNormalizer__assets_remoteEntry_js_de
 	"./AppPage": async () => {
 		await injectCssAssets("./AppPage");
 		await Promise.all([]);
-		const importModule = await loadExposedModule("./AppPage", () => __vitePreload(() => import("./AppPage-BUDlCjza.js"), __vite__mapDeps([0,3])));
+		const importModule = await loadExposedModule("./AppPage", () => __vitePreload(() => import("./AppPage--td0q8I3.js"), __vite__mapDeps([0,3])));
 		const dependencyPending = importModule && importModule.__mf_remote_dependency_pending;
 		if (dependencyPending && typeof dependencyPending.then === "function") await dependencyPending;
 		const exportModule = {};
@@ -219,7 +219,7 @@ var __mfResolveExternalSharedProvider = (instances, scopeRoot, shared, scopeName
 	};
 };
 async function getLocalSharedImportMap() {
-	if (!localSharedImportMapPromise) localSharedImportMapPromise = retrySharedInit(() => __vitePreload(() => import("./_virtual_mf-localSharedImportMap___mfe_internal__VideoNormalizer__mf_owner__1-BsknCWxC.js"), [])).catch((e) => {
+	if (!localSharedImportMapPromise) localSharedImportMapPromise = retrySharedInit(() => __vitePreload(() => import("./_virtual_mf-localSharedImportMap___mfe_internal__VideoNormalizer__mf_owner__1-Bp97gZMa.js"), [])).catch((e) => {
 		localSharedImportMapPromise = void 0;
 		throw e;
 	});
@@ -1116,7 +1116,7 @@ export { getExposes as get, init };
 
 if (typeof document !== 'undefined' && document.head) {
   try {
-    for (const __mfWarmupPath of ["./_virtual_mf-localSharedImportMap___mfe_internal__VideoNormalizer__mf_owner__1-BsknCWxC.js","./dist-C_Si945e.js","./vite-preload-helper-DCCMlpyX.js","./utils-B6WC9YIL.js"]) {
+    for (const __mfWarmupPath of ["./_virtual_mf-localSharedImportMap___mfe_internal__VideoNormalizer__mf_owner__1-Bp97gZMa.js","./dist-C_Si945e.js","./vite-preload-helper-DCCMlpyX.js","./utils-B6WC9YIL.js"]) {
       const __mfWarmupLink = document.createElement('link');
       __mfWarmupLink.rel = 'modulepreload';
       __mfWarmupLink.crossOrigin = '';

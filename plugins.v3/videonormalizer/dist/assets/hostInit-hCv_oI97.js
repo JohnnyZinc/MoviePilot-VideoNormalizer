@@ -101,7 +101,7 @@ async function initHost() {
 		};
 		const runtime = await (await __vitePreload(() => import("./remoteEntry.js"), [])).init();
 		const { usedShared, shareBatches } = await __vitePreload(async () => {
-			const { usedShared, shareBatches } = await import("./_virtual_mf-localSharedImportMap___mfe_internal__VideoNormalizer__mf_owner__1-BsknCWxC.js");
+			const { usedShared, shareBatches } = await import("./_virtual_mf-localSharedImportMap___mfe_internal__VideoNormalizer__mf_owner__1-Bp97gZMa.js");
 			return {
 				usedShared,
 				shareBatches
