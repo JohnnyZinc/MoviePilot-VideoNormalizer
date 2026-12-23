@@ -53,8 +53,13 @@ HISTORY_KEY = "video_normalizer_history"
 HISTORY_MAX = 200
 PREVIEW_TTL_SECONDS = 1800
 PREVIEW_CACHE_MAX = 2000
+PREVIEW_JOB_TTL_SECONDS = 1800
+PREVIEW_JOB_MAX = 30
 
 BATCH_PROBE_PLACEHOLDER: Dict[str, Any] = {"ok": False, "error": "批量预览未探测"}
+
+DIRECTORY_MAX_FILES = 500
+DIRECTORY_PROBE_CONCURRENCY = 4
 
 _FALLBACK_MEDIA_EXTS = frozenset(
     {
@@ -281,12 +286,14 @@ def _meta_snapshot(meta: Any) -> Dict[str, Any]:
         return {}
     return {
         "name": _as_text(_first(meta, "name", "cn_name")),
+        "en_name": _as_text(_get(meta, "en_name", "")),
         "year": _as_text(_get(meta, "year", "")),
         "begin_season": _to_int(_first(meta, "begin_season", "season")),
         "begin_episode": _to_int(_first(meta, "begin_episode", "episode")),
         "end_season": _to_int(_get(meta, "end_season")),
         "end_episode": _to_int(_get(meta, "end_episode")),
         "season_episode": _as_text(_get(meta, "season_episode", "")),
+        "part": _as_text(_get(meta, "part", "")),
         "resource_type": _as_text(_get(meta, "resource_type", "")),
         "resource_pix": _as_text(_get(meta, "resource_pix", "")),
         "resource_effect": _as_text(_get(meta, "resource_effect", "")),
@@ -383,6 +390,83 @@ def _probe_from_meta(meta: Any) -> Dict[str, Any]:
     return result
 
 
+def _ffprobe_comparison_values(probe: Any) -> Dict[str, str]:
+    """Normalised ffprobe-side candidates for the five-column preview table."""
+    if not isinstance(probe, Mapping) or not probe.get("ok"):
+        return {}
+    if probe.get("_from_filename"):
+        return {}
+
+    effects = probe.get("effects") or []
+    if isinstance(effects, (list, tuple)):
+        effect_text = ".".join(str(item) for item in effects if str(item).strip())
+    else:
+        effect_text = _as_text(effects)
+    fps = probe.get("fps")
+    audio_count = _to_int(probe.get("audio_count"))
+    return {
+        "resolution": _as_text(probe.get("video_format")),
+        "video_codec": _as_text(probe.get("video_codec")),
+        "video_bit": _as_text(probe.get("video_bit")),
+        "effect": effect_text or _as_text(probe.get("dynamic_range")),
+        "fps": ("%sfps" % fps) if fps else "",
+        "audio_codec": _as_text(probe.get("audio_codec")),
+        "audio_channels": _as_text(probe.get("audio_channels")),
+        "atmos": "Atmos" if probe.get("atmos") else "",
+        "audio_count": ("%sAudio" % audio_count) if audio_count else "",
+    }
+
+
+def _filename_comparison_values(item: Mapping[str, Any]) -> Dict[str, str]:
+    """Original filename/directory parsed candidates for the comparison table."""
+    meta = item.get("meta") if isinstance(item.get("meta"), Mapping) else {}
+    prov = item.get("provenance") if isinstance(item.get("provenance"), Mapping) else {}
+    from_meta = _probe_from_meta(meta)
+    audio_count = _to_int(from_meta.get("audio_count"))
+    effects = from_meta.get("effects") or ""
+    if isinstance(effects, (list, tuple)):
+        effects = ".".join(str(e) for e in effects if str(e).strip())
+
+    return {
+        "main_title": _as_text(meta.get("name")),
+        "second_title": _as_text(meta.get("en_name")),
+        "year": _as_text(meta.get("year")),
+        "edition": _as_text(prov.get("edition")),
+        "episode": _as_text(meta.get("season_episode")),
+        "part": _as_text(meta.get("part")),
+        "resolution": _as_text(meta.get("resource_pix")) or _as_text(from_meta.get("video_format")),
+        "platform": _as_text(prov.get("web_source")) or _as_text(meta.get("web_source")),
+        "source": _as_text(prov.get("resource_type")) or _as_text(meta.get("resource_type")),
+        "remux": "REMUX" if prov.get("remux") else "",
+        "video_codec": _as_text(meta.get("video_encode")),
+        "video_bit": _as_text(meta.get("video_bit")) or _as_text(from_meta.get("video_bit")),
+        "effect": _as_text(meta.get("resource_effect")) or _as_text(effects),
+        "fps": _as_text(meta.get("fps")) or _as_text(from_meta.get("fps")),
+        "audio_codec": _as_text(meta.get("audio_encode")),
+        "audio_channels": _as_text(from_meta.get("audio_channels")),
+        "atmos": "Atmos" if from_meta.get("atmos") else "",
+        "audio_count": ("%sAudio" % audio_count) if audio_count else "",
+        "revision": _as_text(prov.get("revision")),
+        "release_group": _as_text(prov.get("release_group")) or _as_text(meta.get("resource_team")),
+        "file_ext": _as_text(item.get("ext")),
+    }
+
+
+def _annotate_field_comparisons(item: Mapping[str, Any]) -> None:
+    """Attach the ffprobe and original-filename candidate columns to each field."""
+    fields = item.get("fields")
+    if not isinstance(fields, list) or not fields:
+        return
+    probe_values = _ffprobe_comparison_values(item.get("probe"))
+    filename_values = _filename_comparison_values(item)
+    for field in fields:
+        if not isinstance(field, dict):
+            continue
+        key = _as_text(field.get("key"))
+        field["probe_value"] = probe_values.get(key, "")
+        field["filename_value"] = filename_values.get(key, "")
+
+
 def _recognized_dict(media: Any, meta: Any) -> Optional[Dict[str, Any]]:
     """把 MediaInfo + MetaInfoPath 归一成 API 契约里的 recognized 结构。"""
     if media is None:
@@ -466,7 +550,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "0.2.0"
+    plugin_version = "0.3.2"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -492,6 +576,17 @@ class VideoNormalizer(_PluginBase):
         cache = getattr(self, "_preview_cache", None)
         if isinstance(cache, dict):
             cache.clear()
+        tasks = getattr(self, "_preview_job_tasks", None)
+        if isinstance(tasks, dict):
+            for task in list(tasks.values()):
+                try:
+                    task.cancel()
+                except Exception:
+                    pass
+            tasks.clear()
+        jobs = getattr(self, "_preview_jobs", None)
+        if isinstance(jobs, dict):
+            jobs.clear()
 
     @staticmethod
     def get_render_mode() -> Tuple[str, Optional[str]]:
@@ -549,6 +644,13 @@ class VideoNormalizer(_PluginBase):
                 "methods": ["POST"],
                 "auth": "bear",
                 "summary": "预览单个文件或目录的规范命名结果",
+            },
+            {
+                "path": "/preview_job",
+                "endpoint": self.api_preview_job,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "轮询目录批量预览进度与增量结果",
             },
             {
                 "path": "/candidates",
@@ -770,6 +872,175 @@ class VideoNormalizer(_PluginBase):
         return token
 
     # ------------------------------------------------------------------
+    # 目录批量预览后台任务
+    # ------------------------------------------------------------------
+
+    def _jobs(self) -> Dict[str, Dict[str, Any]]:
+        jobs = getattr(self, "_preview_jobs", None)
+        if not isinstance(jobs, dict):
+            jobs = {}
+            self._preview_jobs = jobs
+        return jobs
+
+    def _job_tasks(self) -> Dict[str, Any]:
+        tasks = getattr(self, "_preview_job_tasks", None)
+        if not isinstance(tasks, dict):
+            tasks = {}
+            self._preview_job_tasks = tasks
+        return tasks
+
+    def _prune_jobs(self) -> None:
+        jobs = self._jobs()
+        tasks = self._job_tasks()
+        now = time.time()
+        for job_id, job in list(jobs.items()):
+            if job.get("state") == "running":
+                continue
+            finished = float(job.get("finished_at") or job.get("created_at") or 0)
+            if now - finished > PREVIEW_JOB_TTL_SECONDS:
+                jobs.pop(job_id, None)
+                tasks.pop(job_id, None)
+        if len(jobs) > PREVIEW_JOB_MAX:
+            finished_ids = [
+                job_id for job_id, job in jobs.items() if job.get("state") != "running"
+            ]
+            finished_ids.sort(key=lambda job_id: float(jobs[job_id].get("finished_at") or 0))
+            for job_id in finished_ids[: max(0, len(jobs) - PREVIEW_JOB_MAX)]:
+                jobs.pop(job_id, None)
+                tasks.pop(job_id, None)
+
+    def _job_public(self, job: Mapping[str, Any]) -> Dict[str, Any]:
+        items = [
+            item for item in (job.get("items") or []) if isinstance(item, dict)
+        ]
+        return {
+            "mode": "directory",
+            "job_id": job.get("id"),
+            "state": job.get("state") or "running",
+            "directory": job.get("directory"),
+            "directory_recognition": job.get("directory_recognition"),
+            "items": items,
+            "summary": _summarize(items),
+            "total": int(job.get("total") or 0),
+            "processed": int(job.get("processed") or 0),
+            "batch_limit": int(job.get("batch_limit") or DIRECTORY_MAX_FILES),
+            "error": job.get("error"),
+        }
+
+    def _start_directory_job(self, directory: Path) -> Dict[str, Any]:
+        """Create a background directory preview and return its initial snapshot."""
+        files = self._collect_media_files(directory, DIRECTORY_MAX_FILES)
+        self._prune_jobs()
+        job_id = uuid.uuid4().hex
+        job: Dict[str, Any] = {
+            "id": job_id,
+            "directory": str(directory),
+            "state": "running",
+            "total": len(files),
+            "processed": 0,
+            "items": [],
+            "directory_recognition": None,
+            "batch_limit": DIRECTORY_MAX_FILES,
+            "error": None,
+            "created_at": time.time(),
+            "finished_at": None,
+        }
+        self._jobs()[job_id] = job
+        try:
+            task = asyncio.create_task(self._run_directory_job(job_id, directory, files))
+            self._job_tasks()[job_id] = task
+        except Exception as exc:
+            job["state"] = "error"
+            job["error"] = "无法启动目录预览任务：%s" % exc
+            job["finished_at"] = time.time()
+        return self._job_public(job)
+
+    async def _run_directory_job(
+        self, job_id: str, directory: Path, files: List[Path]
+    ) -> None:
+        """Process every file (including real ffprobe) and update the job incrementally."""
+        job = self._jobs().get(job_id)
+        if not isinstance(job, dict):
+            return
+        try:
+            directory_media = None
+            try:
+                dctx = await MediaChain().async_recognize_by_path(
+                    str(directory), obtain_images=False
+                )
+                directory_media = _get(dctx, "media_info")
+                dmeta = _get(dctx, "meta_info")
+                if dmeta is None:
+                    dmeta = self._metainfo_for(directory)
+                if directory_media is not None:
+                    job["directory_recognition"] = _recognized_dict(directory_media, dmeta)
+            except Exception as exc:
+                logger.warning("VideoNormalizer 目录识别失败 %s: %s", directory, exc)
+
+            slots: List[Optional[Dict[str, Any]]] = [None] * len(files)
+            completed = 0
+            semaphore = asyncio.Semaphore(DIRECTORY_PROBE_CONCURRENCY)
+
+            async def _worker(index: int, file_path: Path) -> None:
+                nonlocal completed
+                async with semaphore:
+                    try:
+                        item = await self._preview_one(
+                            file_path,
+                            probe_enabled=True,
+                            fallback_media=directory_media,
+                        )
+                    except Exception as exc:  # _preview_one 已兜底，这里再保一层
+                        logger.exception("VideoNormalizer 目录子项预览失败 %s: %s", file_path, exc)
+                        item = {
+                            "path": str(file_path),
+                            "directory": str(file_path.parent),
+                            "old_name": file_path.name,
+                            "new_name": "",
+                            "new_path": "",
+                            "ext": file_path.suffix,
+                            "status": "error",
+                            "error": "预览失败：%s" % exc,
+                            "warnings": [],
+                            "recognized": None,
+                            "meta": {},
+                            "probe": {"ok": False, "error": "预览失败：%s" % exc},
+                            "provenance": {},
+                            "fields": [],
+                            "preview_token": "",
+                            "candidates": [],
+                        }
+                slots[index] = item
+                completed += 1
+                job["processed"] = completed
+                job["items"] = [slot for slot in slots if isinstance(slot, dict)]
+
+            if files:
+                await asyncio.gather(
+                    *(_worker(index, file_path) for index, file_path in enumerate(files))
+                )
+
+            if job.get("directory_recognition") is None:
+                for item in job.get("items") or []:
+                    if isinstance(item, dict) and item.get("recognized"):
+                        job["directory_recognition"] = item["recognized"]
+                        break
+            job["state"] = "done"
+            job["finished_at"] = time.time()
+        except asyncio.CancelledError:
+            job["state"] = "error"
+            job["error"] = "目录预览任务已取消"
+            job["finished_at"] = time.time()
+            raise
+        except Exception as exc:
+            logger.exception("VideoNormalizer 目录预览任务失败 %s: %s", directory, exc)
+            job["state"] = "error"
+            job["error"] = "目录预览失败：%s" % exc
+            job["finished_at"] = time.time()
+        finally:
+            self._job_tasks().pop(job_id, None)
+
+    # ------------------------------------------------------------------
     # 识别与单项 preview
     # ------------------------------------------------------------------
 
@@ -904,6 +1175,7 @@ class VideoNormalizer(_PluginBase):
             new_name = _as_text(built.get("filename"))
             item["fields"] = list(built.get("fields") or [])
             item["warnings"] = list(built.get("warnings") or [])
+            _annotate_field_comparisons(item)
             if not probe_enabled and probe_result.get("_from_filename"):
                 for field in item["fields"]:
                     if field.get("key") in _FILENAME_PROBE_KEYS:
@@ -940,7 +1212,7 @@ class VideoNormalizer(_PluginBase):
             item["error"] = "预览失败：%s" % exc
             return item
 
-    def _collect_media_files(self, directory: Path, limit: int = 60) -> List[Path]:
+    def _collect_media_files(self, directory: Path, limit: int = DIRECTORY_MAX_FILES) -> List[Path]:
         out: List[Path] = []
         try:
             candidates = sorted(directory.rglob("*"), key=lambda p: str(p).lower())
@@ -955,66 +1227,6 @@ class VideoNormalizer(_PluginBase):
             except OSError:
                 continue
         return out
-
-    async def _preview_directory(self, directory: Path) -> Dict[str, Any]:
-        files = self._collect_media_files(directory, 60)
-
-        directory_media = None
-        directory_recognition: Optional[Dict[str, Any]] = None
-        try:
-            dctx = await MediaChain().async_recognize_by_path(
-                str(directory), obtain_images=False
-            )
-            directory_media = _get(dctx, "media_info")
-            dmeta = _get(dctx, "meta_info")
-            if dmeta is None:
-                dmeta = self._metainfo_for(directory)
-            if directory_media is not None:
-                directory_recognition = _recognized_dict(directory_media, dmeta)
-        except Exception as exc:
-            logger.warning("VideoNormalizer 目录识别失败 %s: %s", directory, exc)
-
-        items: List[Dict[str, Any]] = []
-        for file_path in files:
-            try:
-                item = await self._preview_one(
-                    file_path, probe_enabled=False, fallback_media=directory_media
-                )
-            except Exception as exc:  # _preview_one 已兜底，这里再保一层
-                logger.exception("VideoNormalizer 目录子项预览失败 %s: %s", file_path, exc)
-                item = {
-                    "path": str(file_path),
-                    "directory": str(file_path.parent),
-                    "old_name": file_path.name,
-                    "new_name": "",
-                    "new_path": "",
-                    "ext": file_path.suffix,
-                    "status": "error",
-                    "error": "预览失败：%s" % exc,
-                    "warnings": [],
-                    "recognized": None,
-                    "meta": {},
-                    "probe": dict(BATCH_PROBE_PLACEHOLDER),
-                    "provenance": {},
-                    "fields": [],
-                    "preview_token": "",
-                    "candidates": [],
-                }
-            items.append(item)
-
-        if directory_recognition is None:
-            for item in items:
-                if item.get("recognized"):
-                    directory_recognition = item["recognized"]
-                    break
-
-        return {
-            "mode": "directory",
-            "directory": str(directory),
-            "directory_recognition": directory_recognition,
-            "items": items,
-            "summary": _summarize(items),
-        }
 
     # ------------------------------------------------------------------
     # POST /preview
@@ -1046,7 +1258,7 @@ class VideoNormalizer(_PluginBase):
             if target.is_dir():
                 if candidate is not None:
                     return _fail("candidate 只支持单文件预览，不能用于目录")
-                data = await self._preview_directory(target)
+                data = self._start_directory_job(target)
                 return _ok(data)
 
             if not target.is_file():
@@ -1071,6 +1283,20 @@ class VideoNormalizer(_PluginBase):
         except Exception as exc:
             logger.exception("VideoNormalizer /preview 失败: %s", exc)
             return _fail("预览失败：%s" % exc)
+
+    async def api_preview_job(self, id: str = "") -> Dict[str, Any]:
+        """Return the current progress and partial results of a directory preview job."""
+        try:
+            job_id = _as_text(id)
+            if not job_id:
+                return _fail("缺少目录预览任务 id")
+            job = self._jobs().get(job_id)
+            if not isinstance(job, dict):
+                return _fail("目录预览任务不存在或已过期，请重新预览")
+            return _ok(self._job_public(job))
+        except Exception as exc:
+            logger.exception("VideoNormalizer /preview_job 失败: %s", exc)
+            return _fail("读取目录预览进度失败：%s" % exc)
 
     # ------------------------------------------------------------------
     # POST /candidates

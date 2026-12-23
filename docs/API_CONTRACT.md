@@ -36,15 +36,33 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 请求 JSON：`{"path": "/abs/path/to/file.strm" 或 "/abs/dir", "candidate": null | {"media_source": "themoviedb", "media_id": "25676"}}`
 
-`data`：
+单文件调用返回 `data`（立刻返回完整 `items`）：
 
 ```json
 {
-  "mode": "file" | "directory",
+  "mode": "file",
   "directory": "/abs/dir",
   "directory_recognition": { ...同 recognized 结构，目录级识别... } | null,
   "items": [PreviewItem, ...],
   "summary": {"total": 1, "ready": 1, "unrecognized": 0, "error": 0, "warning_count": 0}
+}
+```
+
+目录调用会立刻返回一个**后台任务快照**（`state=running`；随后用 `/preview_job` 轮询）：
+
+```json
+{
+  "mode": "directory",
+  "job_id": "uuid-hex",
+  "state": "running" | "done" | "error",
+  "directory": "/abs/dir",
+  "directory_recognition": { ... } | null,
+  "items": [PreviewItem, ...],
+  "summary": {"total": 12, "ready": 12, "unrecognized": 0, "error": 0, "same": 0, "warning_count": 0},
+  "total": 291,
+  "processed": 0,
+  "batch_limit": 500,
+  "error": null
 }
 ```
 
@@ -76,17 +94,28 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
   "probe": { ...probe.probe_media 的返回... },
   "provenance": {"edition": null, "web_source": null, "resource_type": "BluRay",
                  "remux": false, "revision": null, "release_group": "CMCT"},
-  "fields": [{"key": "...", "label": "中文标签", "value": "...", "source": "TMDB|ffprobe|原文件名|默认值"}],
+  "fields": [{"key": "...", "label": "中文标签", "value": "...", "source": "TMDB|ffprobe|原文件名|默认值",
+              "probe_value": "ffprobe 这一列的值（可为空）", "filename_value": "原文件名推断这一列的值（可为空）"}],
   "preview_token": "uuid-hex",
   "candidates": []
 }
 ```
 
 - `status=ready` 才可 `rename`；`same` 表示新名与旧名相同；`unrecognized` 时 `new_name` 为空。
-- 目录 preview：列目录内递归（最多 60 个）媒体文件（`.strm`, `.mkv` 等）逐一 preview；
-  `directory_recognition` 为对目录路径做识别的结果，用于「文件名没信息时用目录名」。
-  批量下 `probe` 可省略/简化为 `{ok:false}` 以控制耗时，但必须保留识别结果与建议名。
+- 目录 preview：递归最多 500 个媒体文件（`.strm`, `.mkv` 等），**每个文件都真实调用 ffprobe**；
+  后台任务以最多 4 个并发处理，结果随完成逐步追加到 `items`。`total` 是计划处理总数，`processed` 是已完成数。
+  `summary` 只统计当前已完成的 `items`。`state` 变为 `done` 后表示全部完成。
+  `directory_recognition` 为对目录路径做识别的结果，用于「文件名没信息时用目录名」；是展示/兜底参考。
+- 目录模式中，`probe.audio_tracks` 列出全部音轨；`probe.subtitle_count` / `probe.subtitle_tracks` 列出内嵌字幕
+  （`index, codec, codec_name, language, title, default, forced, hearing_impaired`）。外挂 `.srt/.ass` 不属于视频流。
+- `fields` 五列对比：`value` + `source` 是最终采用的值/来源；`probe_value` 是 ffprobe 候选；`filename_value` 是原文件名/目录名推断候选；没有就是空字符串。
 - 传 `candidate` 时：用该 `(media_source, media_id)` 锁定候选，重新做媒体详情；只对单文件。
+
+### GET `/preview_job?id=<job_id>`
+
+返回目录 preview 的当前快照，结构与 `POST /preview` 的目录响应相同（`mode=directory`）。
+前端约每 0.8s 轮询直到 `state=done/error`；任务只保存在插件实例内存中（TTL 约 30 分钟）。
+重启/重载插件后任务丢失，需要重新预览。
 
 ### POST `/candidates`
 

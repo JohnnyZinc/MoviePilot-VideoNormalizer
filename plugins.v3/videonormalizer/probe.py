@@ -167,6 +167,8 @@ def _empty_result() -> dict[str, Any]:
         "atmos": False,
         "audio_count": 0,
         "audio_tracks": [],
+        "subtitle_count": 0,
+        "subtitle_tracks": [],
         # Extra informational fields (not required by callers).
         "dynamic_range": None,
         "video_width": None,
@@ -486,6 +488,38 @@ def _audio_track_summary(stream: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_SUBTITLE_CODEC_MAP = {
+    "subrip": "SubRip",
+    "srt": "SubRip",
+    "ass": "ASS",
+    "ssa": "SSA",
+    "mov_text": "MOV_TEXT",
+    "webvtt": "WebVTT",
+    "hdmv_pgs_subtitle": "PGS",
+    "dvd_subtitle": "DVD_SUBTITLE",
+    "dvb_subtitle": "DVB_SUBTITLE",
+    "text": "TEXT",
+}
+
+
+def _subtitle_track_summary(stream: dict[str, Any]) -> dict[str, Any]:
+    """Compact description of one embedded subtitle stream for the preview UI."""
+
+    tags = stream.get("tags") if isinstance(stream.get("tags"), dict) else {}
+    disp = stream.get("disposition") if isinstance(stream.get("disposition"), dict) else {}
+    codec_name = str(stream.get("codec_name") or "").strip().lower() or None
+    return {
+        "index": stream.get("index"),
+        "codec": _SUBTITLE_CODEC_MAP.get(codec_name or "", codec_name.upper() if codec_name else None),
+        "codec_name": codec_name,
+        "language": tags.get("language"),
+        "title": tags.get("title") or tags.get("name"),
+        "default": disp.get("default") in (1, True, "1"),
+        "forced": disp.get("forced") in (1, True, "1"),
+        "hearing_impaired": disp.get("hearing_impaired") in (1, True, "1"),
+    }
+
+
 def parse_ffprobe(data: Any) -> dict[str, Any]:
     """Turn one ffprobe ``-print_format json`` document into naming fields.
 
@@ -501,6 +535,14 @@ def parse_ffprobe(data: Any) -> dict[str, Any]:
     if not isinstance(streams, list):
         out["error"] = "ffprobe 输出缺少 streams 列表"
         return out
+
+    subtitles = [
+        stream
+        for stream in streams
+        if isinstance(stream, dict) and stream.get("codec_type") == "subtitle"
+    ]
+    out["subtitle_count"] = len(subtitles)
+    out["subtitle_tracks"] = [_subtitle_track_summary(stream) for stream in subtitles]
 
     video_s, audio_s, audios = _pick_streams(streams)
     if video_s is None:

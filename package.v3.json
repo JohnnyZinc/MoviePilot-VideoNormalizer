@@ -3,12 +3,15 @@
     "name": "视频规范命名",
     "description": "手动选择文件或目录，按统一规范预览改名前后的字段与来源，确认后执行规范化重命名。",
     "labels": "媒体管理,重命名",
-    "version": "0.2.0",
+    "version": "0.3.2",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/refs/heads/main/icons/ffmpeg.png",
     "author": "johnn",
     "level": 1,
     "system_version": ">=3.3.0,<4",
     "history": {
+      "0.3.2": "修复新目录摘要行引起的页面横向溢出。",
+      "0.3.1": "补齐大目录提示文案并刷新前端构建产物。",
+      "0.3.0": "目录预览对每个文件真实调用 ffprobe，增加内嵌字幕轨列表与字段明细五列对比；大目录改为后台进度与分页精简列表。",
       "0.2.0": "完整里程碑：识别预览、ffprobe 与原文件名解析、规范命名、确认改名与回滚、目录级识别与候选选择。",
       "0.1.0": "首个里程碑：V3 插件骨架与可视化面板。"
     }
