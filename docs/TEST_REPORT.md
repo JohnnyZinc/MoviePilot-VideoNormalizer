@@ -1,6 +1,6 @@
 # VideoNormalizer 验证报告
 
-日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.4.1（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 与 v0.4 验证为当前版本）
+日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.4.2（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 与 v0.4.2 修复为当前版本）
 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
@@ -144,3 +144,12 @@
 - `test_naming.py + test_probe.py + test_provenance.py + test_subtitles.py`：**210 passed**；`python -m py_compile` 通过。
 - 本轮测试临时目录 `/mnt/user/media/_vn_ui_case` 已删除；临时账号 `vn_ui_verifier` 已删除；
   插件 reset 后恢复 `enabled=true`（此时配置只有 enabled，无 allowed_roots），测试历史为空；正式影视库文件未改动。
+
+## v0.4.2 弹窗相对窗口居中修复
+
+- 问题：`.vn-modal-mask` 原先用 `position: fixed`，但仍位于会滚动/做过渡的页面祖先内部，fixed 被该祖先的 transform/containing block 影响，弹窗相对整张长页面居中；页面滚到下方时用户要再往下翻才看见。
+- 修复：把预览弹窗 `Teleport` 到 `.v-application` 根（保留 Vuetify 主题变量），`position:fixed; inset:0` 相对浏览器视口居中；打开时锁定 `body` 滚动，关闭/卸载时恢复。弹窗内部样式与紫/蓝主题变量随 Teleport 重新声明。
+- 真机验证：进入《龙珠Z》目录（页面共 625 行，其中 291 个媒体文件），把页面滚到最底 `scrollY=24824` 后点击最后一个文件打开弹窗：
+  `modalTop=29, modalBottom=691, modalCenter=360, viewportCenter=360, fullyVisible=true`；
+  `maskPosition=fixed`, mask 的父节点为 `.v-application`，`scrollY` 保持在 24824 且 `bodyOverflow=hidden`。
+- 截图：`screenshots/16-v042-modal-long-dir.png`；插件 v0.4.2 `state=true, runtime_status=active`，临时测试账号已清理，历史为空。

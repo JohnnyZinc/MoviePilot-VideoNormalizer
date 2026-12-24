@@ -23,7 +23,7 @@ var importMap = {
 		return await __vitePreload(() => import("./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__prebuild__vuetify_mf_1_styles__prebuild__-D-pmmMtD.js"), __vite__mapDeps([0]));
 	},
 	"vuetify": async () => {
-		return await __vitePreload(() => import("./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__prebuild__vuetify__prebuild__-B1ZEadkl.js"), []);
+		return await __vitePreload(() => import("./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__prebuild__vuetify__prebuild__-DwfgKZaF.js"), []);
 	}
 };
 var usedShared = {

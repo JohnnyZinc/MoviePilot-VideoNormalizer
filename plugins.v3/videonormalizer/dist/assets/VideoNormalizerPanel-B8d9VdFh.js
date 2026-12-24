@@ -1,4 +1,4 @@
-import { A as __mf_58, B as __mf_91, F as __mf_81, I as __mf_82, L as __mf_83, M as __mf_61, N as __mf_69, P as __mf_80, R as __mf_84, T as __mf_45, _ as __mf_21, b as __mf_24, c as __mf_132, g as __mf_20, j as __mf_60, k as __mf_55, m as __mf_168, o as __mf_122, r as __mf_112, s as __mf_126, u as __mf_138, v as __mf_22, w as __mf_43, y as __mf_23, z as __mf_90 } from "./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__loadShare__shared-CtaG8C40.js";
+import { A as __mf_58, B as __mf_90, F as __mf_80, I as __mf_81, L as __mf_82, M as __mf_61, N as __mf_69, P as __mf_73, R as __mf_83, T as __mf_45, V as __mf_91, _ as __mf_21, b as __mf_24, c as __mf_132, g as __mf_20, j as __mf_60, k as __mf_55, m as __mf_168, o as __mf_122, r as __mf_112, s as __mf_126, u as __mf_138, v as __mf_22, w as __mf_43, y as __mf_23, z as __mf_84 } from "./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__loadShare__shared-CjG80Rq7.js";
 import { t as _plugin_vue_export_helper_default } from "./_plugin-vue_export-helper-DjkACiAr.js";
 // src/api.js
 /**
@@ -582,6 +582,17 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 		});
 		let jobTimer = null;
 		let currentJobId = "";
+		let previousBodyOverflow = null;
+		function lockBodyScroll() {
+			if (previousBodyOverflow !== null) return;
+			previousBodyOverflow = document.body.style.overflow || "";
+			document.body.style.overflow = "hidden";
+		}
+		function unlockBodyScroll() {
+			if (previousBodyOverflow === null) return;
+			document.body.style.overflow = previousBodyOverflow;
+			previousBodyOverflow = null;
+		}
 		function clearCandidateStates() {
 			for (const key of Object.keys(candState)) delete candState[key];
 		}
@@ -622,6 +633,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 		async function beginPreview(requestFactory, label, fresh = true) {
 			stopJobPolling();
 			modalOpen.value = true;
+			lockBodyScroll();
 			previewLoading.value = true;
 			previewError.value = "";
 			preview.value = null;
@@ -669,6 +681,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 		}
 		function closeModal() {
 			stopJobPolling();
+			unlockBodyScroll();
 			modalOpen.value = false;
 			preview.value = null;
 			previewError.value = "";
@@ -895,6 +908,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 		} });
 		__mf_122(() => {
 			stopJobPolling();
+			unlockBodyScroll();
 			if (flashTimer) clearTimeout(flashTimer);
 		});
 		return (_ctx, _cache) => {
@@ -1052,8 +1066,8 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 						truncated.value ? (__mf_132(), __mf_83("p", _hoisted_41$1, "此目录共有 " + __mf_61(totalEntries.value) + " 项，只显示前 " + __mf_61(entries.value.length) + " 项；可用文件名筛选，或进入子目录处理。", 1)) : __mf_82("", true)
 					], 64))], 64))
 				]),
-				modalOpen.value ? (__mf_132(), __mf_83("div", {
-					key: 1,
+				(__mf_132(), __mf_81(__mf_73, { to: ".v-application" }, [modalOpen.value ? (__mf_132(), __mf_83("div", {
+					key: 0,
 					class: "vn-modal-mask",
 					role: "presentation",
 					onClick: __mf_24(closeModal, ["self"])
@@ -1355,11 +1369,11 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 							onClick: closeModal
 						}, "关闭")
 					])) : __mf_82("", true)
-				])])) : __mf_82("", true)
+				])])) : __mf_82("", true)]))
 			]);
 		};
 	}
-}, [["__scopeId", "data-v-4afa1e37"]]);
+}, [["__scopeId", "data-v-4cd8c133"]]);
 // src/components/HistoryWorkspace.vue
 var _hoisted_1$1 = { class: "vn-history" };
 var _hoisted_2$1 = { class: "vn-history-top" };

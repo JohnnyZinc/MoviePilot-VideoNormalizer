@@ -180,6 +180,18 @@ const candState = reactive({})
 const dirView = reactive({ page: 1, pageSize: 20, query: '', status: 'all', expanded: '' })
 let jobTimer = null
 let currentJobId = ''
+let previousBodyOverflow = null
+
+function lockBodyScroll() {
+  if (previousBodyOverflow !== null) return
+  previousBodyOverflow = document.body.style.overflow || ''
+  document.body.style.overflow = 'hidden'
+}
+function unlockBodyScroll() {
+  if (previousBodyOverflow === null) return
+  document.body.style.overflow = previousBodyOverflow
+  previousBodyOverflow = null
+}
 
 function clearCandidateStates() {
   for (const key of Object.keys(candState)) delete candState[key]
@@ -223,6 +235,7 @@ function scheduleJobPoll(jobId, delay = 800) {
 async function beginPreview(requestFactory, label, fresh = true) {
   stopJobPolling()
   modalOpen.value = true
+  lockBodyScroll()
   previewLoading.value = true
   previewError.value = ''
   preview.value = null
@@ -283,6 +296,7 @@ function previewCurrentDir() {
 
 function closeModal() {
   stopJobPolling()
+  unlockBodyScroll()
   modalOpen.value = false
   preview.value = null
   previewError.value = ''
@@ -504,6 +518,7 @@ defineExpose({
 
 onBeforeUnmount(() => {
   stopJobPolling()
+  unlockBodyScroll()
   if (flashTimer) clearTimeout(flashTimer)
 })
 </script>
@@ -635,7 +650,8 @@ onBeforeUnmount(() => {
       </template>
     </section>
 
-    <!-- 预览弹窗 -->
+    <!-- 预览弹窗：移到 body 下，position:fixed 才是相对浏览器窗口而不是被页面滚动/transform 的祖先影响 -->
+    <Teleport to=".v-application">
     <div v-if="modalOpen" class="vn-modal-mask" role="presentation" @click.self="closeModal">
       <section class="vn-modal" role="dialog" aria-modal="true" aria-label="规范命名预览">
         <header class="vn-modal-head">
@@ -863,6 +879,7 @@ onBeforeUnmount(() => {
         </footer>
       </section>
     </div>
+    </Teleport>
   </div>
 </template>
 
@@ -1761,6 +1778,18 @@ onBeforeUnmount(() => {
 
 /* --- modal --- */
 .vn-modal-mask {
+  --vn-accent: #7c4dff;
+  --vn-accent-strong: #5e35b1;
+  --vn-accent-soft: rgba(124, 77, 255, 0.13);
+  --vn-blue: var(--vn-accent);
+  --vn-blue-soft: var(--vn-accent-soft);
+  --vn-line: rgba(127, 127, 127, 0.24);
+  --vn-soft: rgba(127, 127, 127, 0.08);
+  --vn-soft2: rgba(127, 127, 127, 0.045);
+  --vn-ok: #2e7d32;
+  --vn-warn: #b26a00;
+  --vn-red: #c62828;
+  --vn-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   position: fixed;
   inset: 0;
   z-index: 3000;
@@ -1769,6 +1798,17 @@ onBeforeUnmount(() => {
   justify-content: center;
   padding: 16px;
   background: rgba(0, 0, 0, 0.55);
+}
+.vn-modal-mask,
+.vn-modal-mask *,
+.vn-modal-mask *::before,
+.vn-modal-mask *::after {
+  box-sizing: border-box;
+}
+.vn-modal-mask button,
+.vn-modal-mask input,
+.vn-modal-mask select {
+  font-family: inherit;
 }
 .vn-modal {
   display: flex;
