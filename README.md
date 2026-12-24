@@ -4,7 +4,7 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## 特性（v0.8.2）
+## 特性（v0.9.0）
 
 - 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
 - `ffprobe` 读取真实技术参数：分辨率、视频编码、位深、HDR/DoVi、帧率、主音轨、声道、音轨数。
@@ -26,9 +26,14 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 - **精简预览与文件夹同步改名（v0.8）**：
   - 预览弹窗去掉重复统计、机器标记、说明文字和多余提示；字段明细/人工纠错默认折叠，只有需要时展开
   - 面板按识别内容决定：电影（单个文件或电影文件夹）不显示电视剧套用；电视剧（单集或文件夹）显示紧凑的「电视剧套用」；不再用「点文件还是点文件夹」来区分面板
-  - 文件夹本身可规范命名：电影/剧集文件夹统一生成 `{主标题}.{第二标题}.{年份}`（如 `愛情萬歲.Vive.L'Amour.1994`、`庆余年.Joy.of.Life.2019`），可直接手动修改文件夹新名
+  - 文件夹本身可规范命名，可直接手动修改文件夹新名（v0.9 起命名对齐规范文件名，详见下）
   - 点击文件夹「规范命名」= 该文件夹 + 内部媒体文件一起预览；确认时先改内部文件、最后改父文件夹，子项 token/历史/谱系路径自动迁移；电影、电视剧都适用
   - 文件夹改名写入历史记录（类型「文件夹」），支持回滚；批次共享字段、TMDB 修正与季集映射会同步更新电视剧文件夹名
+- **文件夹名与规范文件名对齐（v0.9）**：
+  - 电影 / 单部电影文件夹：与规范文件名相同，仅去掉扩展名
+  - 电视剧单季文件夹：与剧集规范文件名相同，去掉集号但保留季号 `Sxx`，如 `爱情公寓.iPartment.2009.S01.2160p.WEB-DL.H265.AAC-LeagueWEB`
+  - 电视剧跨季文件夹：再去掉季号，如 `爱情公寓.iPartment.2009.2160p.WEB-DL.H265.AAC-LeagueWEB`
+  - 多部不同电影的合集目录：默认保留原目录名并标记「合集目录」，可手动填写新名；调研见 [文件夹命名规则与电影合集调研](docs/FOLDER_NAMING.md)
 - **取消根目录白名单（v0.4）**：MoviePilot 容器内可达的所有绝对路径都可浏览/预览/改名，默认起点 `/mnt/user/media`。插件配置只保留启用开关。
 - **改名记录不设上限（v0.4）**：写入不再截断；记录页可按日期 / 作品 / 状态 / 不分组进行折叠分组。
 - **电影不输出季集（v0.4.3）**：即使文件名带 `S01E01`，只要 TMDB 最终类型是电影，字段明细和新文件名都不会出现季集。
@@ -87,6 +92,13 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 - [电视剧文件夹规范命名：紧凑电视剧套用，文件夹与剧集一起预览](docs/screenshots/33-v08-tv-folder-panel.png)
 - [文件夹与剧集全部改名完成：按集确认差异后子项位于新文件夹](docs/screenshots/34-v08-tv-folder-renamed.png)
 
+**v0.9 文件夹名对齐文件名：**
+
+- [电影文件夹名 = 规范文件名去掉扩展名](docs/screenshots/35-v09-movie-folder-name.png)
+- [电视剧单季文件夹：保留 S01](docs/screenshots/36-v09-tv-single-season-folder.png)
+- [电视剧跨季文件夹：去掉季号](docs/screenshots/37-v09-tv-cross-season-folder.png)
+- [多部电影合集：保留原名并标记合集目录](docs/screenshots/38-v09-movie-collection.png)
+
 **v0.3 功能：**
 
 - [任务进度条](docs/screenshots/09-job-progress.png)
@@ -124,7 +136,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 ```text
 plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/provenance.py + dist/assets
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
-tests/v3/videonormalizer/     # 225 个纯函数 / 桩测试
+tests/v3/videonormalizer/     # 227 个纯函数 / 桩测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=0.8.2）
+package.v3.json               # V3 插件市场索引（version=0.9.0）
 ```

@@ -111,8 +111,9 @@ v0.8 起直接选择的目录还会出现在快照 `folders: [FolderItem]`，点
 #### FolderItem（v0.8）
 
 `folders` 元素结构与 `PreviewItem` 类似，额外有 `kind:"folder", is_folder:true`，`ext=""`、`probe:{}`、`fields:[]`。
-`recognized` 是 `MediaChain` 对目录的识别；`new_name` 由 `naming.build_folder_name` 生成 `{主标题}[.{第二标题}].{年份}`（不带季集/技术参数/制作组），可通过 `/rename` 的 `new_name` 手动覆盖。
-`status` 可为 `ready | same | unrecognized | error`，同级 `preview_token`；目录名与内部 `items` 的 token 独立。
+`recognized` 是目录/主媒体项的识别（v0.9 起优先与内部规范后的媒体项一致）。`new_name` 由 `naming.build_folder_name_for_items` / `build_folder_name_from_file` 从规范文件名推导：
+电影文件夹 = 规范文件名去扩展名；电视剧单季 = 去集号保留 `Sxx`；电视剧跨季（内部 season>1 种）= 再去掉 `Sxx`；多部不同电影的合集默认 `status:"collection"`、`new_name=old_name`（保留原名，可手动覆盖改名）。所有文件夹项仍可通过 `/rename` 的 `new_name` 手动覆盖。
+`status` 可为 `ready | same | collection | unrecognized | error`，同级 `preview_token`；目录名与内部 `items` 的 token 独立。文件夹项在子媒体预览完成（或批次重算后）生成/更新。
 
 ### POST `/tv_options`
 
@@ -262,7 +263,7 @@ v0.8 起直接选择的目录还会出现在快照 `folders: [FolderItem]`，点
 同时移除该文件的最初文件名关联与保存的人工修正（下次再规范 A 视为全新首次）。校验 original 不存在、new 存在。
 v0.8 文件夹记录（`kind:"folder"`）：把新目录改回原目录，并把其下子项历史的 `new_path` 与谱系 `current_path` 从新目录迁回原目录。普通文件回滚时若原父目录不存在，会提示先回滚父文件夹。
 
-## 前端组件（v0.8）
+## 前端组件（v0.9）
 
 - `VideoNormalizerPanel.vue`：外壳 → 页标题 + 两个标签「文件管理」「改名记录」+ 文件管理页顶部刷新图标；
   `RenameWorkspace` 用 `v-show` 保留浏览状态，`HistoryWorkspace` 每次进入重新拉取 `/history`。
@@ -275,6 +276,7 @@ v0.8 文件夹记录（`kind:"folder"`）：把新目录改回原目录，并把
   v0.8 预览弹窗精简为统一「规范命名」：去掉顶部重复统计、目录级识别行、长段说明与零值筛选；媒体项/字段明细默认折叠，文件夹作为独立卡片展示旧名→新名与可编辑的「文件夹新名」。
   面板按内容显示：电影（文件或文件夹）不显示电视剧套用；电视剧单集/文件夹显示紧凑「电视剧套用」（基准集按需、TMDB ID、加载、剧集组、组内季、输出季、共享字段、应用到本批、差异/制作组冲突确认）。
   多选超过 5 个媒体项才显示搜索/状态筛选，分页只在超过一页时显示；底部「确认改名（N）/确认一致项（N）」包含可改名的文件夹项，执行顺序内部文件→文件夹。
+  v0.9 文件夹卡片显示从规范文件名推导的新名；多部电影合集显示「合集目录」并提示默认保留原名、可手动填写新名，未手动改名时不计入「确认改名（N）」。
   关闭有改名发生的弹窗后自动刷新当前目录。
   识别成功的预览项（以及目录级识别）会显示「在 TMDB 查看 ↗」链接：`target="_blank"`，电影用 `/movie/{tmdb_id}`、剧集用 `/tv/{tmdb_id}`。
   v0.5 预览弹窗增加「人工纠错」面板（TMDB ID + 类型 → 重新识别；手动编辑识别字段 → 应用并重算；恢复自动识别）

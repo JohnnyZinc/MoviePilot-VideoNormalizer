@@ -1,6 +1,6 @@
 # VideoNormalizer 验证报告
 
-日期：2026-12-24/25 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.8.2（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3–v0.8 见文末）
+日期：2026-12-24/25 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.9.0（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3–v0.9 见文末）
 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
@@ -383,7 +383,7 @@
 - 部署 v0.7.3：MoviePilot `state=true, runtime_status=active, plugin_version=0.7.3`，remotes URL `?v=0.7.3`。
 - 临时目录 `_vn_ui_fmcase` 已删除；临时账号已删除；插件已 reset 并恢复 `enabled=true`，当前 `/history` 为空；真实影视库文件未改动。
 
-## v0.8 精简预览与文件夹同步改名（当前版本 v0.8.2）
+## v0.8 精简预览与文件夹同步改名（当时版本 v0.8.2）
 
 ### 1. 实现内容
 
@@ -429,3 +429,44 @@
 - 部署 v0.8.2：MoviePilot `state=true, runtime_status=active, plugin_version=0.8.2`，remotes URL `?v=0.8.2`。
 - 临时目录 `_vn_ui_case` 已删除；临时账号已删除；插件 reset 并恢复 `enabled=true`，`/history` 为空；真实影视库文件未改动。
 - 截图：`screenshots/32-v08-movie-folder-panel.png`、`33-v08-tv-folder-panel.png`、`34-v08-tv-folder-renamed.png`。
+
+## v0.9 文件夹名对齐规范文件名（当前版本 v0.9.0）
+
+### 1. 修改规则
+
+- 新增 `naming.build_folder_name_from_file(filename, media_type, cross_season=False)`：
+  - 电影：返回规范文件名 stem（去掉最后一个扩展名），保留全部版本/技术/制作组字段；
+  - 电视剧单季：对 stem 的 `.SxxEyy` / `.SxxEyy-Ezz` 仅删除 E 部分，保留 `Sxx`；
+  - 电视剧跨季：同时删除 `Sxx` 段；无季集标记时原样返回 stem。
+- 新增 `naming.build_folder_name_for_items(items, fallback_media)`：
+  - 从内部规范后媒体项的 `new_name` + `recognized` 推导：主电影/主剧集项为模板；剧集按所有电视媒体项的 `recognized.season` 去重判断跨季；
+  - 多部不同电影（按 TMDB/媒体 ID 或片名区分）→ `collection=True`、`name=""`，后端文件夹项 `status=collection, new_name=old_name`，仍签发 token 允许手动改名；
+  - 无可用子项时退回 `build_folder_name`（标题/第二标题/年份）。
+- 任务时点调整：文件夹项改到子媒体项预览完成后生成（目录 job / 选择目录 job）；`/batch_apply` 对新媒体项重算后调用 `_preview_folder(..., children=child_items, recognized=series_rec)` 更新文件夹名与 token。前端为 `collection` 增加状态「合集目录」及提示，不计入默认确认数量。
+- 调研结论与来源：见 `docs/FOLDER_NAMING.md`。主流 Plex/Jellyfin/Kodi 官方规则只规定单部电影文件夹（`Movie Name (Year)` 或 `Title (Year)`），合集是库内元数据/标签/box set 功能；Radarr/TRaSH 只定义单电影 Movie Folder Format，没有统一电影合集父目录标准。
+
+### 2. 真机 API 验证（临时目录 `/mnt/user/media/_vn_rule_case`）
+
+- **电影**（内部 `爱情万岁...` `.strm`）：FolderItem `type=电影,status=ready`；
+  新文件夹 `愛情萬歲.Vive.L'Amour.1994.720p.BluRay.H265.8bit.24fps.AAC.2.0-CMCT`；
+  对应媒体项新文件名 `...CMCT.strm`，文件夹名 == 文件名去掉 `.strm`。
+- **电视剧单季 S01**（两集 S01E01/S01E02）：`type=电视剧, season=1,status=ready`；
+  新文件夹 `庆余年.Joy.of.Life.2019.S01.720p.WEB-DL.H265.8bit.24fps.AAC.2.0-ABC`；
+  首集新名 `庆余年.Joy.of.Life.2019.S01E01.720p.WEB-DL.H265.8bit.24fps.AAC.2.0-ABC.strm`：保留 `S01`、去掉 `E01`。
+- **电视剧跨季 S01+S02**（S01E01 与 S02E01）：`status=ready`，`recognized.season=null`（跨季）；
+  新文件夹 `庆余年.Joy.of.Life.2019.720p.WEB-DL.H265.8bit.24fps.AAC.2.0-ABC`：单季 S01 规则再去掉季号。
+- **电影合集**（两部不同 TMDB：宝贝计划 25676 + 爱情万岁 11985）：FolderItem `status=collection, new_name=旧名 爱情万岁与宝贝计划电影合集`；两项媒体可改名；UI 显示「合集目录」和默认保留提示。
+- **批次同步**：对单季 S01 文件夹应用 `/batch_apply tmdb_id=95842, season=1, shared_provenance={}`，文件夹项更新为 `庆余年.Joy.of.Life.2019.S01.720p.WEB-DL.H265.8bit.24fps.AAC.2.0-ABC`，与新文件 S01E01/E02 保持同一模板，新 token 已签发。
+
+### 3. 真实浏览器 UI（Playwright MCP 1440×960 深色）
+
+- 电影文件夹卡片新名 `愛情萬歲...CMCT`，可编辑「文件夹新名」内同值；底部 `确认改名（2）`。
+- 单季文件夹新名含 `.S01.`；跨季文件夹新名无 `S01`；二者均带完整技术/制作组段，只是季集处理不同。
+- 合集文件夹卡片 badge 「合集目录」，新名保持 `爱情万岁与宝贝计划电影合集`，提示「多部电影合集，默认保留目录名；可手动填写新名。」；底部 `确认改名（2）` 只含两部电影文件，不自动改合集父目录。
+- 截图：`screenshots/35-v09-movie-folder-name.png`、`36-v09-tv-single-season-folder.png`、`37-v09-tv-cross-season-folder.png`、`38-v09-movie-collection.png`。
+
+### 4. 自动化、部署与清理
+
+- 新增 `test_folder_name_follows_normalized_filenames`、`test_folder_name_for_items_by_type_and_seasons`：覆盖电影去扩展名、单季保留 Sxx、跨季去 Sxx、多集区间去 E、电影合集识别；测试总数 **227 passed**，`py_compile` 通过，前端 `npm run build` 通过。
+- 部署 v0.9.0：MoviePilot `state=true, runtime_status=active, plugin_version=0.9.0`，remotes URL `?v=0.9.0`。
+- 临时目录 `_vn_rule_case` 已删除；临时账号已删除；插件 reset 并恢复 `enabled=true`，`/history` 为空；真实影视库文件未改动。
