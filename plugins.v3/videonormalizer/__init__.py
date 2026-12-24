@@ -44,13 +44,9 @@ from . import provenance as provenance_mod
 
 __all__ = ["VideoNormalizer"]
 
-DEFAULT_ALLOWED_ROOTS: List[str] = [
-    "/mnt/user/media/影视库",
-    "/mnt/user/media/downloads/pending_scrape",
-]
-
 HISTORY_KEY = "video_normalizer_history"
-HISTORY_MAX = 200
+DEFAULT_START_PATH = "/mnt/user/media"
+BROWSE_MAX_ENTRIES = 1000
 PREVIEW_TTL_SECONDS = 1800
 PREVIEW_CACHE_MAX = 2000
 PREVIEW_JOB_TTL_SECONDS = 1800
@@ -194,42 +190,6 @@ def _media_type_label(value: Any) -> str:
         if "电影" in raw or low in {"movie", "movies", "film"}:
             return "电影"
     return raw_candidates[0] if raw_candidates else str(value)
-
-
-def _normalise_allowed_roots(value: Any) -> List[str]:
-    """配置里的 allowed_roots 既可能是 list，也可能是多行/逗号分隔字符串。"""
-    raw_items: List[Any]
-    if value is None:
-        raw_items = list(DEFAULT_ALLOWED_ROOTS)
-    elif isinstance(value, str):
-        text = value.strip()
-        if not text:
-            raw_items = []
-        elif text.startswith("["):
-            try:
-                parsed = json.loads(text)
-                raw_items = parsed if isinstance(parsed, list) else [text]
-            except Exception:
-                raw_items = re.split(r"[\r\n,，]+", text)
-        else:
-            raw_items = re.split(r"[\r\n,，]+", text)
-    elif isinstance(value, (list, tuple, set)):
-        raw_items = list(value)
-    else:
-        raw_items = [value]
-
-    out: List[str] = []
-    seen: set = set()
-    for item in raw_items:
-        text = _as_text(item).strip().strip('"').strip("'")
-        if not text:
-            continue
-        # 保留用户写的原始绝对路径（不在这里 resolve，避免 Windows 下改写 /mnt/...）。
-        normalized = text.rstrip("/\\") or text
-        if normalized not in seen:
-            seen.add(normalized)
-            out.append(normalized)
-    return out
 
 
 def _get_media_exts() -> frozenset:
@@ -550,7 +510,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "0.3.3"
+    plugin_version = "0.4.1"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -564,7 +524,6 @@ class VideoNormalizer(_PluginBase):
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         cfg = config if isinstance(config, dict) else {}
         self._enabled = bool(cfg.get("enabled", False))
-        self._allowed_roots = _normalise_allowed_roots(cfg.get("allowed_roots"))
         if not isinstance(getattr(self, "_preview_cache", None), dict):
             self._preview_cache = {}
         self._prune_preview_cache()
@@ -595,10 +554,7 @@ class VideoNormalizer(_PluginBase):
 
     def get_form(self) -> Tuple[Optional[List[Dict[str, Any]]], Dict[str, Any]]:
         # Vue 模式下不需要 Vuetify JSON 表单，只要返回默认配置模型。
-        return None, {
-            "enabled": self.get_state(),
-            "allowed_roots": self._allowed_roots_list(),
-        }
+        return None, {"enabled": self.get_state()}
 
     def get_page(self) -> Optional[List[Dict[str, Any]]]:
         return []
@@ -622,21 +578,14 @@ class VideoNormalizer(_PluginBase):
                 "endpoint": self.api_config,
                 "methods": ["GET"],
                 "auth": "bear",
-                "summary": "获取插件启用状态与允许的根目录",
-            },
-            {
-                "path": "/roots",
-                "endpoint": self.api_roots,
-                "methods": ["GET"],
-                "auth": "bear",
-                "summary": "列出允许操作的根目录",
+                "summary": "获取插件启用状态与默认浏览路径",
             },
             {
                 "path": "/browse",
                 "endpoint": self.api_browse,
                 "methods": ["GET"],
                 "auth": "bear",
-                "summary": "浏览允许根目录下的目录与媒体文件",
+                "summary": "浏览服务器可达的目录与文件",
             },
             {
                 "path": "/preview",
@@ -651,6 +600,13 @@ class VideoNormalizer(_PluginBase):
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "轮询目录批量预览进度与增量结果",
+            },
+            {
+                "path": "/preview_selected",
+                "endpoint": self.api_preview_selected,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "对多选文件启动后台规范命名预览",
             },
             {
                 "path": "/candidates",
@@ -683,17 +639,11 @@ class VideoNormalizer(_PluginBase):
         ]
 
     # ------------------------------------------------------------------
-    # 路径白名单 / 根目录 / 浏览
+    # 路径解析 / 文件浏览（所有插件进程可达的绝对路径）
     # ------------------------------------------------------------------
 
-    def _allowed_roots_list(self) -> List[str]:
-        roots = getattr(self, "_allowed_roots", None)
-        if roots is None:
-            return list(DEFAULT_ALLOWED_ROOTS)
-        return list(roots)
-
     def _resolve_allowed(self, raw_path: Any) -> Path:
-        """把用户路径 resolve 后校验必须在 allowed_roots 内，否则抛 ValueError。"""
+        """把用户给的路径规范化为绝对路径；不再受根目录白名单限制。"""
         text = _as_text(raw_path)
         if not text:
             raise ValueError("路径不能为空")
@@ -707,76 +657,47 @@ class VideoNormalizer(_PluginBase):
             resolved = path.resolve()
         except Exception as exc:
             raise ValueError("无法解析路径：%s" % exc)
-
-        for root in self._allowed_roots_list():
-            try:
-                root_path = Path(root).expanduser().resolve()
-            except Exception:
-                continue
-            try:
-                if resolved == root_path or resolved.is_relative_to(root_path):
-                    return resolved
-            except Exception:
-                continue
-        raise ValueError("路径不在允许的根目录内：%s" % resolved)
+        return resolved
 
     def _entry_info(self, entry: Path) -> Dict[str, Any]:
         is_dir = False
         is_file = False
+        size: Optional[int] = None
+        mtime: Optional[str] = None
         try:
             is_dir = entry.is_dir()
             is_file = entry.is_file()
+            stat_result = entry.stat()
+            mtime = datetime.fromtimestamp(stat_result.st_mtime).astimezone().isoformat(timespec="seconds")
+            if is_file:
+                size = stat_result.st_size
         except OSError:
             pass
-        size: Optional[int] = None
-        if is_file:
-            try:
-                size = entry.stat().st_size
-            except OSError:
-                size = None
         return {
             "name": entry.name,
             "path": str(entry),
             "type": "dir" if is_dir else "file",
             "is_media": bool(is_file and _is_media_path(entry)),
             "size": size,
+            "mtime": mtime,
         }
 
     async def api_config(self) -> Dict[str, Any]:
         try:
-            return _ok(
-                {
-                    "enabled": self.get_state(),
-                    "allowed_roots": self._allowed_roots_list(),
-                }
-            )
+            start = DEFAULT_START_PATH if Path(DEFAULT_START_PATH).is_dir() else "/"
+            return _ok({"enabled": self.get_state(), "start_path": start})
         except Exception as exc:  # pragma: no cover - 防御
             logger.exception("VideoNormalizer /config 失败: %s", exc)
             return _fail("读取配置失败：%s" % exc)
 
-    async def api_roots(self) -> Dict[str, Any]:
-        try:
-            return _ok({"roots": self._allowed_roots_list()})
-        except Exception as exc:  # pragma: no cover
-            logger.exception("VideoNormalizer /roots 失败: %s", exc)
-            return _fail("读取根目录失败：%s" % exc)
-
     async def api_browse(self, path: Optional[str] = None) -> Dict[str, Any]:
         try:
-            if not path:
-                entries = [self._entry_info(Path(root)) for root in self._allowed_roots_list()]
-                entries.sort(key=lambda e: (0 if e["type"] == "dir" else 1, e["name"].lower()))
-                return _ok(
-                    {
-                        "path": None,
-                        "parent": None,
-                        "entries": entries,
-                        "roots": self._allowed_roots_list(),
-                        "truncated": False,
-                    }
-                )
-
-            directory = self._resolve_allowed(path)
+            if path:
+                directory = self._resolve_allowed(path)
+            elif Path(DEFAULT_START_PATH).is_dir():
+                directory = self._resolve_allowed(DEFAULT_START_PATH)
+            else:
+                directory = self._resolve_allowed("/")
             if not directory.exists():
                 return _fail("路径不存在：%s" % directory)
             if not directory.is_dir():
@@ -793,27 +714,19 @@ class VideoNormalizer(_PluginBase):
                 return _fail("无法读取目录：%s" % exc)
 
             all_entries.sort(key=lambda e: (0 if e["type"] == "dir" else 1, e["name"].lower()))
-            truncated = len(all_entries) > 500
-            entries = all_entries[:500]
-
-            parent: Optional[str] = None
-            try:
-                parent_path = directory.parent.resolve()
-                for root in self._allowed_roots_list():
-                    root_path = Path(root).expanduser().resolve()
-                    if parent_path == root_path or parent_path.is_relative_to(root_path):
-                        parent = str(parent_path)
-                        break
-            except Exception:
-                parent = None
+            truncated = len(all_entries) > BROWSE_MAX_ENTRIES
+            entries = all_entries[:BROWSE_MAX_ENTRIES]
+            parent: Optional[str] = (
+                None if directory == directory.parent else str(directory.parent)
+            )
 
             return _ok(
                 {
                     "path": str(directory),
                     "parent": parent,
                     "entries": entries,
-                    "roots": self._allowed_roots_list(),
                     "truncated": truncated,
+                    "total": len(all_entries),
                 }
             )
         except ValueError as exc:
@@ -914,7 +827,7 @@ class VideoNormalizer(_PluginBase):
             item for item in (job.get("items") or []) if isinstance(item, dict)
         ]
         return {
-            "mode": "directory",
+            "mode": job.get("mode") or "directory",
             "job_id": job.get("id"),
             "state": job.get("state") or "running",
             "directory": job.get("directory"),
@@ -934,6 +847,7 @@ class VideoNormalizer(_PluginBase):
         job_id = uuid.uuid4().hex
         job: Dict[str, Any] = {
             "id": job_id,
+            "mode": "directory",
             "directory": str(directory),
             "state": "running",
             "total": len(files),
@@ -954,6 +868,126 @@ class VideoNormalizer(_PluginBase):
             job["error"] = "无法启动目录预览任务：%s" % exc
             job["finished_at"] = time.time()
         return self._job_public(job)
+
+    def _start_selection_job(self, files: List[Path]) -> Dict[str, Any]:
+        """Start a background preview for an explicit set of selected files."""
+        self._prune_jobs()
+        job_id = uuid.uuid4().hex
+        parents = {str(path.parent) for path in files}
+        job: Dict[str, Any] = {
+            "id": job_id,
+            "mode": "selection",
+            "directory": next(iter(parents)) if len(parents) == 1 else None,
+            "state": "running",
+            "total": len(files),
+            "processed": 0,
+            "items": [],
+            "directory_recognition": None,
+            "batch_limit": DIRECTORY_MAX_FILES,
+            "error": None,
+            "created_at": time.time(),
+            "finished_at": None,
+        }
+        self._jobs()[job_id] = job
+        try:
+            task = asyncio.create_task(self._run_selection_job(job_id, files))
+            self._job_tasks()[job_id] = task
+        except Exception as exc:
+            job["state"] = "error"
+            job["error"] = "无法启动多选预览任务：%s" % exc
+            job["finished_at"] = time.time()
+        return self._job_public(job)
+
+    async def _run_selection_job(self, job_id: str, files: List[Path]) -> None:
+        """Preview selected files concurrently; each parent directory supplies the name fallback."""
+        job = self._jobs().get(job_id)
+        if not isinstance(job, dict):
+            return
+        try:
+            parents: List[str] = []
+            for file_path in files:
+                parent_text = str(file_path.parent)
+                if parent_text not in parents:
+                    parents.append(parent_text)
+            parent_media: Dict[str, Any] = {}
+            for parent_text in parents:
+                try:
+                    dctx = await MediaChain().async_recognize_by_path(
+                        parent_text, obtain_images=False
+                    )
+                    parent_result = _get(dctx, "media_info")
+                    if parent_result is not None:
+                        parent_media[parent_text] = parent_result
+                        if len(parents) == 1:
+                            dmeta = _get(dctx, "meta_info")
+                            if dmeta is None:
+                                dmeta = self._metainfo_for(Path(parent_text))
+                            job["directory_recognition"] = _recognized_dict(
+                                parent_result, dmeta
+                            )
+                except Exception as exc:
+                    logger.warning(
+                        "VideoNormalizer 多选目录识别失败 %s: %s", parent_text, exc
+                    )
+
+            slots: List[Optional[Dict[str, Any]]] = [None] * len(files)
+            completed = 0
+            semaphore = asyncio.Semaphore(DIRECTORY_PROBE_CONCURRENCY)
+
+            async def _worker(index: int, file_path: Path) -> None:
+                nonlocal completed
+                async with semaphore:
+                    try:
+                        item = await self._preview_one(
+                            file_path,
+                            probe_enabled=True,
+                            fallback_media=parent_media.get(str(file_path.parent)),
+                        )
+                    except Exception as exc:
+                        logger.exception(
+                            "VideoNormalizer 多选子项预览失败 %s: %s", file_path, exc
+                        )
+                        item = {
+                            "path": str(file_path),
+                            "directory": str(file_path.parent),
+                            "old_name": file_path.name,
+                            "new_name": "",
+                            "new_path": "",
+                            "ext": file_path.suffix,
+                            "status": "error",
+                            "error": "预览失败：%s" % exc,
+                            "warnings": [],
+                            "recognized": None,
+                            "meta": {},
+                            "probe": {"ok": False, "error": "预览失败：%s" % exc},
+                            "provenance": {},
+                            "fields": [],
+                            "preview_token": "",
+                            "candidates": [],
+                        }
+                slots[index] = item
+                completed += 1
+                job["processed"] = completed
+                job["items"] = [slot for slot in slots if isinstance(slot, dict)]
+
+            if files:
+                await asyncio.gather(
+                    *(_worker(index, file_path) for index, file_path in enumerate(files))
+                )
+            job["state"] = "done"
+            job["finished_at"] = time.time()
+        except asyncio.CancelledError:
+            job["state"] = "error"
+            job["error"] = "多选预览任务已取消"
+            job["finished_at"] = time.time()
+            raise
+        except Exception as exc:
+            logger.exception("VideoNormalizer 多选预览任务失败: %s", exc)
+            job["state"] = "error"
+            job["error"] = "多选预览失败：%s" % exc
+            job["finished_at"] = time.time()
+        finally:
+            self._job_tasks().pop(job_id, None)
 
     async def _run_directory_job(
         self, job_id: str, directory: Path, files: List[Path]
@@ -1295,19 +1329,57 @@ class VideoNormalizer(_PluginBase):
             logger.exception("VideoNormalizer /preview 失败: %s", exc)
             return _fail("预览失败：%s" % exc)
 
+    async def api_preview_selected(self, request: Request) -> Dict[str, Any]:
+        """Start the same background preview job for a user-selected set of files."""
+        try:
+            try:
+                body = await request.json()
+            except Exception:
+                return _fail("请求体不是有效的 JSON")
+            if not isinstance(body, dict):
+                return _fail("请求体必须是 JSON 对象")
+            raw_paths = body.get("paths")
+            if not isinstance(raw_paths, list):
+                return _fail("paths 必须是文件路径数组")
+            if not raw_paths:
+                return _fail("请至少选择一个文件")
+            if len(raw_paths) > DIRECTORY_MAX_FILES:
+                return _fail("一次最多选择 %d 个文件" % DIRECTORY_MAX_FILES)
+
+            files: List[Path] = []
+            seen: set = set()
+            for raw_path in raw_paths:
+                target = self._resolve_allowed(raw_path)
+                if not target.exists():
+                    return _fail("路径不存在：%s" % target)
+                if not target.is_file():
+                    return _fail("只能选择文件：%s" % target)
+                if not _is_media_path(target):
+                    return _fail("不是受支持的媒体文件：%s" % target.name)
+                if str(target) in seen:
+                    continue
+                seen.add(str(target))
+                files.append(target)
+            return _ok(self._start_selection_job(files))
+        except ValueError as exc:
+            return _fail(str(exc))
+        except Exception as exc:
+            logger.exception("VideoNormalizer /preview_selected 失败: %s", exc)
+            return _fail("预览选中文件失败：%s" % exc)
+
     async def api_preview_job(self, id: str = "") -> Dict[str, Any]:
-        """Return the current progress and partial results of a directory preview job."""
+        """Return the current progress and partial results of a preview job."""
         try:
             job_id = _as_text(id)
             if not job_id:
-                return _fail("缺少目录预览任务 id")
+                return _fail("缺少预览任务 id")
             job = self._jobs().get(job_id)
             if not isinstance(job, dict):
-                return _fail("目录预览任务不存在或已过期，请重新预览")
+                return _fail("预览任务不存在或已过期，请重新预览")
             return _ok(self._job_public(job))
         except Exception as exc:
             logger.exception("VideoNormalizer /preview_job 失败: %s", exc)
-            return _fail("读取目录预览进度失败：%s" % exc)
+            return _fail("读取预览进度失败：%s" % exc)
 
     # ------------------------------------------------------------------
     # POST /candidates
@@ -1381,18 +1453,21 @@ class VideoNormalizer(_PluginBase):
         return [dict(item) for item in raw if isinstance(item, dict)]
 
     def _save_history(self, records: List[Dict[str, Any]]) -> None:
-        self.save_data(HISTORY_KEY, records[:HISTORY_MAX])
+        self.save_data(HISTORY_KEY, records)
 
-    async def api_history(self, limit: int = 50) -> Dict[str, Any]:
+    async def api_history(self, limit: Optional[int] = None) -> Dict[str, Any]:
         try:
-            try:
-                count = int(limit)
-            except (TypeError, ValueError):
-                count = 50
-            count = max(1, min(count, HISTORY_MAX))
             records = self._load_history()
             records.sort(key=lambda item: item.get("ts") or "", reverse=True)
-            return _ok({"items": records[:count], "total": len(records)})
+            total = len(records)
+            if limit is not None:
+                try:
+                    count = int(limit)
+                except (TypeError, ValueError):
+                    count = 0
+                if count > 0:
+                    records = records[:count]
+            return _ok({"items": records, "total": total})
         except Exception as exc:
             logger.exception("VideoNormalizer /history 失败: %s", exc)
             return _fail("读取历史失败：%s" % exc)
@@ -1465,6 +1540,11 @@ class VideoNormalizer(_PluginBase):
                 return _fail("新文件名与旧文件名相同，无需改名")
 
             try:
+                file_size: Optional[int] = current.stat().st_size
+            except OSError:
+                file_size = None
+
+            try:
                 current.rename(new_target)
             except OSError as exc:
                 return _fail("重命名失败：%s" % exc)
@@ -1484,6 +1564,7 @@ class VideoNormalizer(_PluginBase):
                 "media_id": record.get("media_id"),
                 "year": record.get("year") or "",
                 "media_type": record.get("media_type") or "",
+                "size": file_size,
                 "status": "completed",
                 "undone_at": None,
                 "warnings": list(record.get("warnings") or []),

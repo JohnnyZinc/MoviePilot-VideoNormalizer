@@ -1,4 +1,4 @@
-# VideoNormalizer API 契约（前后端共用）
+# VideoNormalizer API 契约（v0.4 前后端共用）
 
 后端端点由 `get_api()` 注册，完整 URL = `/api/v1/plugin/VideoNormalizer/<path>`。
 Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以写
@@ -12,61 +12,76 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 - 所有给 Vue 页面用的接口 `auth` 必须是 `"bear"`（也用 `X-API-KEY` 测试）。
 - 错误返回 `success:false` + 中文 `message`；不抛裸 500 给 UI。
-- 文件写操作仅在 `allowed_roots` 内允许；不接受任意相对 `..` 路径。
+- **v0.4 起取消 `allowed_roots` / `/roots`**：插件进程可达的任意绝对路径都可以浏览、预览、改名；
+  仍拒绝相对路径与未解析的 `..` 绕过。网页端调用仍需 MoviePilot 登录权限 / API 凭据，受容器文件系统权限约束。
+- `/browse` 默认起始路径是 `/mnt/user/media`（存在时），否则 `/`；这只是便捷起点，不是权限边界。
 
 ## 端点
 
 ### GET `/config`
 
-返回 `{enabled: bool, allowed_roots: [str, ...]}`。
-
-### GET `/roots`
-
-返回 `{roots: ["/mnt/user/media/影视库", ...]}`。
+返回 `{enabled: bool, start_path: str}`。不再返回 `allowed_roots`（旧配置里的该字段会被忽略）。
 
 ### GET `/browse?path=<可选绝对路径>`
 
-- `path` 省略：返回允许根目录列表。
+- `path` 省略：列出启动目录 `/mnt/user/media`（无则 `/`）。
 - `path` 为目录：返回该目录的直接子项：
-  `{path, parent: str|null, entries: [{name, path, type: "dir"|"file", is_media: bool, size: int|null}]}`
-- 按 `dir` 在前、再按名称排序；超过 500 项截断并在 `truncated: true`。
-- 不允许越出 `allowed_roots`。
+  `{path, parent: str|null, entries: [{name, path, type: "dir"|"file", is_media: bool, size: int|null, mtime: str|null}], truncated: bool, total: int}`
+- `parent` 在根目录 `/` 时为 `null`。
+- 按目录在前、再按名称排序；最多返回 1000 项，超出 `truncated=true` 且 `total` 为实际项数。
+- 不存在 / 非目录 / 无法读取返回 `success:false`。
 
 ### POST `/preview`
 
 请求 JSON：`{"path": "/abs/path/to/file.strm" 或 "/abs/dir", "candidate": null | {"media_source": "themoviedb", "media_id": "25676"}}`
 
-单文件调用返回 `data`（立刻返回完整 `items`）：
+- 单文件：**同步**返回 `data`：
 
 ```json
 {
   "mode": "file",
   "directory": "/abs/dir",
-  "directory_recognition": { ...同 recognized 结构，目录级识别... } | null,
-  "items": [PreviewItem, ...],
+  "directory_recognition": null,
+  "items": [PreviewItem],
   "summary": {"total": 1, "ready": 1, "unrecognized": 0, "error": 0, "warning_count": 0}
 }
 ```
 
-目录调用会立刻返回一个**后台任务快照**（`state=running`；随后用 `/preview_job` 轮询）：
+- 目录：立刻返回后台任务快照（`state=running`），递归最多 500 个媒体文件，每个文件真实 ffprobe，4 并发；
+  前端用 `/preview_job` 轮询。
+
+### POST `/preview_selected`
+
+请求 JSON：`{"paths": ["/abs/file1.mkv", "/abs/file2.strm"]}`（1–500 个绝对文件路径；非媒体/不存在会报错）。
+
+立刻返回一个**多选后台任务快照**：`mode="selection"`、`job_id`、`state="running"`、`total`、`processed`、`items`。
+每个文件真实 ffprobe；如果文件父目录能被 `MetaInfoPath` / `MediaChain` 识别，会作为该文件文件名缺信息时的识别兜底。
+结果同样用 `/preview_job` 轮询，`items` 随完成项逐步追加。
+
+### GET `/preview_job?id=<job_id>`
+
+返回预览任务当前快照（`mode: "directory" | "selection"`）：
 
 ```json
 {
-  "mode": "directory",
+  "mode": "selection",
   "job_id": "uuid-hex",
   "state": "running" | "done" | "error",
-  "directory": "/abs/dir",
+  "directory": "/common/parent" | null,
   "directory_recognition": { ... } | null,
-  "items": [PreviewItem, ...],
-  "summary": {"total": 12, "ready": 12, "unrecognized": 0, "error": 0, "same": 0, "warning_count": 0},
+  "items": [PreviewItem],
+  "summary": {"total": 2, "ready": 2, "unrecognized": 0, "error": 0, "same": 0, "warning_count": 0},
   "total": 291,
-  "processed": 0,
+  "processed": 62,
   "batch_limit": 500,
   "error": null
 }
 ```
 
-`PreviewItem`：
+`total` 是计划处理总数，`processed` 是已完成数；`summary` 只统计当前已完成的 `items`。`state=done` 表示全部完成。
+任务只存在插件实例内存中，TTL 约 30 分钟；重启/重载插件后需重新预览。
+
+### PreviewItem 与字段
 
 ```json
 {
@@ -87,7 +102,7 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
     "season": null, "episode": null, "season_episode": "",
     "poster_path": "...", "overview": "..."
   },
-  "meta": {"name": "...", "year": "...", "begin_season": null, "begin_episode": null,
+  "meta": {"name": "...", "en_name": "...", "year": "...", "begin_season": null, "begin_episode": null,
            "resource_type": "BluRay", "resource_pix": "1080p", "resource_effect": null,
            "video_encode": "x265 10bit", "video_bit": "10bit", "audio_encode": "AC3 3Audios",
            "web_source": null, "resource_team": "CMCT"},
@@ -102,20 +117,12 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 ```
 
 - `status=ready` 才可 `rename`；`same` 表示新名与旧名相同；`unrecognized` 时 `new_name` 为空。
-- 目录 preview：递归最多 500 个媒体文件（`.strm`, `.mkv` 等），**每个文件都真实调用 ffprobe**；
-  后台任务以最多 4 个并发处理，结果随完成逐步追加到 `items`。`total` 是计划处理总数，`processed` 是已完成数。
-  `summary` 只统计当前已完成的 `items`。`state` 变为 `done` 后表示全部完成。
-  `directory_recognition` 为对目录路径做识别的结果，用于「文件名没信息时用目录名」；是展示/兜底参考。
-- 目录模式中，`probe.audio_tracks` 列出全部音轨；`probe.subtitle_count` / `probe.subtitle_tracks` 列出内嵌字幕
+- `provenance.release_group` 等为空时，可用 `MetaInfoPath.resource_team / resource_type / web_source` 兜底。
+- `probe.audio_tracks` 列出全部音轨；`probe.subtitle_count` / `probe.subtitle_tracks` 列出内嵌字幕
   （`index, codec, codec_name, language, title, default, forced, hearing_impaired`）。外挂 `.srt/.ass` 不属于视频流。
 - `fields` 五列对比：`value` + `source` 是最终采用的值/来源；`probe_value` 是 ffprobe 候选；`filename_value` 是原文件名/目录名推断候选；没有就是空字符串。
 - 传 `candidate` 时：用该 `(media_source, media_id)` 锁定候选，重新做媒体详情；只对单文件。
-
-### GET `/preview_job?id=<job_id>`
-
-返回目录 preview 的当前快照，结构与 `POST /preview` 的目录响应相同（`mode=directory`）。
-前端约每 0.8s 轮询直到 `state=done/error`；任务只保存在插件实例内存中（TTL 约 30 分钟）。
-重启/重载插件后任务丢失，需要重新预览。
+- 分辨率：同时求宽度档和高度档取较高档（1440x1080 → `1080p`，3840x1600 → `2160p`）。
 
 ### POST `/candidates`
 
@@ -127,13 +134,18 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 请求：`{"path": "/abs/old.strm", "preview_token": "<上次 preview 的 token>"}`
 `data`: `{"id": "记录id", "original_path": "...", "new_path": "...", "new_name": "..."}`
-- 必须先有匹配的 preview_token，且重新校验：allowed root、存在、旧名==预览 old_name、目标不存在、new_name 合法不跨目录。
-- 执行 `Path.rename`；成功后写历史。token 只能成功使用一次。
 
-### GET `/history?limit=50`
+- 必须先有匹配的 preview_token（只能成功使用一次，TTL 30 分钟），且重新校验：存在、旧名==预览 old_name、目标不存在、new_name 合法且不跨目录。
+- **取消根目录白名单校验**；只要求绝对路径 resolved 且仍在同一父目录内。
+- 执行 `Path.rename`；成功后写历史（内容不截断）。
 
-`data`: `{"items": [{"id","ts","original_path","new_path","original_name","new_name",
-"title","tmdb_id","status":"completed"|"undone","undone_at": null|"...", "warnings":[]}, ...]}`（新在前）
+### GET `/history`（可带 `?limit=N`，省略即全部）
+
+`data`: `{"items": [...全部记录...], "total": 总记录数}`（按 `ts` 新在前）。
+记录字段：`id, ts, original_path, new_path, original_name, old_name, new_name, title, tmdb_id, media_source, media_id, year, media_type, size, status:"completed"|"undone", undone_at, warnings`。
+
+- v0.4 起不再把存储截断到 200 条，`/history` 默认返回全部记录（`limit` 可选，仅用于 API 调用方自行限制）。
+- `size` 为改名时源文件字节数（旧记录可能没有）。
 
 ### POST `/rollback`
 
@@ -141,21 +153,22 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 `data`: 同一条 history item；把 `new_path` 改回 `original_path`，状态 `undone`，补 `undone_at`。
 校验 original 不存在、new 存在。
 
-## 前端组件
+## 前端组件（v0.4）
 
-- `Page.vue`：插件详情弹窗（主要交互页）。
-- `Config.vue`：插件配置（enable、allowed_roots 多行文本 / tags；`emit('save', {enabled, allowed_roots: [..]})`）。
-- `AppPage.vue`：侧栏独立全页（和 Page 共用主体组件）。
-- `src/components/VideoNormalizerPanel.vue`：共享主体：
-  1. 根目录/路径输入 + 目录浏览（`/browse`）；可以选文件，也可以选目录。
-  2. 点「预览」→ `/preview` → 列表：旧名 vs 新名、状态徽标、每个字段的 value + source 表格、warnings；未识别给候选择。
-  3. 「确认改名」→ `/rename` → 成功 toast + 刷新 history。
-  4. 历史区：`/history`，每条「回滚」→ `/rollback`。
-  5. 错误 toast 友好显示；所有调用用 `props.api`。
-  6. 不依赖外部 CDN；样式 scoped；尽量用普通 HTML+小量 Vuetify 标签（宿主已全局注册）。
+- `VideoNormalizerPanel.vue`：外壳 → 页标题 + 两个标签「文件重命名」「改名记录」；
+  `RenameWorkspace` 用 `v-show` 保留浏览状态，`HistoryWorkspace` 每次进入重新拉取 `/history`。
+- `RenameWorkspace.vue`：**像 MP 文件管理**：面包屑 + 可编辑路径 + 目录列表（文件名 / 大小 / 修改时间）；
+  点击目录进入；点击媒体文件名弹出**单文件预览弹窗**；勾选多个文件 →「规范重命名选中」→ 多选预览任务；
+  另有「递归预览当前目录」。弹窗内显示进度、五列字段表、音轨/字幕、候选选择、单条确认与「确认改名全部」。
+  关闭有改名发生的弹窗后自动刷新当前目录。
+- `HistoryWorkspace.vue`：**像 MP 媒体整理**：顶部统计 + 搜索 + 分组（按日期/按作品/按状态/不分组，可折叠）；
+  每条记录卡片展示作品名、类别/年份、状态、修改前路径 → 修改后路径、文件大小、时间与「回滚」；
+  每页 20/50/100 条，底部分页。回滚后切回改名页会刷新当前目录。
+- `Config.vue`：只有启用开关；不再编辑根目录。
+- `Page.vue` / `AppPage.vue`：复用上述面板，分别用于插件详情弹窗与侧栏全页。
 
 ## 状态/错误约定
 
 - 所有时间用 `datetime.now().astimezone().isoformat(timespec="seconds")`。
-- 所有路径比较用 `Path.resolve()`；限制 root 用 `is_relative_to`。
-- 重命名仅改文件名（同目录），不允许目录穿越或换目录。
+- 所有路径比较用 `Path.resolve()`；重命名仅改文件名（同目录），不允许目录穿越或换目录。
+- 所有文件操作受 MoviePilot 进程的操作系统权限约束。
