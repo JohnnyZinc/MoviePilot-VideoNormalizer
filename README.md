@@ -4,7 +4,7 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## 特性（v0.7.3）
+## 特性（v0.8.2）
 
 - 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
 - `ffprobe` 读取真实技术参数：分辨率、视频编码、位深、HDR/DoVi、帧率、主音轨、声道、音轨数。
@@ -23,6 +23,12 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
   - 「选择」进入多选：文件夹和媒体文件都可勾选、全选、Shift 连续选择；选中项「规范命名」，文件夹会递归展开其中媒体文件生成批次预览
   - 每行右侧三点菜单与 MP 一致：本插件只保留唯一的「规范命名」动作；点击文件夹名进入下一级、点击媒体文件或菜单项打开预览
   - 大目录首批显示 200 项，「加载更多」每次追加 200 项并显示已显示/总数；点击「本地」可展开绝对路径输入
+- **精简预览与文件夹同步改名（v0.8）**：
+  - 预览弹窗去掉重复统计、机器标记、说明文字和多余提示；字段明细/人工纠错默认折叠，只有需要时展开
+  - 面板按识别内容决定：电影（单个文件或电影文件夹）不显示电视剧套用；电视剧（单集或文件夹）显示紧凑的「电视剧套用」；不再用「点文件还是点文件夹」来区分面板
+  - 文件夹本身可规范命名：电影/剧集文件夹统一生成 `{主标题}.{第二标题}.{年份}`（如 `愛情萬歲.Vive.L'Amour.1994`、`庆余年.Joy.of.Life.2019`），可直接手动修改文件夹新名
+  - 点击文件夹「规范命名」= 该文件夹 + 内部媒体文件一起预览；确认时先改内部文件、最后改父文件夹，子项 token/历史/谱系路径自动迁移；电影、电视剧都适用
+  - 文件夹改名写入历史记录（类型「文件夹」），支持回滚；批次共享字段、TMDB 修正与季集映射会同步更新电视剧文件夹名
 - **取消根目录白名单（v0.4）**：MoviePilot 容器内可达的所有绝对路径都可浏览/预览/改名，默认起点 `/mnt/user/media`。插件配置只保留启用开关。
 - **改名记录不设上限（v0.4）**：写入不再截断；记录页可按日期 / 作品 / 状态 / 不分组进行折叠分组。
 - **电影不输出季集（v0.4.3）**：即使文件名带 `S01E01`，只要 TMDB 最终类型是电影，字段明细和新文件名都不会出现季集。
@@ -39,7 +45,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
   - 发布修订 `revision` 与 ffprobe 技术参数保持每集独立；与基准集不同时列出差异，并标为「需确认差异」从批量确认中排除（可展开逐集确认）
   - 跨季/批次中检测到不同制作组时显示警告；点应用后要求选择「继续统一应用基准」或「取消，改为分批规范」
 
-> 目前仍未包含：目录名与文件名一起改名、Sample 过滤、合集目录 fallback 收窄、CD/Part 多段命名；这些计划在后续处理。
+> 目前仍未包含：Sample 过滤、合集目录 fallback 收窄、CD/Part 多段命名；这些计划在后续处理。
 
 ### 截图
 
@@ -74,6 +80,12 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 - [行右侧三点菜单只保留「规范命名」](docs/screenshots/29-v07-row-menu.png)
 - [选择模式：文件夹可勾选/全选，选中后规范命名递归展开](docs/screenshots/30-v07-select-folders.png)
 - [选择模式：媒体文件 Shift 连续多选与通配符过滤](docs/screenshots/31-v07-select-media-range.png)
+
+**v0.8 精简预览与文件夹改名：**
+
+- [电影文件夹规范命名：隐藏电视剧套用，只显示文件夹新名 + 内部文件](docs/screenshots/32-v08-movie-folder-panel.png)
+- [电视剧文件夹规范命名：紧凑电视剧套用，文件夹与剧集一起预览](docs/screenshots/33-v08-tv-folder-panel.png)
+- [文件夹与剧集全部改名完成：按集确认差异后子项位于新文件夹](docs/screenshots/34-v08-tv-folder-renamed.png)
 
 **v0.3 功能：**
 
@@ -112,7 +124,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 ```text
 plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/provenance.py + dist/assets
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
-tests/v3/videonormalizer/     # 224 个纯函数 / 桩测试
+tests/v3/videonormalizer/     # 225 个纯函数 / 桩测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=0.7.3）
+package.v3.json               # V3 插件市场索引（version=0.8.2）
 ```

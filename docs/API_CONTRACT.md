@@ -51,20 +51,27 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
   没有 `candidate/overrides` 时沿用该文件上次确认改名时保存的修正。
 - 传候选、字段覆盖或 reset 只对单文件有效；目录/多选任务自动沿用谱系保存的修正。
 
-- 单文件：**同步**返回 `data`：
+- 单文件：**同步**返回一个已完成的 job 快照 `data`（v0.8 起也存入内存 job 表，因此单集电视剧可直接调用 `/batch_apply`）：
 
 ```json
 {
   "mode": "file",
+  "job_id": "uuid-hex",
+  "state": "done",
   "directory": "/abs/dir",
   "directory_recognition": null,
+  "folders": [],
   "items": [PreviewItem],
+  "total": 1,
+  "processed": 1,
+  "batch_analysis": { ... },
   "summary": {"total": 1, "ready": 1, "unrecognized": 0, "error": 0, "warning_count": 0}
 }
 ```
 
 - 目录：立刻返回后台任务快照（`state=running`），递归最多 500 个媒体文件，每个文件真实 ffprobe，4 并发；
-  前端用 `/preview_job` 轮询。
+  前端用 `/preview_job` 轮询。快照包含 `folders: [FolderItem]`（当前目录自身的规范改名项）与 `items: [PreviewItem]`（目录内媒体文件）；
+  v0.8 起 `directory_recognition` 仍保留用于兼容，但 UI 不再重复显示目录识别行，而是展示文件夹项。
 
 ### POST `/preview_selected`
 
@@ -73,11 +80,12 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 立刻返回一个**多选后台任务快照**：`mode="selection"`、`job_id`、`state="running"`、`total`、`processed`、`items`。
 `total` 是展开后的媒体文件数（例如只选 1 个目录里有 2 个 `.strm`，`total=2`）；每个文件真实 ffprobe；如果文件父目录能被 `MetaInfoPath` / `MediaChain` 识别，会作为该文件文件名缺信息时的识别兜底。
+v0.8 起直接选择的目录还会出现在快照 `folders: [FolderItem]`，点「规范命名」时目录自身和内部文件一起改名；仅选择文件时 `folders=[]`。
 结果同样用 `/preview_job` 轮询，`items` 随完成项逐步追加。
 
 ### GET `/preview_job?id=<job_id>`
 
-返回预览任务当前快照（`mode: "directory" | "selection"`）：
+返回预览任务当前快照（`mode: "file" | "directory" | "selection"`）：
 
 ```json
 {
@@ -87,6 +95,7 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
   "directory": "/common/parent" | null,
   "directory_recognition": { ... } | null,
   "items": [PreviewItem],
+  "folders": [FolderItem],
   "summary": {"total": 2, "ready": 2, "unrecognized": 0, "error": 0, "same": 0, "warning_count": 0},
   "total": 291,
   "processed": 62,
@@ -98,6 +107,12 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 `total` 是计划处理总数，`processed` 是已完成数；`summary` 只统计当前已完成的 `items`。`state=done` 表示全部完成。
 任务只存在插件实例内存中，TTL 约 30 分钟；重启/重载插件后需重新预览。
 多选/目录任务完成后的快照额外包含 `batch_analysis`（源季与制作组分析；`group_conflict` / `cross_season_group_conflict` / `message` / `seasons`）与 `batch_applied`（最近一次批次配置，未应用为 null）。
+
+#### FolderItem（v0.8）
+
+`folders` 元素结构与 `PreviewItem` 类似，额外有 `kind:"folder", is_folder:true`，`ext=""`、`probe:{}`、`fields:[]`。
+`recognized` 是 `MediaChain` 对目录的识别；`new_name` 由 `naming.build_folder_name` 生成 `{主标题}[.{第二标题}].{年份}`（不带季集/技术参数/制作组），可通过 `/rename` 的 `new_name` 手动覆盖。
+`status` 可为 `ready | same | unrecognized | error`，同级 `preview_token`；目录名与内部 `items` 的 token 独立。
 
 ### POST `/tv_options`
 
@@ -216,20 +231,22 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 ### POST `/rename`
 
-请求：`{"path": "/abs/old.strm", "preview_token": "<上次 preview 的 token>", "new_name": "可选，手动新文件名"}`
+请求：`{"path": "/abs/old.strm 或 /abs/old_folder", "preview_token": "<上次 preview 的 token>", "new_name": "可选，手动新文件名/文件夹名"}`
 `data`: `{"id": "记录id", "original_path": "...", "new_path": "...", "new_name": "...", "origin_path": "...", "origin_name": "...", "updated": false}`
 
 - 必须先有匹配的 preview_token（只能成功使用一次，TTL 30 分钟），且重新校验：存在、旧名==预览 old_name、目标不存在、new_name 合法且不跨目录。
-- `new_name` 可选：用于手动文件名覆盖（必须保留原扩展名，不得含 `/ \ NUL`、不得为 `.`/`..`）；不传则使用预览生成的新名。
+- `new_name` 可选：用于手动文件名覆盖（文件必须保留原扩展名，不得含 `/ \ NUL`、不得为 `.`/`..`）；文件夹不要求扩展名；不传则使用预览生成的新名。
 - **取消根目录白名单校验**；只要求绝对路径 resolved 且仍在同一父目录内。
 - 执行 `Path.rename`。第一次由插件改名某文件：新建一条记录（最初 A→新名），保存其人工修正。
 - 同一文件（插件自己改过名的当前路径）再次规范命名：**更新原记录**为「最初 A→最新名」，`updated=true`、记录 `id` 不变；
   不保留中间错误名的记录。接口返回的 `original_path/original_name` 仍是最初基准 A，`origin_path/origin_name` 同值。
+- 文件夹 token（`is_folder=true`）：校验源为目录、目标不存在、同父目录后改名；写入 `kind:"folder", media_type:"文件夹"` 的历史记录；同时把未消费子项 preview token 的 `path/new_path` 和已有子项历史 `new_path`、谱系 `current_path` 从旧目录迁移到新目录。
+  前端批量确认必须按「内部文件在前、文件夹最后」顺序调用，文件夹改名后其子项仍可用更新后的 token 逐集确认。
 
 ### GET `/history`（可带 `?limit=N`，省略即全部）
 
 `data`: `{"items": [...全部记录...], "total": 总记录数}`（按 `ts` 新在前）。
-记录字段：`id, ts, original_path, new_path, original_name, old_name, new_name, title, tmdb_id, media_source, media_id, year, media_type, size, status:"completed"|"undone", undone_at, warnings, lineage_id, origin_path, origin_name, origin_directory, lineage_step`。
+记录字段：`id, ts, original_path, new_path, original_name, old_name, new_name, title, tmdb_id, media_source, media_id, year, media_type, size, status:"completed"|"undone", undone_at, warnings, lineage_id, origin_path, origin_name, origin_directory, lineage_step`；v0.8 文件夹记录额外 `kind:"folder"`、`media_type:"文件夹"`、`size:null`、`lineage_id:null`。
 
 - v0.4 起不再把存储截断到 200 条，`/history` 默认返回全部记录（`limit` 可选，仅用于 API 调用方自行限制）。
 - `size` 为改名时源文件字节数（旧记录可能没有）。
@@ -243,8 +260,9 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 请求：`{"id": "记录id"}`
 `data`: 同一条 history item；把当前最新 `new_path` 改回最初的 `original_path`（A），状态 `undone`，补 `undone_at`；
 同时移除该文件的最初文件名关联与保存的人工修正（下次再规范 A 视为全新首次）。校验 original 不存在、new 存在。
+v0.8 文件夹记录（`kind:"folder"`）：把新目录改回原目录，并把其下子项历史的 `new_path` 与谱系 `current_path` 从新目录迁回原目录。普通文件回滚时若原父目录不存在，会提示先回滚父文件夹。
 
-## 前端组件（v0.7）
+## 前端组件（v0.8）
 
 - `VideoNormalizerPanel.vue`：外壳 → 页标题 + 两个标签「文件管理」「改名记录」+ 文件管理页顶部刷新图标；
   `RenameWorkspace` 用 `v-show` 保留浏览状态，`HistoryWorkspace` 每次进入重新拉取 `/history`。
@@ -253,7 +271,10 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
   列表列文件名/大小/修改时间/三点菜单，表头可排序，首批 200 项、加载更多每次 +200；
   普通模式点击文件夹名进入下一级、点击媒体文件或行菜单「规范命名」打开单文件预览；文件夹行菜单「规范命名」为递归目录预览；
   选择模式可勾选文件夹和媒体文件、全选、Shift 连续选择，工具条「规范命名」调用 `/preview_selected`（文件夹由后端递归展开）；
-  行菜单仅保留「规范命名」一项。弹窗内显示进度、五列字段表、音轨/字幕、候选选择、单条确认与「确认改名全部」。
+  行菜单仅保留「规范命名」一项。
+  v0.8 预览弹窗精简为统一「规范命名」：去掉顶部重复统计、目录级识别行、长段说明与零值筛选；媒体项/字段明细默认折叠，文件夹作为独立卡片展示旧名→新名与可编辑的「文件夹新名」。
+  面板按内容显示：电影（文件或文件夹）不显示电视剧套用；电视剧单集/文件夹显示紧凑「电视剧套用」（基准集按需、TMDB ID、加载、剧集组、组内季、输出季、共享字段、应用到本批、差异/制作组冲突确认）。
+  多选超过 5 个媒体项才显示搜索/状态筛选，分页只在超过一页时显示；底部「确认改名（N）/确认一致项（N）」包含可改名的文件夹项，执行顺序内部文件→文件夹。
   关闭有改名发生的弹窗后自动刷新当前目录。
   识别成功的预览项（以及目录级识别）会显示「在 TMDB 查看 ↗」链接：`target="_blank"`，电影用 `/movie/{tmdb_id}`、剧集用 `/tv/{tmdb_id}`。
   v0.5 预览弹窗增加「人工纠错」面板（TMDB ID + 类型 → 重新识别；手动编辑识别字段 → 应用并重算；恢复自动识别）

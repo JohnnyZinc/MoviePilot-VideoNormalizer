@@ -1,6 +1,6 @@
 # VideoNormalizer 验证报告
 
-日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.7.3（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3–v0.7 见文末）
+日期：2026-12-24/25 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.8.2（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3–v0.8 见文末）
 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
@@ -382,3 +382,50 @@
 - 前端 `npm run build` 通过；后端 `py_compile` 通过；原有纯函数/桩测试 **224 passed**（文件管理为 UI + `/preview_selected` 目录展开逻辑，用真机 API/浏览器验证）。
 - 部署 v0.7.3：MoviePilot `state=true, runtime_status=active, plugin_version=0.7.3`，remotes URL `?v=0.7.3`。
 - 临时目录 `_vn_ui_fmcase` 已删除；临时账号已删除；插件已 reset 并恢复 `enabled=true`，当前 `/history` 为空；真实影视库文件未改动。
+
+## v0.8 精简预览与文件夹同步改名（当前版本 v0.8.2）
+
+### 1. 实现内容
+
+- **弹窗精简**：标题统一「规范命名」+ 路径；删除顶部重复统计、目录级识别重复行、长段说明、零值校验/筛选项；单电影不再出现搜索/分页；字段明细与人工纠错默认折叠；标签精简为识别行、TMDB 链接、差异/人工修正等必要信息。
+- **按内容而非入口决定面板**：
+  - `showBatchPanel` 取文件夹/目录/首项识别类型：电影（单文件或电影文件夹）隐藏电视剧套用；电视剧（单集或文件夹）显示紧凑「电视剧套用」；无法判定类型的多项任务才显示。
+  - 单文件 `/preview` 也创建完成态内存 job（`job_id`），因此单集电视剧文件同样可调用 `/batch_apply`；文件夹项不进入 `_base_items`，批次只作用于媒体集。
+  - 电视剧套用只保留：基准集、TMDB ID + 加载、剧集组、组内季、输出季、系列标题/年份/TMDB 行、剪辑版本/平台/来源/制作组/REMUX、应用到本批、必要差异/冲突提示。
+- **文件夹同步改名**：
+  - 新增 `naming.build_folder_name`：`{主标题}[.{第二标题}].{年份}`；不含季集/分辨率/制作组等发布信息。新增 `_preview_folder` 生成独立 FolderItem，`/preview` 目录 job 与 `/preview_selected` 目录项写入 `folders`。
+  - `/batch_apply` 对 `folders` 同步套用 TMDB 电视剧信息与共享识别覆盖，重算规范文件夹名、签发新 token 并作废旧文件夹 token；剧集文件夹 `庆余年.S01...` → `庆余年.Joy.of.Life.2019`。
+  - `/rename` 支持 `is_folder=true` 的 token：同父目录改目录名，写 `kind=folder` 历史；迁移未消费子项 token 的 path/new_path、已有子项历史 new_path 与谱系 current_path；子项路径仍可逐集确认。
+  - `/rollback` 支持文件夹记录：新目录改回旧目录并迁移子项历史/谱系；普通文件回滚在原父目录已不存在时提示先回滚父文件夹。
+  - 前端 `confirmAllReady` 顺序为媒体文件（`readyItems` 先 files）→ 文件夹最后；`confirmRename` 文件夹成功后更新自身 path/new_path 并更新尚未改名子项的 path/new_path/directory；修复文件夹改名后 `renamingPath` 未清理导致逐集确认被拦截的问题（v0.8.1）。
+- 前端在 `mediaItems.length <= 5` 时不显示搜索/筛选条，筛选只显示非零状态；窄屏共享字段两列布局（v0.8.2）。
+
+### 2. 后端真机 API 验证
+
+- **真实电影目录只读预览** `/mnt/user/media/downloads/pt/爱情万岁.1994.1080p.国语.简繁中字￡CMCT星辰`（未改名）：
+  `mode=directory, total=1, items=1, folders=1`；FolderItem `status=ready, old=爱情万岁.1994.1080p.国语.简繁中字￡CMCT星辰, new=愛情萬歲.Vive.L'Amour.1994, recognized.title=爱情万岁, type=电影, year=1994, tmdb_id=11985`；
+  内部文件 ready，`type=电影`，新文件 `愛情萬歲.Vive.L'Amour.1994.1080p.BluRay.H264.8bit.24fps.AC3.2.0-CMCT.mkv`。
+- **临时电影文件夹** `/mnt/user/media/_vn_ui_case/爱情万岁...`（2 个 `.strm` 镜像中的 1 个）：
+  首次 `/preview` 后先 `/rename` 文件，再 `/rename` 父文件夹成功；文件夹 `kind=folder,newPath=/mnt/user/media/_vn_ui_case/愛情萬歲.Vive.L'Amour.1994`；
+  `/history` 新增 2 条：文件夹记录 `media_type=文件夹`，子文件记录 `new_path` 已迁到新文件夹下。
+  随后 `/rollback` 文件夹：目录恢复原名，子文件历史 `new_path` 回到旧目录下；再 `/rollback` 文件：原 `.strm` 文件名恢复。磁盘 `find` 与 `/history` 核对通过。
+- **临时电视剧文件夹** `/mnt/user/media/_vn_ui_case/庆余年.S01.1080p.WEB-DL.H265-ABC`：`/preview` 得到 `folders=1, items=2`；`/batch_apply tmdb_id=95842, season=1, shared_provenance={resource_type:WEB-DL, release_group:ABC}` 成功，FolderItem 更新为 `庆余年.Joy.of.Life.2019`、`type=电视剧`、`batch_applied=true` 且签发新 token；两项媒体保持各自 S/E 并生成规范文件名。
+
+### 3. 浏览器真机验收（Playwright MCP，1440×960，深色）
+
+- **电影文件夹面板（v0.8.0 截图，v0.8.1/0.8.2 保持）**：从 `_vn_ui_case` 行菜单「规范命名」打开《爱情万岁》目录：
+  弹窗只有「规范命名 + 路径」；无「电视剧套用」、无目录级识别重复行、无搜索/筛选/分页/顶部重复统计；FolderItem 卡片 `爱情万岁.1994... → 愛情萬歲.Vive.L'Amour.1994`，可编辑「文件夹新名」，内部 `.strm` 行默认折叠；底部 `确认改名（2）`。
+- **电视剧文件夹面板**：从 `_vn_ui_case` 行菜单「规范命名」打开《庆余年》S01 目录：
+  顶部为紧凑「电视剧套用」，基准集/ TMDB ID 95842 / 加载 / 输出季 1 / 剪辑版本/平台/来源/制作组/REMUX；点「加载」显示《庆余年》·2019·TMDB 95842、剧集组选项「默认季顺序、庆余年 特别版 · 61 集」、输出季列表；无默认大段提示；两项媒体不显示搜索/筛选。FolderItem 新名 `庆余年.Joy.of.Life.2019`。
+- **批次应用 + 文件夹/文件全部改名**：
+  点击「应用到本批」出现绿色 `已应用`；因第 2 集 .strm 实际视频编码 H264/无 HDR 与基准 H265/SDR 不同，系统正确标「需确认差异」，底部为 `确认一致项（2）`（第 1 集 + 文件夹，排除差异集）。
+  点 `确认一致项（2）`：先改第 1 集再改父文件夹；磁盘变为 `/mnt/user/media/_vn_ui_case/庆余年.Joy.of.Life.2019/庆余年.Joy.of.Life.2019.S01E01...strm` 与仍在旧名 `庆余年.S01E02....strm`；`/history` 出现文件夹记录 + 第 1 集记录，两者 `new_path` 均在新文件夹；点第 2 集「详情」→ 单项「确认改名」成功（v0.8.1 修复后），最终新文件夹内两集均为规范名，历史 3 条（文件夹 + 两集）均指向新文件夹。截图 `34-v08-tv-folder-renamed.png`。
+- **入口无关性**：进入改名后的文件夹，直接点击单个电视剧文件（`/preview` mode=file）：仍显示紧凑「电视剧套用」、无文件夹卡片、单条折叠、底部 `确认改名（0）`（已规范）；返回上一级进入电影文件夹，直接点击单个电影文件：不显示电视剧套用、只有单条电影新名、底部 `确认改名（1）`、无筛选分页。确认面板按类型而非文件/文件夹入口决定。
+- **过程修复**：v0.8.0 首次真机时，文件夹改名后前端 `renamingPath` 仍保留旧路径，导致差异集单独确认被 `if (renamingPath.value)` 拦截；v0.8.1 改为 finally 无条件清空，并复验第 2 集成功确认；v0.8.2 仅补窄屏共享字段列数。
+
+### 4. 自动化、部署与清理
+
+- 新增 `naming.build_folder_name` 单元测试（标题/第二标题/年份；季集与技术信息不进入文件夹名；缺主标题返回空）；测试总数 **225 passed**，`py_compile` 通过，前端 `npm run build` 通过。
+- 部署 v0.8.2：MoviePilot `state=true, runtime_status=active, plugin_version=0.8.2`，remotes URL `?v=0.8.2`。
+- 临时目录 `_vn_ui_case` 已删除；临时账号已删除；插件 reset 并恢复 `enabled=true`，`/history` 为空；真实影视库文件未改动。
+- 截图：`screenshots/32-v08-movie-folder-panel.png`、`33-v08-tv-folder-panel.png`、`34-v08-tv-folder-renamed.png`。
