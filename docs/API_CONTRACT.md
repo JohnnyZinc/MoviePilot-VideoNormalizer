@@ -117,6 +117,7 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 ```
 
 - `status=ready` 才可 `rename`；`same` 表示新名与旧名相同；`unrecognized` 时 `new_name` 为空。
+- `recognized.type == "电影"` 时，`recognized.season / episode / season_episode` 一律为 `null/null/""`（即使 `meta.season_episode` 从文件名解析到了 SxxEyy），`fields` 也不会出现季集。
 - `provenance.release_group` 等为空时，可用 `MetaInfoPath.resource_team / resource_type / web_source` 兜底。
 - `probe.audio_tracks` 列出全部音轨；`probe.subtitle_count` / `probe.subtitle_tracks` 列出内嵌字幕
   （`index, codec, codec_name, language, title, default, forced, hearing_impaired`）。外挂 `.srt/.ass` 不属于视频流。
@@ -161,6 +162,7 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
   点击目录进入；点击媒体文件名弹出**单文件预览弹窗**；勾选多个文件 →「规范重命名选中」→ 多选预览任务；
   另有「递归预览当前目录」。弹窗内显示进度、五列字段表、音轨/字幕、候选选择、单条确认与「确认改名全部」。
   关闭有改名发生的弹窗后自动刷新当前目录。
+  识别成功的预览项（以及目录级识别）会显示「在 TMDB 查看 ↗」链接：`target="_blank"`，电影用 `/movie/{tmdb_id}`、剧集用 `/tv/{tmdb_id}`。
 - `HistoryWorkspace.vue`：**像 MP 媒体整理**：顶部统计 + 搜索 + 分组（按日期/按作品/按状态/不分组，可折叠）；
   每条记录卡片展示作品名、类别/年份、状态、修改前路径 → 修改后路径、文件大小、时间与「回滚」；
   每页 20/50/100 条，底部分页。回滚后切回改名页会刷新当前目录。

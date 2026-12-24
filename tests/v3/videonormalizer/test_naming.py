@@ -589,3 +589,38 @@ def test_build_preview_accepts_camelcase_probe_and_media_aliases():
     preview = naming.build_preview(media, probe, prov, "Inception.2010.mkv")
     assert preview["filename"] == "盗梦空间.Inception.2010.1080p.NF.WEB-DL.H264.8bit.HDR10.24fps.DTS.5.1.2Audio-NTb.mkv"
     assert preview["warnings"] == []
+
+
+def test_movie_ignores_season_episode_parsed_from_filename():
+    """TMDB 类型是电影时，文件名里的 S01E01 不能进入新名或字段明细。"""
+    media = {
+        "title": "瘦身十律",
+        "original_title": "10 Things You Need to Know About Losing Weight",
+        "original_language": "en",
+        "year": "2009",
+        "type": "电影",
+        "season": 1,
+        "episode": 1,
+        "season_episode": "S01E01",
+    }
+    probe = {
+        "ok": True,
+        "video_format": "1080p",
+        "video_codec": "H264",
+        "video_bit": "8bit",
+        "fps": 25,
+        "audio_codec": "AAC",
+        "audio_channels": "2.0",
+        "audio_count": 1,
+    }
+    prov = {"resource_type": "WEB-DL", "release_group": "QHstudIo"}
+    preview = naming.build_preview(media, probe, prov, "x.mp4", file_ext=".mp4")
+    assert ".S01E01." not in preview["filename"]
+    assert preview["filename"] == "瘦身十律.10.Things.You.Need.to.Know.About.Losing.Weight.2009.1080p.WEB-DL.H264.8bit.25fps.AAC.2.0-QHstudIo.mp4"
+    assert all(field["key"] != "episode" for field in preview["fields"])
+    assert not any("SxxEyy" in warning for warning in preview["warnings"])
+
+    # TV 仍正常保留季集。
+    tv = dict(media, type="电视剧")
+    tv_preview = naming.build_preview(tv, probe, prov, "x.mp4", file_ext=".mp4")
+    assert ".S01E01." in tv_preview["filename"]

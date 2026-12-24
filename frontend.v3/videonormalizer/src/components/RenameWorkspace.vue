@@ -99,6 +99,13 @@ function recognitionAlt(r) {
   const list = [r.en_title, r.original_title].filter(Boolean)
   return Array.from(new Set(list)).filter((x) => x !== r.title).join(' / ')
 }
+function tmdbUrl(recognition) {
+  if (!recognition) return ''
+  const id = recognition.tmdb_id
+  if (id === null || id === undefined || id === '') return ''
+  const kind = recognition.type === '电视剧' ? 'tv' : 'movie'
+  return `https://www.themoviedb.org/${kind}/${encodeURIComponent(String(id))}?language=zh-CN`
+}
 
 async function loadDirectory(target) {
   if (browsing.value) return
@@ -691,11 +698,19 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="preview.state === 'error'" class="vn-error">{{ preview.error || '预览任务失败' }}</div>
 
-            <section v-if="preview.directory_recognition" class="vn-dirrec">
-              <span class="vn-tag vn-tag-accent">目录级识别</span>
-              <strong>{{ recognitionLine(preview.directory_recognition) }}</strong>
-              <span v-if="recognitionAlt(preview.directory_recognition)" class="vn-muted vn-small">{{ recognitionAlt(preview.directory_recognition) }}</span>
-            </section>
+        <section v-if="preview.directory_recognition" class="vn-dirrec">
+          <span class="vn-tag vn-tag-accent">目录级识别</span>
+          <strong>{{ recognitionLine(preview.directory_recognition) }}</strong>
+          <span v-if="recognitionAlt(preview.directory_recognition)" class="vn-muted vn-small">{{ recognitionAlt(preview.directory_recognition) }}</span>
+          <a
+            v-if="tmdbUrl(preview.directory_recognition)"
+            class="vn-tmdb-link"
+            :href="tmdbUrl(preview.directory_recognition)"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="在新标签页打开 TMDB"
+          >在 TMDB 查看 ↗</a>
+        </section>
 
             <div v-if="isMultiMode && (preview.items || []).length" class="vn-preview-tools">
               <div class="vn-preview-tools-row">
@@ -777,6 +792,14 @@ onBeforeUnmount(() => {
                   <span v-if="item.recognized" class="vn-tag vn-tag-accent">识别 · {{ recognitionLine(item.recognized) }}</span>
                   <span v-else class="vn-tag">未识别</span>
                   <span v-if="item.recognized && item.recognized.original_language" class="vn-tag">原语种 {{ item.recognized.original_language }}</span>
+                  <a
+                    v-if="tmdbUrl(item.recognized)"
+                    class="vn-tmdb-link"
+                    :href="tmdbUrl(item.recognized)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="在新标签页打开 TMDB"
+                  >在 TMDB 查看 ↗</a>
                   <span v-if="item.probe && item.probe.ok === false" class="vn-tag vn-tag-amber">ffprobe 未成功</span>
                 </div>
 
@@ -1775,6 +1798,26 @@ onBeforeUnmount(() => {
 .vn-link-btn:hover { text-decoration: underline; opacity: 1; }
 
 .vn-tag-accent { border-color: rgba(124, 77, 255, 0.4); background: var(--vn-accent-soft); }
+.vn-tmdb-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 10px;
+  border: 1px solid rgba(1, 180, 228, 0.48);
+  border-radius: 999px;
+  color: #01b4e4;
+  background: rgba(1, 180, 228, 0.08);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.vn-tmdb-link:hover {
+  background: rgba(1, 180, 228, 0.18);
+  border-color: rgba(1, 180, 228, 0.8);
+  text-decoration: underline;
+}
 
 /* --- modal --- */
 .vn-modal-mask {

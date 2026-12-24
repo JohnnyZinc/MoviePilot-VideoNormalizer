@@ -1,6 +1,6 @@
 # VideoNormalizer 验证报告
 
-日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.4.2（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 与 v0.4.2 修复为当前版本）
+日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.4.3（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3 见文末）
 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
@@ -153,3 +153,28 @@
   `modalTop=29, modalBottom=691, modalCenter=360, viewportCenter=360, fullyVisible=true`；
   `maskPosition=fixed`, mask 的父节点为 `.v-application`，`scrollY` 保持在 24824 且 `bodyOverflow=hidden`。
 - 截图：`screenshots/16-v042-modal-long-dir.png`；插件 v0.4.2 `state=true, runtime_status=active`，临时测试账号已清理，历史为空。
+
+## v0.4.3 电影季集误显示修复 / TMDB 链接
+
+### 1. 电影不应出现 SxxEyy
+
+- 现象：`瘦身十律` 被 TMDB 识别为**电影**（TMDB 226145），但 `MetaInfoPath` 从文件名
+  `...2009.S01E01.1080p.WEB-DL.AVC.AAC-QHstudIo.mp4` 解析出 `season_episode=S01 E01`；旧 `_recognized_dict` 未看最终类型就带入
+  `season / episode / season_episode`，导致 `fields` 出现「季集 S01E01」，新文件名也被插入 `.S01E01.`。
+- 修复：
+  - 后端 `_recognized_dict` 先计算最终类型；`type == 电影` 时清空 `season / episode / season_episode`，UI 识别行不再显示季集，命名输入也不带季集。
+  - `naming._is_movie_media` 作为第二道保护：电影永不生成季集段，也不产生“季或集号不完整”的 warning；电视剧分支保持不变。
+- 用同一真实文件 + 候选锁定 TMDB 226145 预览：`recognized.type=电影, season_episode=''`；
+  新名为 `瘦身十律.10.Things.You.Need.to.Know.About.Losing.Weight.2009.1080p.WEB-DL.H264.8bit.25fps.AAC.2.0-QHstudIo.mp4`
+  （无 S01E01），`fields` 键中无 `episode`，`warnings=[]`。
+- 新增 `test_movie_ignores_season_episode_parsed_from_filename`（同时断言电视剧仍保留 S01E01）；
+  全套测试 **211 passed**，`python -m py_compile` 通过。
+
+### 2. TMDB 链接
+
+- 预览弹窗里识别成功的每一项，以及目录级识别结果，都会显示「在 TMDB 查看 ↗」链接；
+  `tmdbUrl()` 根据 `recognized.type` 生成 `/movie/{tmdb_id}` 或 `/tv/{tmdb_id}`，带 `?language=zh-CN`。
+- 真机点击 `宝贝计划` 单文件预览：页面上 anchor 为
+  `text="在 TMDB 查看 ↗"`, `href="https://www.themoviedb.org/movie/25676?language=zh-CN"`,
+  `target="_blank"`, `rel="noopener noreferrer"`；电影 `fields` 无「季集」。
+- 部署后插件 v0.4.3 `state=true, runtime_status=active`；临时验证账号已删除、历史为空、未改动真实媒体文件。

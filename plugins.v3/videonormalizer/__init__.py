@@ -460,13 +460,22 @@ def _recognized_dict(media: Any, meta: Any) -> Optional[Dict[str, Any]]:
             episode_value = "%s-%s" % (episode, end_episode)
         season_episode = naming_mod.format_episode(season, episode_value)
 
+    type_label = _media_type_label(_get(media, "type")) or _media_type_label(_get(meta, "type"))
+    # 电影没有“第几季第几集”。有些资源（尤其是课程/纪录片/整季包改名版）文件名带
+    # SxxEyy，MetaInfoPath 会把它解析进 season_episode；但 TMDB 最终类型是电影时
+    # 该字段不成立，展示和命名都必须忽略它。
+    if type_label == "电影":
+        season = None
+        episode = None
+        season_episode = ""
+
     return {
         "title": title,
         "en_title": _as_text(_get(media, "en_title")),
         "original_title": _as_text(_get(media, "original_title")),
         "original_language": _as_text(_get(media, "original_language")),
         "year": year,
-        "type": _media_type_label(_get(media, "type")) or _media_type_label(_get(meta, "type")),
+        "type": type_label,
         "tmdb_id": tmdb_id,
         "imdb_id": imdb_id,
         "media_source": media_source,
@@ -510,7 +519,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "0.4.2"
+    plugin_version = "0.4.3"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"

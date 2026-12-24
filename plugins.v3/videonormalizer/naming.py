@@ -263,8 +263,18 @@ def format_episode(season: Any, episode: Any) -> str:
     return f"S{season_int:02d}E{nums[0]:02d}-E{nums[-1]:02d}"
 
 
+def _is_movie_media(media: Any) -> bool:
+    raw = _first(media, "type", "media_type")
+    if raw is None:
+        return False
+    value = getattr(raw, "value", raw)
+    return _text(value).lower() in {"电影", "movie", "movies", "film"}
+
+
 def _episode_marker(media: Any) -> str:
-    """从 media 取季集并格式化为 SxxEyy；优先用已算好的 season_episode。"""
+    """从 media 取季集并格式化为 SxxEyy；电影永远不输出季集。"""
+    if _is_movie_media(media):
+        return ""
     pre = _text(_first(media, "season_episode", "seasonEpisode"))
     if pre:
         match = re.fullmatch(r"[Ss](\d+)\s*[Ee]\s*(\d+)(?:\s*[-~]\s*[Ee]?(\d+))?", pre)
@@ -474,7 +484,7 @@ def _compose(
     episode_marker = _episode_marker(media)
     if episode_marker:
         push("episode", "季集", episode_marker, SOURCE_TMDB)
-    else:
+    elif not _is_movie_media(media):
         season = _first(media, "season", "season_number", "seasonNumber")
         episode = _first(media, "episode", "episode_number", "episodeNumber")
         if season is not None or episode is not None:

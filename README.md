@@ -4,7 +4,7 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## 特性（v0.4.2）
+## 特性（v0.4.3）
 
 - 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
 - `ffprobe` 读取真实技术参数：分辨率、视频编码、位深、HDR/DoVi、帧率、主音轨、声道、音轨数。
@@ -18,6 +18,8 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 - **两个标签页（v0.4）**：「文件重命名」仿 MP 文件管理（面包屑、路径输入、目录列表、勾选多选、点击文件名弹预览）；「改名记录」仿 MP 媒体整理（搜索、分组、修改前后卡片、回滚、分页）。
 - **取消根目录白名单（v0.4）**：MoviePilot 容器内可达的所有绝对路径都可浏览/预览/改名，默认起点 `/mnt/user/media`。插件配置只保留启用开关。
 - **改名记录不设上限（v0.4）**：写入不再截断；记录页可按日期 / 作品 / 状态 / 不分组进行折叠分组。
+- **电影不输出季集（v0.4.3）**：即使文件名带 `S01E01`，只要 TMDB 最终类型是电影，字段明细和新文件名都不会出现季集。
+- **TMDB 链接（v0.4.3）**：预览弹窗中识别成功后显示「在 TMDB 查看 ↗」，新标签页打开对应电影/剧集页面。
 
 > 目前仍未包含：目录名与文件名一起改名、Sample 过滤、合集目录 fallback 收窄、CD/Part 多段命名；这些计划在后续处理。
 
@@ -70,5 +72,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 210 个纯函数测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=0.4.2）
+package.v3.json               # V3 插件市场索引（version=0.4.3）
 ```
