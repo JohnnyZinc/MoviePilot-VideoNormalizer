@@ -4,7 +4,7 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## 特性（v0.3.2）
+## 特性（v0.3.3）
 
 - 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
 - `ffprobe` 读取真实技术参数：分辨率、视频编码、位深、HDR/DoVi、帧率、主音轨、声道、音轨数。
@@ -55,7 +55,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 ```text
 plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/provenance.py + dist/assets
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
-tests/v3/videonormalizer/     # 207 个纯函数测试
+tests/v3/videonormalizer/     # 210 个纯函数测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=0.3.2）
+package.v3.json               # V3 插件市场索引（version=0.3.3）
 ```

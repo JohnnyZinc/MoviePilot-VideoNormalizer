@@ -295,6 +295,9 @@ def test_real_bdrip_flac_single_audio():
     "overrides, expected",
     [
         ({"width": 3840, "height": 1600}, "2160p"),  # width bucket wins (scope film)
+        ({"width": 1440, "height": 1080}, "1080p"),  # 4:3 full-height 1080p must not fall to 720p via width
+        ({"width": 1920, "height": 800}, "1080p"),  # letterboxed scope master
+        ({"width": 1366, "height": 768}, "768p"),  # height tier wins for non-16:9 widths
         ({"width": None, "height": 1078}, "1080p"),  # height snap tolerance -> 1080
         ({"width": None, "height": 803, "pix_fmt": "yuv420p10le"}, "800p"),
         ({"width": None, "height": None}, None),

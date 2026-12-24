@@ -260,22 +260,44 @@ def _snap_height_to_standard(height: int) -> int:
     return height
 
 
-def _height_to_video_format(height: Any = None, width: Any = None) -> str | None:
-    """Map width/height to a resolution tag (width first for letterboxed films)."""
+def _resolution_rank(label: Any) -> int:
+    """Return the numeric tier of a ``1080p`` style label for comparison."""
+    match = re.match(r"^(\d+)p$", str(label or "").strip(), re.IGNORECASE)
+    return int(match.group(1)) if match else 0
 
+
+def _height_to_video_format(height: Any = None, width: Any = None) -> str | None:
+    """Map width/height to a resolution tag.
+
+    A naive width-first mapping labels 1440x1080 (4:3 full-height 1080p) as
+    720p because 1440 is above the 1280 width bucket.  Derive both the width
+    tier (needed for letterboxed/scope masters such as 3840x1600 -> 2160p) and
+    the height tier, then keep the higher tier.  The lower of the two usually
+    reflects a crop or a non-16:9 frame, not the true master resolution.
+    """
     w_int = _as_int(width)
+    h_int = _as_int(height)
+
+    w_label = None
     if w_int is not None and w_int > 0:
         for min_w, label in _WIDTH_FORMAT_BUCKETS:
             if w_int >= min_w:
-                return label
-    h_int = _as_int(height)
-    if h_int is None or h_int <= 0:
-        return None
-    h_int = _snap_height_to_standard(h_int)
-    for min_h, label in _HEIGHT_FORMAT_BUCKETS:
-        if h_int >= min_h:
-            return label
-    return f"{h_int}p"
+                w_label = label
+                break
+
+    h_label = None
+    if h_int is not None and h_int > 0:
+        h_int = _snap_height_to_standard(h_int)
+        for min_h, label in _HEIGHT_FORMAT_BUCKETS:
+            if h_int >= min_h:
+                h_label = label
+                break
+        if h_label is None:
+            h_label = f"{h_int}p"
+
+    if w_label is not None and h_label is not None:
+        return w_label if _resolution_rank(w_label) >= _resolution_rank(h_label) else h_label
+    return w_label or h_label
 
 
 def _map_video_codec(codec_name: Any) -> str | None:

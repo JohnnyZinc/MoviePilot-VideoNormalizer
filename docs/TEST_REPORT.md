@@ -1,6 +1,6 @@
 # VideoNormalizer 验证报告
 
-日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.3.2（下文 01–08 为 v0.2.0 首轮基线，09–10 与“v0.3 迭代验证”为当前版本）
+日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.3.3（下文 01–08 为 v0.2.0 首轮基线，09–11 与“v0.3 迭代验证”为 v0.3.2；v0.3.3 回归见文末）
 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
@@ -45,7 +45,7 @@
 2. 输入 `/mnt/user/media/影视库/电影/华语电影/宝贝计划(2006)/宝贝计划(2006)-1080p-BluRay-x265 10bit-AC3 3Audios-CMCT.strm` → 预览。
 3. （可选）用 `/mnt/user/media/_videonormalizer_test` 之类的隔离目录复制样例做确认改名；测试后删除隔离目录。
 
-## v0.3 迭代验证（当前版本 v0.3.2）
+## v0.3.2 迭代验证
 
 ### 1. 字幕与五列字段（真实页面）
 
@@ -83,3 +83,29 @@
 - 临时目录 `/mnt/user/media/_videonormalizer_test` 已删除；临时测试账号 `vn_ui_verifier` 已删除；
 - 插件测试历史经 reset 后重新应用了原配置 `enabled=true, allowed_roots=["/mnt/user/media"]`；
 - 未改动正式影视库文件。
+
+## v0.3.3 回归修复验证
+
+### 1. 1440x1080 分辨率误判为 720p
+
+- 根因：`_height_to_video_format` 原先只要宽度 `>=1280` 就直接返回 `720p`，把 1440x1080（4:3 全高 1080p）错分到 720p 档。
+- 修复：同时按宽度档（处理 3840x1600 这类宽银幕母版）与高度档（按实际纵向像素）映射，取两者中更高的一档；
+  1440x1080 → `1080p`；3840x1600 → `2160p`；1920x800 → `1080p`。
+- 在真实 MoviePilot 中预览 `[SBSUB][CONAN][100][WEBRIP][1080P][HEVC_AAC][CHS_CHT_JP][PGS](2CE4FF48).mkv`：
+  ffprobe 返回 `width=1440, height=1080`，`video_format` 现为 **1080p**。
+
+### 2. 原文件名有制作组却输出 NoGroup
+
+- 根因：`provenance` 解析器针对 `-GROUP` 等结构，未识别该方括号命名；宿主 `MetaInfoPath` 的 `resource_team` 已解析出
+  `银色子弹字幕组`，但最终命名只采用了 `provenance.release_group`，为空就退化为 `NoGroup`。
+- 修复：`provenance` 的 `release_group / resource_type / web_source` 为空时，用 `MetaInfoPath` 的 `resource_team /
+  resource_type / web_source` 补位；不再出现“原文件名推断列有制作组、最终名却写 NoGroup”的矛盾。
+- 修复后真实预览结果：
+  `名侦探柯南.名探偵コナン.1996.S01E100.1080p.WEBRip.H265.10bit.24fps.AAC.2.0-银色子弹字幕组.mkv`
+  （制作组来源 `原文件名`，warnings 为空；本次只调用预览 API，未重命名该真实文件）。
+
+### 3. 自动化测试
+
+- `test_probe.py` 新增 1440x1080、1920x800、1366x768 的分辨率映射用例；
+- 全套纯函数测试 **210 passed**；`python -m py_compile` 通过；
+- 实机插件 `VideoNormalizer` v0.3.3 `state=true, runtime_status=active`。

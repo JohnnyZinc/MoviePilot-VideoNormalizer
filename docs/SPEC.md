@@ -55,7 +55,7 @@ MoviePilot V3（本机 v3.3.8）的独立第三方插件 **VideoNormalizer**（�
 | 字段 | 来源 |
 |---|---|
 | 主标题 / 第二标题 / 年份 / 季 / 集 | TMDB / MP 识别（媒体信息） |
-| 分辨率 `videoFormat` | ffprobe（宽度/高度映射 `2160p/1080p/720p`...，可参考 MP `ffprobe命名补充` 的吸附表） |
+| 分辨率 `videoFormat` | ffprobe：同时求宽度档与高度档，取较高档（1440x1080 → `1080p`，3840x1600 → `2160p`） |
 | 视频编码 `videoCodec` | ffprobe `codec_name` → `H264` / `H265` / `AV1` / `VP9` ... |
 | 位深 `videoBit` | ffprobe `bits_per_raw_sample` / `pix_fmt` → `8bit` / `10bit` |
 | HDR 特效 `effect` | ffprobe 传输特性/side data → `HDR10` / `HDR10+` / `DoVi` / `HLG` |
@@ -68,7 +68,7 @@ MoviePilot V3（本机 v3.3.8）的独立第三方插件 **VideoNormalizer**（�
 | 来源 `resourceType` | 原文件名 provenance：`WEB-DL` / `WEBRip` / `BluRay` / `UHD.BluRay` / `BDRip` / `HDTV` ... |
 | `REMUX` | 原文件名 provenance 明确写出才输出 |
 | 发布修订 | 原文件名 provenance：`PROPER` / `REPACK` / `RERIP` / `REAL.PROPER` ... |
-| 制作组 | 原文件名 provenance 末尾 `-GROUP` |
+| 制作组 | 原文件名 provenance（末尾 `-GROUP`）或宿主 `MetaInfoPath.resource_team` 兜底；都缺失才 `NoGroup` |
 
 **不能从媒体流可靠反推的字段只能来自原始文件名，没有就省略，不要猜。**
 

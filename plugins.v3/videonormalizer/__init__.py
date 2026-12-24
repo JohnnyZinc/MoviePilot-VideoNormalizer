@@ -550,7 +550,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "0.3.2"
+    plugin_version = "0.3.3"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1150,7 +1150,18 @@ class VideoNormalizer(_PluginBase):
             if media is None and fallback_media is not None:
                 media = fallback_media
 
-            item["meta"] = _meta_snapshot(meta)
+            meta_values = _meta_snapshot(meta)
+            item["meta"] = meta_values
+            # MetaInfoPath 对中文组名 / 方括号命名更熟悉；provenance 解析器没解析出来时
+            # 用宿主识别出来的 resource_team 等作为候选补位，不要静默退化成 NoGroup。
+            provenance = dict(provenance or {})
+            if not provenance.get("release_group") and meta_values.get("resource_team"):
+                provenance["release_group"] = meta_values["resource_team"]
+            if not provenance.get("resource_type") and meta_values.get("resource_type"):
+                provenance["resource_type"] = meta_values["resource_type"]
+            if not provenance.get("web_source") and meta_values.get("web_source"):
+                provenance["web_source"] = meta_values["web_source"]
+            item["provenance"] = provenance
             if not probe_enabled:
                 fallback_probe = _probe_from_meta(meta)
                 if fallback_probe:
