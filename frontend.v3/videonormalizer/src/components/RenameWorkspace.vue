@@ -74,6 +74,15 @@ const STATUS_LABELS = { ready: '可改名', unrecognized: '未识别', same: '�
 function statusLabel(status) {
   return STATUS_LABELS[status] || status || '未知'
 }
+function itemStatusKey(item) {
+  if (item && item.status === 'same' && canRenameNow(item)) return 'ready'
+  return (item && item.status) || 'error'
+}
+function itemStatusText(item) {
+  if (item && item._renamed) return '已改名'
+  if (item && item.status === 'same' && canRenameNow(item)) return '手动改名'
+  return statusLabel(item && item.status)
+}
 function showValue(value) {
   if (value === null || value === undefined || value === '') return ''
   if (typeof value === 'boolean') return value ? '是' : '否'
@@ -184,6 +193,7 @@ const renamingPath = ref('')
 const batchRenaming = ref(false)
 const batchState = reactive({ done: 0, total: 0 })
 const candState = reactive({})
+const editState = reactive({})
 const dirView = reactive({ page: 1, pageSize: 20, query: '', status: 'all', expanded: '' })
 let jobTimer = null
 let currentJobId = ''
@@ -202,6 +212,9 @@ function unlockBodyScroll() {
 
 function clearCandidateStates() {
   for (const key of Object.keys(candState)) delete candState[key]
+}
+function clearEditStates() {
+  for (const key of Object.keys(editState)) delete editState[key]
 }
 function resetDirView() {
   dirView.page = 1
@@ -254,6 +267,7 @@ async function beginPreview(requestFactory, label, fresh = true) {
   resetDirView()
   try {
     const data = await requestFactory()
+    clearEditStates()
     preview.value = data || {}
     if (data && data.job_id && data.state === 'running') {
       currentJobId = data.job_id
@@ -271,6 +285,144 @@ async function previewSinglePath(path, candidate = null, fresh = true) {
   const body = { path }
   if (candidate) body.candidate = candidate
   return beginPreview(() => client.value.post('preview', body), path, fresh)
+}
+
+async function reviseItem(item, options = {}) {
+  const body = { path: item.path }
+  if (options.candidate) body.candidate = { ...options.candidate }
+  if (Object.prototype.hasOwnProperty.call(options, 'overrides')) {
+    body.overrides = { ...options.overrides }
+  }
+  if (options.reset_correction) body.reset_correction = true
+  return beginPreview(() => client.value.post('preview', body), item.path, false)
+}
+
+/* ----------------------------- manual correction ----------------------------- */
+function makeEditState(item) {
+  const r = (item && item.recognized) || {}
+  const type = r.type === '电视剧' ? '电视剧' : '电影'
+  return {
+    open: true,
+    busy: false,
+    error: '',
+    tmdbId: r.tmdb_id !== null && r.tmdb_id !== undefined ? String(r.tmdb_id) : '',
+    tmdbType: r.type === '电视剧' || r.type === '电影' ? r.type : 'auto',
+    fields: {
+      title: r.title || '',
+      original_title: r.original_title || '',
+      en_title: r.en_title || '',
+      original_language: r.original_language || '',
+      year: r.year !== null && r.year !== undefined ? String(r.year) : '',
+      type,
+      season: r.season !== null && r.season !== undefined ? String(r.season) : '',
+      episode: r.episode !== null && r.episode !== undefined ? String(r.episode) : '',
+    },
+  }
+}
+
+function toggleCorrection(item) {
+  if (!editState[item.path]) editState[item.path] = makeEditState(item)
+  else editState[item.path].open = !editState[item.path].open
+  if (editState[item.path].open) editState[item.path].error = ''
+}
+
+function resetEditForm(item) {
+  const st = editState[item.path]
+  if (!st) return
+  const fresh = makeEditState(item)
+  Object.assign(st, fresh, { open: true })
+}
+
+async function applyTmdbId(item) {
+  const st = editState[item.path] || makeEditState(item)
+  editState[item.path] = st
+  if (st.busy) return
+  const id = String(st.tmdbId || '').trim()
+  if (!/^\d+$/.test(id)) {
+    st.error = 'TMDB ID 必须是纯数字，例如 226145'
+    return
+  }
+  const candidate = { media_source: 'themoviedb', media_id: id }
+  if (st.tmdbType === '电影' || st.tmdbType === '电视剧') candidate.type = st.tmdbType
+  st.busy = true
+  st.error = ''
+  try {
+    // 用 TMDB ID 重新取权威元数据，清空之前的手工字段覆盖。
+    await reviseItem(item, { candidate, overrides: {} })
+  } finally {
+    st.busy = false
+  }
+}
+
+async function applyManualFields(item) {
+  const st = editState[item.path] || makeEditState(item)
+  editState[item.path] = st
+  if (st.busy) return
+  const f = st.fields || {}
+  const overrides = {
+    title: String(f.title || '').trim(),
+    original_title: String(f.original_title || '').trim(),
+    en_title: String(f.en_title || '').trim(),
+    original_language: String(f.original_language || '').trim(),
+    year: String(f.year || '').trim(),
+    type: f.type === '电视剧' ? '电视剧' : '电影',
+    season: String(f.season || '').trim(),
+    episode: String(f.episode || '').trim(),
+  }
+  st.busy = true
+  st.error = ''
+  try {
+    const candidate = item.applied_candidate ? { ...item.applied_candidate } : undefined
+    await reviseItem(item, { candidate, overrides })
+  } finally {
+    st.busy = false
+  }
+}
+
+async function resetAutoRecognition(item) {
+  const st = editState[item.path]
+  if (st && st.busy) return
+  if (st) {
+    st.busy = true
+    st.error = ''
+  }
+  try {
+    // 忽略谱系上保存的 TMDB/字段修正，重新按最初文件名自动识别；确认改名后清除已保存修正。
+    await reviseItem(item, { reset_correction: true })
+  } finally {
+    if (st) st.busy = false
+  }
+}
+
+/* ----------------------------- manual new filename ----------------------------- */
+function effectiveNewName(item) {
+  if (!item) return ''
+  return item._manual_name !== undefined ? item._manual_name : (item.new_name || '')
+}
+function displayNewName(item) {
+  return effectiveNewName(item) || '—（未填写）'
+}
+function setManualName(item, event) {
+  item._manual_name = event.target.value
+  delete item._renameError
+}
+function resetManualName(item) {
+  delete item._manual_name
+  delete item._renameError
+}
+function manualNameError(item) {
+  const raw = String(effectiveNewName(item) || '')
+  const name = raw.trim()
+  if (!name) return '新文件名不能为空'
+  if (/[\\/]/.test(name) || name === '.' || name === '..' || name.includes('\0')) return '新文件名不能包含路径分隔符'
+  const ext = String(item.ext || '')
+  if (ext && !name.toLowerCase().endsWith(ext.toLowerCase())) return `必须保留原扩展名 ${ext}`
+  if (name === item.old_name) return '与当前文件名相同，无需改名'
+  return ''
+}
+function canRenameNow(item) {
+  if (!item || !item.preview_token || item._renamed) return false
+  return !manualNameError(item)
 }
 
 function openFile(entry) {
@@ -335,20 +487,22 @@ const previewSummary = computed(() => {
   const items = p && Array.isArray(p.items) ? p.items : []
   return {
     total: p.total !== undefined && p.total !== null ? p.total : items.length,
-    ready: items.filter((x) => x.status === 'ready' && !x._renamed).length,
+    ready: items.filter((x) => canRenameNow(x)).length,
     unrecognized: items.filter((x) => x.status === 'unrecognized').length,
-    same: items.filter((x) => x.status === 'same').length,
+    same: items.filter((x) => x.status === 'same' && !canRenameNow(x)).length,
     error: items.filter((x) => x.status === 'error').length,
     renamed: items.filter((x) => x._renamed).length,
     warning_count: items.reduce((n, x) => n + ((x.warnings && x.warnings.length) || 0), 0),
   }
 })
 const dirStatusCounts = computed(() => {
-  const counts = { all: 0, ready: 0, unrecognized: 0, same: 0, error: 0 }
-  for (const item of (preview.value && preview.value.items) || []) {
-    counts.all += 1
-    if (item.status === 'ready' && item._renamed) continue
-    if (item && Object.prototype.hasOwnProperty.call(counts, item.status)) counts[item.status] += 1
+  const items = (preview.value && preview.value.items) || []
+  const counts = { all: items.length, ready: 0, unrecognized: 0, same: 0, error: 0 }
+  for (const item of items) {
+    if (canRenameNow(item)) counts.ready += 1
+    else if (item.status === 'same') counts.same += 1
+    else if (item.status === 'unrecognized') counts.unrecognized += 1
+    else if (item.status === 'error') counts.error += 1
   }
   return counts
 })
@@ -357,10 +511,11 @@ const filteredItems = computed(() => {
   if (!isMultiMode.value) return items
   const q = dirView.query.trim().toLowerCase()
   return items.filter((it) => {
-    if (dirView.status === 'ready' && (it.status !== 'ready' || it._renamed)) return false
-    if (dirView.status !== 'all' && dirView.status !== 'ready' && it.status !== dirView.status) return false
+    if (dirView.status === 'ready' && !canRenameNow(it)) return false
+    if (dirView.status === 'same' && (it.status !== 'same' || canRenameNow(it))) return false
+    if ((dirView.status === 'unrecognized' || dirView.status === 'error') && it.status !== dirView.status) return false
     if (!q) return true
-    return [it.old_name, it.new_name, it.path].some((v) => String(v || '').toLowerCase().includes(q))
+    return [it.old_name, it.new_name, effectiveNewName(it), it.path].some((v) => String(v || '').toLowerCase().includes(q))
   })
 })
 const pageCount = computed(() => {
@@ -375,7 +530,7 @@ const displayedItems = computed(() => {
 })
 const readyItems = computed(() => {
   const items = preview.value && Array.isArray(preview.value.items) ? preview.value.items : []
-  return items.filter((x) => x.status === 'ready' && !x._renamed)
+  return items.filter((x) => canRenameNow(x))
 })
 
 function itemNumber(item) {
@@ -456,23 +611,31 @@ async function useCandidate(item, candidate) {
   st.open = false
   const candidateBody = { media_source: String(source), media_id: String(id) }
   if (candidate.type) candidateBody.type = candidate.type
-  await previewSinglePath(item.path, candidateBody, false)
+  await reviseItem(item, { candidate: candidateBody, overrides: {} })
 }
 
 /* ----------------------------- rename ----------------------------- */
 async function confirmRename(item, opts = {}) {
   const silent = !!opts.silent
-  if (!item || item.status !== 'ready' || item._renamed) return false
+  if (!item || !canRenameNow(item)) return false
   if (renamingPath.value || (batchRenaming.value && !silent)) return false
   renamingPath.value = item.path
   try {
-    const data = await client.value.post('rename', { path: item.path, preview_token: item.preview_token })
+    const requestedName = String(effectiveNewName(item) || '').trim()
+    const data = await client.value.post('rename', {
+      path: item.path,
+      preview_token: item.preview_token,
+      new_name: requestedName,
+    })
+    const actualName = (data && data.new_name) || requestedName
+    item.new_name = actualName
+    delete item._manual_name
     item._renamed = true
     item.preview_token = ''
     delete item._renameError
     renamedAny.value = true
     if (!silent) {
-      notify('success', `已改名：${(data && data.new_name) || item.new_name}`)
+      notify('success', `已改名：${actualName}`)
       emit('changed')
     }
     return true
@@ -520,6 +683,11 @@ async function confirmAllReady() {
 defineExpose({
   refresh: () => {
     if (currentPath.value) return loadDirectory(currentPath.value)
+  },
+  openRecord: (payload) => {
+    const path = payload && typeof payload === 'object' ? payload.path : payload
+    if (!path) return
+    return previewSinglePath(String(path), null, true)
   },
 })
 
@@ -743,28 +911,31 @@ onBeforeUnmount(() => {
                 @toggle="isMultiMode && onItemToggle(item, $event)"
               >
                 <summary class="vn-item-summary">
-                  <span class="vn-status-badge" :class="'vn-st-' + (item.status || 'error')">{{ item._renamed ? '已改名' : statusLabel(item.status) }}</span>
+                  <span class="vn-status-badge" :class="'vn-st-' + itemStatusKey(item)">{{ itemStatusText(item) }}</span>
                   <span class="vn-num">#{{ itemNumber(item) }}</span>
                   <span class="vn-sum-old vn-mono" :title="item.old_name">{{ item.old_name }}</span>
                   <span class="vn-sum-arrow" aria-hidden="true">→</span>
-                  <span class="vn-sum-new vn-mono" :class="{ 'vn-filename-empty': !item.new_name }" :title="item.new_name">{{ item.new_name || '（未生成）' }}</span>
+                  <span class="vn-sum-new vn-mono" :class="{ 'vn-filename-empty': !effectiveNewName(item) }" :title="effectiveNewName(item)">{{ effectiveNewName(item) || '（未生成）' }}</span>
                   <span class="vn-open-hint">{{ isMultiMode ? (isDetailOpen(item) ? '收起' : '详情') : '' }}</span>
                 </summary>
 
                 <div class="vn-item-head">
                   <div class="vn-item-id">
-                    <span class="vn-status-badge" :class="'vn-st-' + (item.status || 'error')">{{ item._renamed ? '已改名' : statusLabel(item.status) }}</span>
+                    <span class="vn-status-badge" :class="'vn-st-' + itemStatusKey(item)">{{ itemStatusText(item) }}</span>
                     <span class="vn-item-dir vn-mono" :title="item.path">{{ item.directory || '' }}</span>
                   </div>
                   <div class="vn-item-actions">
                     <button v-if="item.status === 'unrecognized' && !item._renamed" type="button" class="vn-btn vn-btn-sm" @click="toggleCandidates(item)">
                       {{ candState[item.path] && candState[item.path].open ? '收起候选' : '搜候选' }}
                     </button>
+                    <button v-if="!item._renamed" type="button" class="vn-btn vn-btn-sm" @click="toggleCorrection(item)">
+                      {{ editState[item.path] && editState[item.path].open ? '收起纠错' : '人工纠错' }}
+                    </button>
                     <button
-                      v-if="item.status === 'ready' && !item._renamed"
+                      v-if="item.preview_token && !item._renamed"
                       type="button"
                       class="vn-btn vn-btn-sm vn-btn-primary"
-                      :disabled="renamingPath === item.path || isJobRunning || batchRenaming"
+                      :disabled="!canRenameNow(item) || renamingPath === item.path || isJobRunning || batchRenaming"
                       @click="confirmRename(item)"
                     >{{ renamingPath === item.path ? '改名中…' : '确认改名' }}</button>
                     <span v-if="item._renamed" class="vn-done-mark">✓ 已改名</span>
@@ -779,8 +950,32 @@ onBeforeUnmount(() => {
                   <div class="vn-name-arrow" aria-hidden="true">↓</div>
                   <div class="vn-name-row vn-name-new">
                     <span class="vn-name-tag">新名</span>
-                    <span class="vn-filename vn-mono" :class="{ 'vn-filename-empty': !item.new_name }">{{ item.new_name || '—（未生成）' }}</span>
+                    <span class="vn-filename vn-mono" :class="{ 'vn-filename-empty': !effectiveNewName(item) }">{{ effectiveNewName(item) || '—（未生成）' }}</span>
                   </div>
+                </div>
+
+                <div v-if="item.origin_name && item.origin_name !== item.old_name" class="vn-lineage-note">
+                  <span class="vn-lineage-tag">最初文件名</span>
+                  <span>识别与字段比较仍使用最初文件名：</span>
+                  <span class="vn-mono vn-lineage-name" :title="item.origin_path">{{ item.origin_name }}</span>
+                </div>
+
+                <div v-if="item.preview_token && !item._renamed" class="vn-manual-name">
+                  <label class="vn-manual-label" :for="'vn-manual-name-' + idx">新文件名 <span>可手动编辑</span></label>
+                  <div class="vn-manual-row">
+                    <input
+                      :id="'vn-manual-name-' + idx"
+                      class="vn-input vn-mono vn-manual-input"
+                      type="text"
+                      spellcheck="false"
+                      autocomplete="off"
+                      :value="effectiveNewName(item)"
+                      @input="setManualName(item, $event)"
+                    />
+                    <button type="button" class="vn-btn vn-btn-sm vn-btn-ghost" @click="resetManualName(item)">恢复自动</button>
+                  </div>
+                  <p v-if="manualNameError(item)" class="vn-manual-error">{{ manualNameError(item) }}</p>
+                  <p v-else-if="item._manual_name !== undefined && effectiveNewName(item) !== item.new_name" class="vn-manual-hint">正在使用手动文件名；确认改名后以它为准。</p>
                 </div>
 
                 <p v-if="item.error || item._renameError" class="vn-banner vn-banner-error">{{ item.error || item._renameError }}</p>
@@ -801,6 +996,117 @@ onBeforeUnmount(() => {
                     title="在新标签页打开 TMDB"
                   >在 TMDB 查看 ↗</a>
                   <span v-if="item.probe && item.probe.ok === false" class="vn-tag vn-tag-amber">ffprobe 未成功</span>
+                  <span v-if="item.applied_candidate" class="vn-tag vn-tag-accent">TMDB 人工指定</span>
+                  <span v-if="item.applied_overrides && Object.keys(item.applied_overrides).length" class="vn-tag vn-tag-manual">字段已手动修正</span>
+                </div>
+
+                <div v-if="editState[item.path] && editState[item.path].open" class="vn-correct">
+                  <div class="vn-correct-head">
+                    <strong>人工纠错</strong>
+                    <span>用 TMDB ID 重新识别，或直接编辑识别字段。确认改名后修正会随这个文件保存，下次仍以最初文件名取信息。</span>
+                  </div>
+
+                  <div class="vn-correct-tmdb">
+                    <label class="vn-edit-field vn-edit-tmdb-id">
+                      <span>TMDB ID</span>
+                      <input
+                        v-model.trim="editState[item.path].tmdbId"
+                        class="vn-input"
+                        type="text"
+                        inputmode="numeric"
+                        autocomplete="off"
+                        placeholder="例如 226145"
+                        @keydown.enter.prevent="applyTmdbId(item)"
+                      />
+                    </label>
+                    <label class="vn-edit-field">
+                      <span>类型</span>
+                      <select v-model="editState[item.path].tmdbType" class="vn-input">
+                        <option value="auto">自动（先电影后剧集）</option>
+                        <option value="电影">电影</option>
+                        <option value="电视剧">电视剧</option>
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      class="vn-btn vn-btn-sm vn-btn-primary vn-correct-submit"
+                      :disabled="editState[item.path].busy || previewLoading || isJobRunning || batchRenaming"
+                      @click="applyTmdbId(item)"
+                    >{{ editState[item.path].busy ? '处理中…' : '按 TMDB ID 重新识别' }}</button>
+                  </div>
+
+                  <div class="vn-correct-rule"><span>或手动编辑识别字段</span></div>
+
+                  <div class="vn-edit-grid">
+                    <label class="vn-edit-field vn-edit-wide">
+                      <span>标题 title</span>
+                      <input v-model="editState[item.path].fields.title" class="vn-input" type="text" autocomplete="off" />
+                    </label>
+                    <label class="vn-edit-field vn-edit-wide">
+                      <span>原始标题 original_title</span>
+                      <input v-model="editState[item.path].fields.original_title" class="vn-input" type="text" autocomplete="off" />
+                    </label>
+                    <label class="vn-edit-field vn-edit-wide">
+                      <span>英文标题 en_title</span>
+                      <input v-model="editState[item.path].fields.en_title" class="vn-input" type="text" autocomplete="off" />
+                    </label>
+                    <label class="vn-edit-field">
+                      <span>原语种 original_language</span>
+                      <input v-model="editState[item.path].fields.original_language" class="vn-input" type="text" autocomplete="off" placeholder="zh / en / ja…" />
+                    </label>
+                    <label class="vn-edit-field">
+                      <span>年份 year</span>
+                      <input v-model="editState[item.path].fields.year" class="vn-input" type="text" inputmode="numeric" autocomplete="off" />
+                    </label>
+                    <label class="vn-edit-field">
+                      <span>类型 type</span>
+                      <select v-model="editState[item.path].fields.type" class="vn-input">
+                        <option value="电影">电影</option>
+                        <option value="电视剧">电视剧</option>
+                      </select>
+                    </label>
+                    <label class="vn-edit-field">
+                      <span>季 season（仅电视剧）</span>
+                      <input
+                        v-model="editState[item.path].fields.season"
+                        class="vn-input"
+                        type="number"
+                        min="0"
+                        step="1"
+                        :disabled="editState[item.path].fields.type === '电影'"
+                      />
+                    </label>
+                    <label class="vn-edit-field">
+                      <span>集 episode（仅电视剧）</span>
+                      <input
+                        v-model="editState[item.path].fields.episode"
+                        class="vn-input"
+                        type="number"
+                        min="0"
+                        step="1"
+                        :disabled="editState[item.path].fields.type === '电影'"
+                      />
+                    </label>
+                  </div>
+
+                  <div class="vn-correct-actions">
+                    <button
+                      type="button"
+                      class="vn-btn vn-btn-sm vn-btn-primary"
+                      :disabled="editState[item.path].busy || previewLoading || isJobRunning || batchRenaming"
+                      @click="applyManualFields(item)"
+                    >{{ editState[item.path].busy ? '重算中…' : '应用字段并重算' }}</button>
+                    <button type="button" class="vn-btn vn-btn-sm" :disabled="editState[item.path].busy" @click="resetEditForm(item)">重置表单</button>
+                    <button
+                      type="button"
+                      class="vn-btn vn-btn-sm vn-btn-ghost"
+                      :disabled="editState[item.path].busy || previewLoading || isJobRunning || batchRenaming"
+                      title="忽略保存的人工修正，重新按最初文件名自动识别"
+                      @click="resetAutoRecognition(item)"
+                    >恢复自动识别</button>
+                  </div>
+                  <p v-if="editState[item.path].error" class="vn-banner vn-banner-error">{{ editState[item.path].error }}</p>
+                  <p class="vn-correct-hint">人工修改的字段来源会标为「手动修正」。重置表单只还原输入框；恢复自动识别才会丢弃已保存的修正。表单里的季/集仅用于电视剧。</p>
                 </div>
 
                 <details class="vn-details" open>
@@ -1967,6 +2273,132 @@ onBeforeUnmount(() => {
 }
 .vn-modal-foot .vn-btn { padding: 8px 16px; }
 
+/* --- v0.5：谱系基准 + 人工纠错 + 手动新文件名 --- */
+.vn-tag-manual {
+  border-color: rgba(178, 106, 0, 0.45);
+  background: rgba(178, 106, 0, 0.12);
+  color: #b26a00;
+}
+.vn-lineage-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--vn-accent);
+  border-radius: 6px;
+  background: var(--vn-accent-soft);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.vn-lineage-tag {
+  padding: 1px 7px;
+  border: 1px solid rgba(124, 77, 255, 0.4);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--vn-accent);
+  white-space: nowrap;
+}
+.vn-lineage-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.vn-manual-name {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--vn-line);
+  border-radius: 8px;
+  background: var(--vn-soft2);
+}
+.vn-manual-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.vn-manual-label span {
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.58;
+}
+.vn-manual-row { display: flex; align-items: center; gap: 8px; }
+.vn-manual-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.vn-manual-error { margin: 5px 0 0; color: var(--vn-red); font-size: 11.5px; }
+.vn-manual-hint { margin: 5px 0 0; font-size: 11.5px; opacity: 0.66; }
+
+.vn-correct {
+  margin-top: 10px;
+  padding: 12px 13px;
+  border: 1px solid rgba(124, 77, 255, 0.32);
+  border-radius: 10px;
+  background: var(--vn-soft2);
+}
+.vn-correct-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  opacity: 0.8;
+}
+.vn-correct-head strong { color: var(--vn-accent); font-size: 13px; opacity: 1; }
+.vn-correct-tmdb { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; }
+.vn-edit-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 11.5px; }
+.vn-edit-field > span { opacity: 0.68; }
+.vn-edit-field .vn-input {
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+.vn-edit-field .vn-input:disabled { opacity: 0.45; cursor: not-allowed; }
+.vn-edit-tmdb-id { flex: 0 1 160px; }
+.vn-correct-submit { padding: 6px 11px; height: 31px; }
+.vn-correct-rule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 11px 0 8px;
+  font-size: 11.5px;
+  opacity: 0.58;
+}
+.vn-correct-rule::before,
+.vn-correct-rule::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--vn-line);
+}
+.vn-edit-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+.vn-edit-wide { grid-column: span 2; }
+.vn-correct-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 10px;
+}
+.vn-correct-hint { margin: 7px 0 0; font-size: 11px; line-height: 1.55; opacity: 0.6; }
+
 @media (max-width: 760px) {
   .vn-browser-card { padding: 12px; }
   .vn-col-size, .vn-col-time { display: none; }
@@ -1978,6 +2410,7 @@ onBeforeUnmount(() => {
   .vn-modal-foot { padding: 10px 12px; }
   .vn-modal-hint { margin-left: 0; }
   .vn-modal-source { max-width: 80vw; }
+  .vn-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 </style>

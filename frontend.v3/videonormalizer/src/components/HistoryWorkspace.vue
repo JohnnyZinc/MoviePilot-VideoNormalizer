@@ -6,7 +6,7 @@ const props = defineProps({
   api: { type: Object, default: () => ({}) },
   pluginId: { type: String, default: 'VideoNormalizer' },
 })
-const emit = defineEmits(['changed'])
+const emit = defineEmits(['changed', 'reopen'])
 const toast = inject('moviepilot:toast', null)
 const client = computed(() => createClient(props.api, props.pluginId))
 
@@ -184,6 +184,29 @@ async function rollback(record) {
   }
 }
 
+function reopenTarget(record) {
+  if (!record) return null
+  if (record.lineage_id) {
+    const latest = records.value.find(
+      (item) => item.lineage_id === record.lineage_id && item.status === 'completed',
+    )
+    if (latest) return latest
+  }
+  return record.status === 'completed' ? record : null
+}
+function canReopen(record) {
+  const target = reopenTarget(record)
+  return !!(target && target.new_path)
+}
+function reopenRecord(record) {
+  const target = reopenTarget(record)
+  if (!target || !target.new_path) {
+    notify('warning', '这条记录的当前文件路径不可用')
+    return
+  }
+  emit('reopen', { path: target.new_path, record: target })
+}
+
 onMounted(async () => {
   await loadHistory()
 })
@@ -262,10 +285,14 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <div v-if="r.undone_at" class="vn-record-undone">回滚时间：{{ displayTime(r.undone_at) }}</div>
+              <div v-if="r.origin_name && r.origin_name !== r.original_name" class="vn-record-origin">
+                最初文件名：<span class="vn-mono" :title="r.origin_path">{{ r.origin_name }}</span>
+              </div>
             </div>
             <div class="vn-record-side">
               <span v-if="r.size !== null && r.size !== undefined" class="vn-record-size">{{ formatSize(r.size) }}</span>
               <span class="vn-record-time" :title="r.ts">{{ displayTime(r.ts) }}</span>
+              <button v-if="canReopen(r)" type="button" class="vn-btn vn-btn-sm" @click="reopenRecord(r)">重新规范</button>
               <button v-if="r.status === 'completed'" type="button" class="vn-btn vn-btn-sm" :disabled="rollingId === r.id" @click="rollback(r)">
                 {{ rollingId === r.id ? '回滚中…' : '回滚' }}
               </button>
@@ -372,6 +399,8 @@ onBeforeUnmount(() => {
 .vn-path-text { flex: 1 1 auto; min-width: 0; font-size: 11.5px; line-height: 1.55; opacity: 0.72; overflow-wrap: anywhere; }
 .vn-path-text.is-new { opacity: 0.95; font-weight: 500; }
 .vn-record-undone { margin-top: 6px; font-size: 11.5px; opacity: 0.68; }
+.vn-record-origin { margin-top: 6px; font-size: 11.5px; opacity: 0.72; overflow-wrap: anywhere; }
+.vn-record-origin .vn-mono { font-weight: 600; }
 .vn-record-side { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 5px; min-width: 68px; padding-top: 3px; }
 .vn-record-size { font-size: 11.5px; opacity: 0.7; white-space: nowrap; }
 .vn-record-time { font-size: 11px; opacity: 0.58; white-space: nowrap; }

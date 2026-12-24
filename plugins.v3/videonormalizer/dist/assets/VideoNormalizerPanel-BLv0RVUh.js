@@ -1,4 +1,4 @@
-import { A as __mf_58, B as __mf_90, F as __mf_80, I as __mf_81, L as __mf_82, M as __mf_61, N as __mf_69, P as __mf_73, R as __mf_83, T as __mf_45, V as __mf_91, _ as __mf_21, b as __mf_24, c as __mf_132, g as __mf_20, j as __mf_60, k as __mf_55, m as __mf_168, o as __mf_122, r as __mf_112, s as __mf_126, u as __mf_138, v as __mf_22, w as __mf_43, y as __mf_23, z as __mf_84 } from "./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__loadShare__shared-CjG80Rq7.js";
+import { A as __mf_58, B as __mf_90, F as __mf_80, I as __mf_81, L as __mf_82, M as __mf_61, N as __mf_69, P as __mf_73, R as __mf_83, T as __mf_45, V as __mf_91, _ as __mf_21, a as __mf_119, b as __mf_24, c as __mf_132, g as __mf_20, j as __mf_60, k as __mf_55, m as __mf_168, o as __mf_122, r as __mf_112, s as __mf_126, u as __mf_138, v as __mf_22, w as __mf_43, y as __mf_23, z as __mf_84 } from "./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__loadShare__shared-CjG80Rq7.js";
 import { t as _plugin_vue_export_helper_default } from "./_plugin-vue_export-helper-DjkACiAr.js";
 // src/api.js
 /**
@@ -149,14 +149,14 @@ var _hoisted_41$1 = {
 	key: 1,
 	class: "vn-warn-line"
 };
-var _hoisted_42 = {
+var _hoisted_42$1 = {
 	class: "vn-modal",
 	role: "dialog",
 	"aria-modal": "true",
 	"aria-label": "规范命名预览"
 };
-var _hoisted_43 = { class: "vn-modal-head" };
-var _hoisted_44 = { class: "vn-modal-title" };
+var _hoisted_43$1 = { class: "vn-modal-head" };
+var _hoisted_44$1 = { class: "vn-modal-title" };
 var _hoisted_45 = {
 	key: 0,
 	class: "vn-pill"
@@ -236,158 +236,227 @@ var _hoisted_81 = { class: "vn-item-id" };
 var _hoisted_82 = ["title"];
 var _hoisted_83 = { class: "vn-item-actions" };
 var _hoisted_84 = ["onClick"];
-var _hoisted_85 = ["disabled", "onClick"];
-var _hoisted_86 = {
-	key: 2,
+var _hoisted_85 = ["onClick"];
+var _hoisted_86 = ["disabled", "onClick"];
+var _hoisted_87 = {
+	key: 3,
 	class: "vn-done-mark"
 };
-var _hoisted_87 = {
+var _hoisted_88 = {
 	key: 0,
 	class: "vn-name-block"
 };
-var _hoisted_88 = { class: "vn-name-row" };
-var _hoisted_89 = { class: "vn-filename vn-mono" };
-var _hoisted_90 = { class: "vn-name-row vn-name-new" };
-var _hoisted_91 = {
+var _hoisted_89 = { class: "vn-name-row" };
+var _hoisted_90 = { class: "vn-filename vn-mono" };
+var _hoisted_91 = { class: "vn-name-row vn-name-new" };
+var _hoisted_92 = {
 	key: 1,
+	class: "vn-lineage-note"
+};
+var _hoisted_93 = ["title"];
+var _hoisted_94 = {
+	key: 2,
+	class: "vn-manual-name"
+};
+var _hoisted_95 = ["for"];
+var _hoisted_96 = { class: "vn-manual-row" };
+var _hoisted_97 = [
+	"id",
+	"value",
+	"onInput"
+];
+var _hoisted_98 = ["onClick"];
+var _hoisted_99 = {
+	key: 0,
+	class: "vn-manual-error"
+};
+var _hoisted_100 = {
+	key: 1,
+	class: "vn-manual-hint"
+};
+var _hoisted_101 = {
+	key: 3,
 	class: "vn-banner vn-banner-error"
 };
-var _hoisted_92 = {
-	key: 2,
+var _hoisted_102 = {
+	key: 4,
 	class: "vn-warn-list"
 };
-var _hoisted_93 = { class: "vn-tags" };
-var _hoisted_94 = {
+var _hoisted_103 = { class: "vn-tags" };
+var _hoisted_104 = {
 	key: 0,
 	class: "vn-tag vn-tag-accent"
 };
-var _hoisted_95 = {
+var _hoisted_105 = {
 	key: 1,
 	class: "vn-tag"
 };
-var _hoisted_96 = {
+var _hoisted_106 = {
 	key: 2,
 	class: "vn-tag"
 };
-var _hoisted_97 = ["href"];
-var _hoisted_98 = {
+var _hoisted_107 = ["href"];
+var _hoisted_108 = {
 	key: 4,
 	class: "vn-tag vn-tag-amber"
 };
-var _hoisted_99 = {
-	class: "vn-details",
-	open: ""
+var _hoisted_109 = {
+	key: 5,
+	class: "vn-tag vn-tag-accent"
 };
-var _hoisted_100 = { class: "vn-count" };
-var _hoisted_101 = { class: "vn-table-scroll" };
-var _hoisted_102 = {
-	key: 0,
-	class: "vn-field-table vn-field-table-five"
+var _hoisted_110 = {
+	key: 6,
+	class: "vn-tag vn-tag-manual"
 };
-var _hoisted_103 = { class: "vn-field-label" };
-var _hoisted_104 = { class: "vn-field-value vn-mono" };
-var _hoisted_105 = { class: "vn-source" };
-var _hoisted_106 = { class: "vn-field-candidate vn-mono" };
-var _hoisted_107 = { class: "vn-field-candidate vn-mono" };
-var _hoisted_108 = {
-	key: 0,
-	class: "vn-muted vn-pad"
+var _hoisted_111 = {
+	key: 5,
+	class: "vn-correct"
 };
-var _hoisted_109 = { class: "vn-streams" };
-var _hoisted_110 = { class: "vn-stream-title" };
-var _hoisted_111 = { class: "vn-count" };
-var _hoisted_112 = {
-	key: 0,
-	class: "vn-audio-list"
-};
-var _hoisted_113 = { class: "vn-muted" };
-var _hoisted_114 = {
-	key: 0,
-	class: "vn-tag"
-};
-var _hoisted_115 = {
-	key: 1,
-	class: "vn-tag"
-};
-var _hoisted_116 = {
-	key: 1,
-	class: "vn-muted vn-small"
-};
-var _hoisted_117 = { class: "vn-stream-title" };
-var _hoisted_118 = { class: "vn-count" };
-var _hoisted_119 = {
-	key: 2,
-	class: "vn-audio-list vn-subtitle-list"
-};
-var _hoisted_120 = { class: "vn-muted" };
-var _hoisted_121 = {
-	key: 0,
-	class: "vn-tag"
-};
-var _hoisted_122 = {
-	key: 1,
-	class: "vn-tag"
-};
-var _hoisted_123 = {
-	key: 2,
-	class: "vn-tag"
-};
-var _hoisted_124 = {
-	key: 3,
-	class: "vn-muted vn-small"
-};
-var _hoisted_125 = { class: "vn-hint" };
-var _hoisted_126 = {
-	key: 1,
-	class: "vn-muted vn-pad"
-};
-var _hoisted_127 = {
-	key: 3,
-	class: "vn-candidates"
-};
-var _hoisted_128 = { class: "vn-cand-head" };
-var _hoisted_129 = {
-	key: 0,
-	class: "vn-muted vn-small"
-};
-var _hoisted_130 = { class: "vn-cand-search" };
-var _hoisted_131 = ["onUpdate:modelValue", "onKeydown"];
-var _hoisted_132 = ["disabled", "onClick"];
-var _hoisted_133 = ["onClick"];
-var _hoisted_134 = {
+var _hoisted_112 = { class: "vn-correct-tmdb" };
+var _hoisted_113 = { class: "vn-edit-field vn-edit-tmdb-id" };
+var _hoisted_114 = ["onUpdate:modelValue", "onKeydown"];
+var _hoisted_115 = { class: "vn-edit-field" };
+var _hoisted_116 = ["onUpdate:modelValue"];
+var _hoisted_117 = ["disabled", "onClick"];
+var _hoisted_118 = { class: "vn-edit-grid" };
+var _hoisted_119 = { class: "vn-edit-field vn-edit-wide" };
+var _hoisted_120 = ["onUpdate:modelValue"];
+var _hoisted_121 = { class: "vn-edit-field vn-edit-wide" };
+var _hoisted_122 = ["onUpdate:modelValue"];
+var _hoisted_123 = { class: "vn-edit-field vn-edit-wide" };
+var _hoisted_124 = ["onUpdate:modelValue"];
+var _hoisted_125 = { class: "vn-edit-field" };
+var _hoisted_126 = ["onUpdate:modelValue"];
+var _hoisted_127 = { class: "vn-edit-field" };
+var _hoisted_128 = ["onUpdate:modelValue"];
+var _hoisted_129 = { class: "vn-edit-field" };
+var _hoisted_130 = ["onUpdate:modelValue"];
+var _hoisted_131 = { class: "vn-edit-field" };
+var _hoisted_132 = ["onUpdate:modelValue", "disabled"];
+var _hoisted_133 = { class: "vn-edit-field" };
+var _hoisted_134 = ["onUpdate:modelValue", "disabled"];
+var _hoisted_135 = { class: "vn-correct-actions" };
+var _hoisted_136 = ["disabled", "onClick"];
+var _hoisted_137 = ["disabled", "onClick"];
+var _hoisted_138 = ["disabled", "onClick"];
+var _hoisted_139 = {
 	key: 0,
 	class: "vn-banner vn-banner-error"
 };
-var _hoisted_135 = {
+var _hoisted_140 = {
+	class: "vn-details",
+	open: ""
+};
+var _hoisted_141 = { class: "vn-count" };
+var _hoisted_142 = { class: "vn-table-scroll" };
+var _hoisted_143 = {
+	key: 0,
+	class: "vn-field-table vn-field-table-five"
+};
+var _hoisted_144 = { class: "vn-field-label" };
+var _hoisted_145 = { class: "vn-field-value vn-mono" };
+var _hoisted_146 = { class: "vn-source" };
+var _hoisted_147 = { class: "vn-field-candidate vn-mono" };
+var _hoisted_148 = { class: "vn-field-candidate vn-mono" };
+var _hoisted_149 = {
+	key: 0,
+	class: "vn-muted vn-pad"
+};
+var _hoisted_150 = { class: "vn-streams" };
+var _hoisted_151 = { class: "vn-stream-title" };
+var _hoisted_152 = { class: "vn-count" };
+var _hoisted_153 = {
+	key: 0,
+	class: "vn-audio-list"
+};
+var _hoisted_154 = { class: "vn-muted" };
+var _hoisted_155 = {
+	key: 0,
+	class: "vn-tag"
+};
+var _hoisted_156 = {
+	key: 1,
+	class: "vn-tag"
+};
+var _hoisted_157 = {
+	key: 1,
+	class: "vn-muted vn-small"
+};
+var _hoisted_158 = { class: "vn-stream-title" };
+var _hoisted_159 = { class: "vn-count" };
+var _hoisted_160 = {
+	key: 2,
+	class: "vn-audio-list vn-subtitle-list"
+};
+var _hoisted_161 = { class: "vn-muted" };
+var _hoisted_162 = {
+	key: 0,
+	class: "vn-tag"
+};
+var _hoisted_163 = {
+	key: 1,
+	class: "vn-tag"
+};
+var _hoisted_164 = {
+	key: 2,
+	class: "vn-tag"
+};
+var _hoisted_165 = {
+	key: 3,
+	class: "vn-muted vn-small"
+};
+var _hoisted_166 = { class: "vn-hint" };
+var _hoisted_167 = {
 	key: 1,
 	class: "vn-muted vn-pad"
 };
-var _hoisted_136 = {
-	key: 2,
-	class: "vn-cand-list"
+var _hoisted_168 = {
+	key: 6,
+	class: "vn-candidates"
 };
-var _hoisted_137 = { class: "vn-cand-main" };
-var _hoisted_138 = { key: 0 };
-var _hoisted_139 = {
+var _hoisted_169 = { class: "vn-cand-head" };
+var _hoisted_170 = {
 	key: 0,
 	class: "vn-muted vn-small"
 };
-var _hoisted_140 = { class: "vn-muted vn-small" };
-var _hoisted_141 = ["disabled", "onClick"];
-var _hoisted_142 = {
+var _hoisted_171 = { class: "vn-cand-search" };
+var _hoisted_172 = ["onUpdate:modelValue", "onKeydown"];
+var _hoisted_173 = ["disabled", "onClick"];
+var _hoisted_174 = ["onClick"];
+var _hoisted_175 = {
+	key: 0,
+	class: "vn-banner vn-banner-error"
+};
+var _hoisted_176 = {
+	key: 1,
+	class: "vn-muted vn-pad"
+};
+var _hoisted_177 = {
+	key: 2,
+	class: "vn-cand-list"
+};
+var _hoisted_178 = { class: "vn-cand-main" };
+var _hoisted_179 = { key: 0 };
+var _hoisted_180 = {
+	key: 0,
+	class: "vn-muted vn-small"
+};
+var _hoisted_181 = { class: "vn-muted vn-small" };
+var _hoisted_182 = ["disabled", "onClick"];
+var _hoisted_183 = {
 	key: 6,
 	class: "vn-pager",
 	"aria-label": "预览分页"
 };
-var _hoisted_143 = ["disabled"];
-var _hoisted_144 = { class: "vn-pager-info" };
-var _hoisted_145 = { class: "vn-muted vn-small" };
-var _hoisted_146 = ["disabled"];
-var _hoisted_147 = {
+var _hoisted_184 = ["disabled"];
+var _hoisted_185 = { class: "vn-pager-info" };
+var _hoisted_186 = { class: "vn-muted vn-small" };
+var _hoisted_187 = ["disabled"];
+var _hoisted_188 = {
 	key: 0,
 	class: "vn-modal-foot"
 };
-var _hoisted_148 = ["disabled"];
+var _hoisted_189 = ["disabled"];
 var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 	__name: "RenameWorkspace",
 	props: {
@@ -478,6 +547,15 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 		};
 		function statusLabel(status) {
 			return STATUS_LABELS[status] || status || "未知";
+		}
+		function itemStatusKey(item) {
+			if (item && item.status === "same" && canRenameNow(item)) return "ready";
+			return item && item.status || "error";
+		}
+		function itemStatusText(item) {
+			if (item && item._renamed) return "已改名";
+			if (item && item.status === "same" && canRenameNow(item)) return "手动改名";
+			return statusLabel(item && item.status);
 		}
 		function showValue(value) {
 			if (value === null || value === void 0 || value === "") return "";
@@ -581,6 +659,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			total: 0
 		});
 		const candState = __mf_43({});
+		const editState = __mf_43({});
 		const dirView = __mf_43({
 			page: 1,
 			pageSize: 20,
@@ -603,6 +682,9 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 		}
 		function clearCandidateStates() {
 			for (const key of Object.keys(candState)) delete candState[key];
+		}
+		function clearEditStates() {
+			for (const key of Object.keys(editState)) delete editState[key];
 		}
 		function resetDirView() {
 			dirView.page = 1;
@@ -653,6 +735,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			resetDirView();
 			try {
 				const data = await requestFactory();
+				clearEditStates();
 				preview.value = data || {};
 				if (data && data.job_id && data.state === "running") {
 					currentJobId = data.job_id;
@@ -669,6 +752,134 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			const body = { path };
 			if (candidate) body.candidate = candidate;
 			return beginPreview(() => client.value.post("preview", body), path, fresh);
+		}
+		async function reviseItem(item, options = {}) {
+			const body = { path: item.path };
+			if (options.candidate) body.candidate = { ...options.candidate };
+			if (Object.prototype.hasOwnProperty.call(options, "overrides")) body.overrides = { ...options.overrides };
+			if (options.reset_correction) body.reset_correction = true;
+			return beginPreview(() => client.value.post("preview", body), item.path, false);
+		}
+		function makeEditState(item) {
+			const r = item && item.recognized || {};
+			const type = r.type === "电视剧" ? "电视剧" : "电影";
+			return {
+				open: true,
+				busy: false,
+				error: "",
+				tmdbId: r.tmdb_id !== null && r.tmdb_id !== void 0 ? String(r.tmdb_id) : "",
+				tmdbType: r.type === "电视剧" || r.type === "电影" ? r.type : "auto",
+				fields: {
+					title: r.title || "",
+					original_title: r.original_title || "",
+					en_title: r.en_title || "",
+					original_language: r.original_language || "",
+					year: r.year !== null && r.year !== void 0 ? String(r.year) : "",
+					type,
+					season: r.season !== null && r.season !== void 0 ? String(r.season) : "",
+					episode: r.episode !== null && r.episode !== void 0 ? String(r.episode) : ""
+				}
+			};
+		}
+		function toggleCorrection(item) {
+			if (!editState[item.path]) editState[item.path] = makeEditState(item);
+			else editState[item.path].open = !editState[item.path].open;
+			if (editState[item.path].open) editState[item.path].error = "";
+		}
+		function resetEditForm(item) {
+			const st = editState[item.path];
+			if (!st) return;
+			const fresh = makeEditState(item);
+			Object.assign(st, fresh, { open: true });
+		}
+		async function applyTmdbId(item) {
+			const st = editState[item.path] || makeEditState(item);
+			editState[item.path] = st;
+			if (st.busy) return;
+			const id = String(st.tmdbId || "").trim();
+			if (!/^\d+$/.test(id)) {
+				st.error = "TMDB ID 必须是纯数字，例如 226145";
+				return;
+			}
+			const candidate = {
+				media_source: "themoviedb",
+				media_id: id
+			};
+			if (st.tmdbType === "电影" || st.tmdbType === "电视剧") candidate.type = st.tmdbType;
+			st.busy = true;
+			st.error = "";
+			try {
+				await reviseItem(item, {
+					candidate,
+					overrides: {}
+				});
+			} finally {
+				st.busy = false;
+			}
+		}
+		async function applyManualFields(item) {
+			const st = editState[item.path] || makeEditState(item);
+			editState[item.path] = st;
+			if (st.busy) return;
+			const f = st.fields || {};
+			const overrides = {
+				title: String(f.title || "").trim(),
+				original_title: String(f.original_title || "").trim(),
+				en_title: String(f.en_title || "").trim(),
+				original_language: String(f.original_language || "").trim(),
+				year: String(f.year || "").trim(),
+				type: f.type === "电视剧" ? "电视剧" : "电影",
+				season: String(f.season || "").trim(),
+				episode: String(f.episode || "").trim()
+			};
+			st.busy = true;
+			st.error = "";
+			try {
+				await reviseItem(item, {
+					candidate: item.applied_candidate ? { ...item.applied_candidate } : void 0,
+					overrides
+				});
+			} finally {
+				st.busy = false;
+			}
+		}
+		async function resetAutoRecognition(item) {
+			const st = editState[item.path];
+			if (st && st.busy) return;
+			if (st) {
+				st.busy = true;
+				st.error = "";
+			}
+			try {
+				await reviseItem(item, { reset_correction: true });
+			} finally {
+				if (st) st.busy = false;
+			}
+		}
+		function effectiveNewName(item) {
+			if (!item) return "";
+			return item._manual_name !== void 0 ? item._manual_name : item.new_name || "";
+		}
+		function setManualName(item, event) {
+			item._manual_name = event.target.value;
+			delete item._renameError;
+		}
+		function resetManualName(item) {
+			delete item._manual_name;
+			delete item._renameError;
+		}
+		function manualNameError(item) {
+			const name = String(effectiveNewName(item) || "").trim();
+			if (!name) return "新文件名不能为空";
+			if (/[\\/]/.test(name) || name === "." || name === ".." || name.includes("\0")) return "新文件名不能包含路径分隔符";
+			const ext = String(item.ext || "");
+			if (ext && !name.toLowerCase().endsWith(ext.toLowerCase())) return `必须保留原扩展名 ${ext}`;
+			if (name === item.old_name) return "与当前文件名相同，无需改名";
+			return "";
+		}
+		function canRenameNow(item) {
+			if (!item || !item.preview_token || item._renamed) return false;
+			return !manualNameError(item);
 		}
 		function openFile(entry) {
 			if (!entry || entry.type !== "file") return;
@@ -720,27 +931,27 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			const items = p && Array.isArray(p.items) ? p.items : [];
 			return {
 				total: p.total !== void 0 && p.total !== null ? p.total : items.length,
-				ready: items.filter((x) => x.status === "ready" && !x._renamed).length,
+				ready: items.filter((x) => canRenameNow(x)).length,
 				unrecognized: items.filter((x) => x.status === "unrecognized").length,
-				same: items.filter((x) => x.status === "same").length,
+				same: items.filter((x) => x.status === "same" && !canRenameNow(x)).length,
 				error: items.filter((x) => x.status === "error").length,
 				renamed: items.filter((x) => x._renamed).length,
 				warning_count: items.reduce((n, x) => n + (x.warnings && x.warnings.length || 0), 0)
 			};
 		});
 		const dirStatusCounts = __mf_80(() => {
+			const items = preview.value && preview.value.items || [];
 			const counts = {
-				all: 0,
+				all: items.length,
 				ready: 0,
 				unrecognized: 0,
 				same: 0,
 				error: 0
 			};
-			for (const item of preview.value && preview.value.items || []) {
-				counts.all += 1;
-				if (item.status === "ready" && item._renamed) continue;
-				if (item && Object.prototype.hasOwnProperty.call(counts, item.status)) counts[item.status] += 1;
-			}
+			for (const item of items) if (canRenameNow(item)) counts.ready += 1;
+			else if (item.status === "same") counts.same += 1;
+			else if (item.status === "unrecognized") counts.unrecognized += 1;
+			else if (item.status === "error") counts.error += 1;
 			return counts;
 		});
 		const filteredItems = __mf_80(() => {
@@ -748,12 +959,14 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			if (!isMultiMode.value) return items;
 			const q = dirView.query.trim().toLowerCase();
 			return items.filter((it) => {
-				if (dirView.status === "ready" && (it.status !== "ready" || it._renamed)) return false;
-				if (dirView.status !== "all" && dirView.status !== "ready" && it.status !== dirView.status) return false;
+				if (dirView.status === "ready" && !canRenameNow(it)) return false;
+				if (dirView.status === "same" && (it.status !== "same" || canRenameNow(it))) return false;
+				if ((dirView.status === "unrecognized" || dirView.status === "error") && it.status !== dirView.status) return false;
 				if (!q) return true;
 				return [
 					it.old_name,
 					it.new_name,
+					effectiveNewName(it),
 					it.path
 				].some((v) => String(v || "").toLowerCase().includes(q));
 			});
@@ -769,7 +982,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			return filteredItems.value.slice(start, start + dirView.pageSize);
 		});
 		const readyItems = __mf_80(() => {
-			return (preview.value && Array.isArray(preview.value.items) ? preview.value.items : []).filter((x) => x.status === "ready" && !x._renamed);
+			return (preview.value && Array.isArray(preview.value.items) ? preview.value.items : []).filter((x) => canRenameNow(x));
 		});
 		function itemNumber(item) {
 			const idx = (preview.value && preview.value.items || []).indexOf(item);
@@ -855,24 +1068,32 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 				media_id: String(id)
 			};
 			if (candidate.type) candidateBody.type = candidate.type;
-			await previewSinglePath(item.path, candidateBody, false);
+			await reviseItem(item, {
+				candidate: candidateBody,
+				overrides: {}
+			});
 		}
 		async function confirmRename(item, opts = {}) {
 			const silent = !!opts.silent;
-			if (!item || item.status !== "ready" || item._renamed) return false;
+			if (!item || !canRenameNow(item)) return false;
 			if (renamingPath.value || batchRenaming.value && !silent) return false;
 			renamingPath.value = item.path;
 			try {
+				const requestedName = String(effectiveNewName(item) || "").trim();
 				const data = await client.value.post("rename", {
 					path: item.path,
-					preview_token: item.preview_token
+					preview_token: item.preview_token,
+					new_name: requestedName
 				});
+				const actualName = data && data.new_name || requestedName;
+				item.new_name = actualName;
+				delete item._manual_name;
 				item._renamed = true;
 				item.preview_token = "";
 				delete item._renameError;
 				renamedAny.value = true;
 				if (!silent) {
-					notify("success", `已改名：${data && data.new_name || item.new_name}`);
+					notify("success", `已改名：${actualName}`);
 					emit("changed");
 				}
 				return true;
@@ -911,9 +1132,16 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 				batchRenaming.value = false;
 			}
 		}
-		__expose({ refresh: () => {
-			if (currentPath.value) return loadDirectory(currentPath.value);
-		} });
+		__expose({
+			refresh: () => {
+				if (currentPath.value) return loadDirectory(currentPath.value);
+			},
+			openRecord: (payload) => {
+				const path = payload && typeof payload === "object" ? payload.path : payload;
+				if (!path) return;
+				return previewSinglePath(String(path), null, true);
+			}
+		});
 		__mf_122(() => {
 			stopJobPolling();
 			unlockBodyScroll();
@@ -1079,8 +1307,8 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 					class: "vn-modal-mask",
 					role: "presentation",
 					onClick: __mf_24(closeModal, ["self"])
-				}, [__mf_84("section", _hoisted_42, [
-					__mf_84("header", _hoisted_43, [__mf_84("div", _hoisted_44, [
+				}, [__mf_84("section", _hoisted_42$1, [
+					__mf_84("header", _hoisted_43$1, [__mf_84("div", _hoisted_44$1, [
 						_cache[23] || (_cache[23] = __mf_84("h3", null, "规范命名预览", -1)),
 						previewModeLabel.value ? (__mf_132(), __mf_83("span", _hoisted_45, __mf_61(previewModeLabel.value), 1)) : __mf_82("", true),
 						previewLabel.value ? (__mf_132(), __mf_83("span", {
@@ -1201,7 +1429,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 									onToggle: ($event) => isMultiMode.value && onItemToggle(item, $event)
 								}, [
 									__mf_84("summary", _hoisted_75, [
-										__mf_84("span", { class: __mf_58(["vn-status-badge", "vn-st-" + (item.status || "error")]) }, __mf_61(item._renamed ? "已改名" : statusLabel(item.status)), 3),
+										__mf_84("span", { class: __mf_58(["vn-status-badge", "vn-st-" + itemStatusKey(item)]) }, __mf_61(itemStatusText(item)), 3),
 										__mf_84("span", _hoisted_76, "#" + __mf_61(itemNumber(item)), 1),
 										__mf_84("span", {
 											class: "vn-sum-old vn-mono",
@@ -1212,12 +1440,12 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 											"aria-hidden": "true"
 										}, "→", -1)),
 										__mf_84("span", {
-											class: __mf_58(["vn-sum-new vn-mono", { "vn-filename-empty": !item.new_name }]),
-											title: item.new_name
-										}, __mf_61(item.new_name || "（未生成）"), 11, _hoisted_78),
+											class: __mf_58(["vn-sum-new vn-mono", { "vn-filename-empty": !effectiveNewName(item) }]),
+											title: effectiveNewName(item)
+										}, __mf_61(effectiveNewName(item) || "（未生成）"), 11, _hoisted_78),
 										__mf_84("span", _hoisted_79, __mf_61(isMultiMode.value ? isDetailOpen(item) ? "收起" : "详情" : ""), 1)
 									]),
-									__mf_84("div", _hoisted_80, [__mf_84("div", _hoisted_81, [__mf_84("span", { class: __mf_58(["vn-status-badge", "vn-st-" + (item.status || "error")]) }, __mf_61(item._renamed ? "已改名" : statusLabel(item.status)), 3), __mf_84("span", {
+									__mf_84("div", _hoisted_80, [__mf_84("div", _hoisted_81, [__mf_84("span", { class: __mf_58(["vn-status-badge", "vn-st-" + itemStatusKey(item)]) }, __mf_61(itemStatusText(item)), 3), __mf_84("span", {
 										class: "vn-item-dir vn-mono",
 										title: item.path
 									}, __mf_61(item.directory || ""), 9, _hoisted_82)]), __mf_84("div", _hoisted_83, [
@@ -1227,30 +1455,64 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 											class: "vn-btn vn-btn-sm",
 											onClick: ($event) => toggleCandidates(item)
 										}, __mf_61(candState[item.path] && candState[item.path].open ? "收起候选" : "搜候选"), 9, _hoisted_84)) : __mf_82("", true),
-										item.status === "ready" && !item._renamed ? (__mf_132(), __mf_83("button", {
+										!item._renamed ? (__mf_132(), __mf_83("button", {
 											key: 1,
 											type: "button",
+											class: "vn-btn vn-btn-sm",
+											onClick: ($event) => toggleCorrection(item)
+										}, __mf_61(editState[item.path] && editState[item.path].open ? "收起纠错" : "人工纠错"), 9, _hoisted_85)) : __mf_82("", true),
+										item.preview_token && !item._renamed ? (__mf_132(), __mf_83("button", {
+											key: 2,
+											type: "button",
 											class: "vn-btn vn-btn-sm vn-btn-primary",
-											disabled: renamingPath.value === item.path || isJobRunning.value || batchRenaming.value,
+											disabled: !canRenameNow(item) || renamingPath.value === item.path || isJobRunning.value || batchRenaming.value,
 											onClick: ($event) => confirmRename(item)
-										}, __mf_61(renamingPath.value === item.path ? "改名中…" : "确认改名"), 9, _hoisted_85)) : __mf_82("", true),
-										item._renamed ? (__mf_132(), __mf_83("span", _hoisted_86, "✓ 已改名")) : __mf_82("", true)
+										}, __mf_61(renamingPath.value === item.path ? "改名中…" : "确认改名"), 9, _hoisted_86)) : __mf_82("", true),
+										item._renamed ? (__mf_132(), __mf_83("span", _hoisted_87, "✓ 已改名")) : __mf_82("", true)
 									])]),
-									!isMultiMode.value ? (__mf_132(), __mf_83("div", _hoisted_87, [
-										__mf_84("div", _hoisted_88, [_cache[38] || (_cache[38] = __mf_84("span", { class: "vn-name-tag" }, "旧名", -1)), __mf_84("span", _hoisted_89, __mf_61(item.old_name || ""), 1)]),
+									!isMultiMode.value ? (__mf_132(), __mf_83("div", _hoisted_88, [
+										__mf_84("div", _hoisted_89, [_cache[38] || (_cache[38] = __mf_84("span", { class: "vn-name-tag" }, "旧名", -1)), __mf_84("span", _hoisted_90, __mf_61(item.old_name || ""), 1)]),
 										_cache[40] || (_cache[40] = __mf_84("div", {
 											class: "vn-name-arrow",
 											"aria-hidden": "true"
 										}, "↓", -1)),
-										__mf_84("div", _hoisted_90, [_cache[39] || (_cache[39] = __mf_84("span", { class: "vn-name-tag" }, "新名", -1)), __mf_84("span", { class: __mf_58(["vn-filename vn-mono", { "vn-filename-empty": !item.new_name }]) }, __mf_61(item.new_name || "—（未生成）"), 3)])
+										__mf_84("div", _hoisted_91, [_cache[39] || (_cache[39] = __mf_84("span", { class: "vn-name-tag" }, "新名", -1)), __mf_84("span", { class: __mf_58(["vn-filename vn-mono", { "vn-filename-empty": !effectiveNewName(item) }]) }, __mf_61(effectiveNewName(item) || "—（未生成）"), 3)])
 									])) : __mf_82("", true),
-									item.error || item._renameError ? (__mf_132(), __mf_83("p", _hoisted_91, __mf_61(item.error || item._renameError), 1)) : __mf_82("", true),
-									item.warnings && item.warnings.length ? (__mf_132(), __mf_83("ul", _hoisted_92, [(__mf_132(true), __mf_83(__mf_69, null, __mf_138(item.warnings, (w, wi) => {
+									item.origin_name && item.origin_name !== item.old_name ? (__mf_132(), __mf_83("div", _hoisted_92, [
+										_cache[41] || (_cache[41] = __mf_84("span", { class: "vn-lineage-tag" }, "最初文件名", -1)),
+										_cache[42] || (_cache[42] = __mf_84("span", null, "识别与字段比较仍使用最初文件名：", -1)),
+										__mf_84("span", {
+											class: "vn-mono vn-lineage-name",
+											title: item.origin_path
+										}, __mf_61(item.origin_name), 9, _hoisted_93)
+									])) : __mf_82("", true),
+									item.preview_token && !item._renamed ? (__mf_132(), __mf_83("div", _hoisted_94, [
+										__mf_84("label", {
+											class: "vn-manual-label",
+											for: "vn-manual-name-" + idx
+										}, [..._cache[43] || (_cache[43] = [__mf_90("新文件名 ", -1), __mf_84("span", null, "可手动编辑", -1)])], 8, _hoisted_95),
+										__mf_84("div", _hoisted_96, [__mf_84("input", {
+											id: "vn-manual-name-" + idx,
+											class: "vn-input vn-mono vn-manual-input",
+											type: "text",
+											spellcheck: "false",
+											autocomplete: "off",
+											value: effectiveNewName(item),
+											onInput: ($event) => setManualName(item, $event)
+										}, null, 40, _hoisted_97), __mf_84("button", {
+											type: "button",
+											class: "vn-btn vn-btn-sm vn-btn-ghost",
+											onClick: ($event) => resetManualName(item)
+										}, "恢复自动", 8, _hoisted_98)]),
+										manualNameError(item) ? (__mf_132(), __mf_83("p", _hoisted_99, __mf_61(manualNameError(item)), 1)) : item._manual_name !== void 0 && effectiveNewName(item) !== item.new_name ? (__mf_132(), __mf_83("p", _hoisted_100, "正在使用手动文件名；确认改名后以它为准。")) : __mf_82("", true)
+									])) : __mf_82("", true),
+									item.error || item._renameError ? (__mf_132(), __mf_83("p", _hoisted_101, __mf_61(item.error || item._renameError), 1)) : __mf_82("", true),
+									item.warnings && item.warnings.length ? (__mf_132(), __mf_83("ul", _hoisted_102, [(__mf_132(true), __mf_83(__mf_69, null, __mf_138(item.warnings, (w, wi) => {
 										return __mf_132(), __mf_83("li", { key: wi }, "⚠ " + __mf_61(w), 1);
 									}), 128))])) : __mf_82("", true),
-									__mf_84("div", _hoisted_93, [
-										item.recognized ? (__mf_132(), __mf_83("span", _hoisted_94, "识别 · " + __mf_61(recognitionLine(item.recognized)), 1)) : (__mf_132(), __mf_83("span", _hoisted_95, "未识别")),
-										item.recognized && item.recognized.original_language ? (__mf_132(), __mf_83("span", _hoisted_96, "原语种 " + __mf_61(item.recognized.original_language), 1)) : __mf_82("", true),
+									__mf_84("div", _hoisted_103, [
+										item.recognized ? (__mf_132(), __mf_83("span", _hoisted_104, "识别 · " + __mf_61(recognitionLine(item.recognized)), 1)) : (__mf_132(), __mf_83("span", _hoisted_105, "未识别")),
+										item.recognized && item.recognized.original_language ? (__mf_132(), __mf_83("span", _hoisted_106, "原语种 " + __mf_61(item.recognized.original_language), 1)) : __mf_82("", true),
 										tmdbUrl(item.recognized) ? (__mf_132(), __mf_83("a", {
 											key: 3,
 											class: "vn-tmdb-link",
@@ -1258,12 +1520,125 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 											target: "_blank",
 											rel: "noopener noreferrer",
 											title: "在新标签页打开 TMDB"
-										}, "在 TMDB 查看 ↗", 8, _hoisted_97)) : __mf_82("", true),
-										item.probe && item.probe.ok === false ? (__mf_132(), __mf_83("span", _hoisted_98, "ffprobe 未成功")) : __mf_82("", true)
+										}, "在 TMDB 查看 ↗", 8, _hoisted_107)) : __mf_82("", true),
+										item.probe && item.probe.ok === false ? (__mf_132(), __mf_83("span", _hoisted_108, "ffprobe 未成功")) : __mf_82("", true),
+										item.applied_candidate ? (__mf_132(), __mf_83("span", _hoisted_109, "TMDB 人工指定")) : __mf_82("", true),
+										item.applied_overrides && Object.keys(item.applied_overrides).length ? (__mf_132(), __mf_83("span", _hoisted_110, "字段已手动修正")) : __mf_82("", true)
 									]),
-									__mf_84("details", _hoisted_99, [
-										__mf_84("summary", null, [_cache[41] || (_cache[41] = __mf_90("字段明细 ", -1)), __mf_84("span", _hoisted_100, __mf_61(item.fields ? item.fields.length : 0), 1)]),
-										__mf_84("div", _hoisted_101, [item.fields && item.fields.length ? (__mf_132(), __mf_83("table", _hoisted_102, [_cache[42] || (_cache[42] = __mf_84("thead", null, [__mf_84("tr", null, [
+									editState[item.path] && editState[item.path].open ? (__mf_132(), __mf_83("div", _hoisted_111, [
+										_cache[56] || (_cache[56] = __mf_84("div", { class: "vn-correct-head" }, [__mf_84("strong", null, "人工纠错"), __mf_84("span", null, "用 TMDB ID 重新识别，或直接编辑识别字段。确认改名后修正会随这个文件保存，下次仍以最初文件名取信息。")], -1)),
+										__mf_84("div", _hoisted_112, [
+											__mf_84("label", _hoisted_113, [_cache[44] || (_cache[44] = __mf_84("span", null, "TMDB ID", -1)), __mf_168(__mf_84("input", {
+												"onUpdate:modelValue": ($event) => editState[item.path].tmdbId = $event,
+												class: "vn-input",
+												type: "text",
+												inputmode: "numeric",
+												autocomplete: "off",
+												placeholder: "例如 226145",
+												onKeydown: __mf_23(__mf_24(($event) => applyTmdbId(item), ["prevent"]), ["enter"])
+											}, null, 40, _hoisted_114), [[
+												__mf_21,
+												editState[item.path].tmdbId,
+												void 0,
+												{ trim: true }
+											]])]),
+											__mf_84("label", _hoisted_115, [_cache[46] || (_cache[46] = __mf_84("span", null, "类型", -1)), __mf_168(__mf_84("select", {
+												"onUpdate:modelValue": ($event) => editState[item.path].tmdbType = $event,
+												class: "vn-input"
+											}, [..._cache[45] || (_cache[45] = [
+												__mf_84("option", { value: "auto" }, "自动（先电影后剧集）", -1),
+												__mf_84("option", { value: "电影" }, "电影", -1),
+												__mf_84("option", { value: "电视剧" }, "电视剧", -1)
+											])], 8, _hoisted_116), [[__mf_20, editState[item.path].tmdbType]])]),
+											__mf_84("button", {
+												type: "button",
+												class: "vn-btn vn-btn-sm vn-btn-primary vn-correct-submit",
+												disabled: editState[item.path].busy || previewLoading.value || isJobRunning.value || batchRenaming.value,
+												onClick: ($event) => applyTmdbId(item)
+											}, __mf_61(editState[item.path].busy ? "处理中…" : "按 TMDB ID 重新识别"), 9, _hoisted_117)
+										]),
+										_cache[57] || (_cache[57] = __mf_84("div", { class: "vn-correct-rule" }, [__mf_84("span", null, "或手动编辑识别字段")], -1)),
+										__mf_84("div", _hoisted_118, [
+											__mf_84("label", _hoisted_119, [_cache[47] || (_cache[47] = __mf_84("span", null, "标题 title", -1)), __mf_168(__mf_84("input", {
+												"onUpdate:modelValue": ($event) => editState[item.path].fields.title = $event,
+												class: "vn-input",
+												type: "text",
+												autocomplete: "off"
+											}, null, 8, _hoisted_120), [[__mf_21, editState[item.path].fields.title]])]),
+											__mf_84("label", _hoisted_121, [_cache[48] || (_cache[48] = __mf_84("span", null, "原始标题 original_title", -1)), __mf_168(__mf_84("input", {
+												"onUpdate:modelValue": ($event) => editState[item.path].fields.original_title = $event,
+												class: "vn-input",
+												type: "text",
+												autocomplete: "off"
+											}, null, 8, _hoisted_122), [[__mf_21, editState[item.path].fields.original_title]])]),
+											__mf_84("label", _hoisted_123, [_cache[49] || (_cache[49] = __mf_84("span", null, "英文标题 en_title", -1)), __mf_168(__mf_84("input", {
+												"onUpdate:modelValue": ($event) => editState[item.path].fields.en_title = $event,
+												class: "vn-input",
+												type: "text",
+												autocomplete: "off"
+											}, null, 8, _hoisted_124), [[__mf_21, editState[item.path].fields.en_title]])]),
+											__mf_84("label", _hoisted_125, [_cache[50] || (_cache[50] = __mf_84("span", null, "原语种 original_language", -1)), __mf_168(__mf_84("input", {
+												"onUpdate:modelValue": ($event) => editState[item.path].fields.original_language = $event,
+												class: "vn-input",
+												type: "text",
+												autocomplete: "off",
+												placeholder: "zh / en / ja…"
+											}, null, 8, _hoisted_126), [[__mf_21, editState[item.path].fields.original_language]])]),
+											__mf_84("label", _hoisted_127, [_cache[51] || (_cache[51] = __mf_84("span", null, "年份 year", -1)), __mf_168(__mf_84("input", {
+												"onUpdate:modelValue": ($event) => editState[item.path].fields.year = $event,
+												class: "vn-input",
+												type: "text",
+												inputmode: "numeric",
+												autocomplete: "off"
+											}, null, 8, _hoisted_128), [[__mf_21, editState[item.path].fields.year]])]),
+											__mf_84("label", _hoisted_129, [_cache[53] || (_cache[53] = __mf_84("span", null, "类型 type", -1)), __mf_168(__mf_84("select", {
+												"onUpdate:modelValue": ($event) => editState[item.path].fields.type = $event,
+												class: "vn-input"
+											}, [..._cache[52] || (_cache[52] = [__mf_84("option", { value: "电影" }, "电影", -1), __mf_84("option", { value: "电视剧" }, "电视剧", -1)])], 8, _hoisted_130), [[__mf_20, editState[item.path].fields.type]])]),
+											__mf_84("label", _hoisted_131, [_cache[54] || (_cache[54] = __mf_84("span", null, "季 season（仅电视剧）", -1)), __mf_168(__mf_84("input", {
+												"onUpdate:modelValue": ($event) => editState[item.path].fields.season = $event,
+												class: "vn-input",
+												type: "number",
+												min: "0",
+												step: "1",
+												disabled: editState[item.path].fields.type === "电影"
+											}, null, 8, _hoisted_132), [[__mf_21, editState[item.path].fields.season]])]),
+											__mf_84("label", _hoisted_133, [_cache[55] || (_cache[55] = __mf_84("span", null, "集 episode（仅电视剧）", -1)), __mf_168(__mf_84("input", {
+												"onUpdate:modelValue": ($event) => editState[item.path].fields.episode = $event,
+												class: "vn-input",
+												type: "number",
+												min: "0",
+												step: "1",
+												disabled: editState[item.path].fields.type === "电影"
+											}, null, 8, _hoisted_134), [[__mf_21, editState[item.path].fields.episode]])])
+										]),
+										__mf_84("div", _hoisted_135, [
+											__mf_84("button", {
+												type: "button",
+												class: "vn-btn vn-btn-sm vn-btn-primary",
+												disabled: editState[item.path].busy || previewLoading.value || isJobRunning.value || batchRenaming.value,
+												onClick: ($event) => applyManualFields(item)
+											}, __mf_61(editState[item.path].busy ? "重算中…" : "应用字段并重算"), 9, _hoisted_136),
+											__mf_84("button", {
+												type: "button",
+												class: "vn-btn vn-btn-sm",
+												disabled: editState[item.path].busy,
+												onClick: ($event) => resetEditForm(item)
+											}, "重置表单", 8, _hoisted_137),
+											__mf_84("button", {
+												type: "button",
+												class: "vn-btn vn-btn-sm vn-btn-ghost",
+												disabled: editState[item.path].busy || previewLoading.value || isJobRunning.value || batchRenaming.value,
+												title: "忽略保存的人工修正，重新按最初文件名自动识别",
+												onClick: ($event) => resetAutoRecognition(item)
+											}, "恢复自动识别", 8, _hoisted_138)
+										]),
+										editState[item.path].error ? (__mf_132(), __mf_83("p", _hoisted_139, __mf_61(editState[item.path].error), 1)) : __mf_82("", true),
+										_cache[58] || (_cache[58] = __mf_84("p", { class: "vn-correct-hint" }, "人工修改的字段来源会标为「手动修正」。重置表单只还原输入框；恢复自动识别才会丢弃已保存的修正。表单里的季/集仅用于电视剧。", -1))
+									])) : __mf_82("", true),
+									__mf_84("details", _hoisted_140, [
+										__mf_84("summary", null, [_cache[59] || (_cache[59] = __mf_90("字段明细 ", -1)), __mf_84("span", _hoisted_141, __mf_61(item.fields ? item.fields.length : 0), 1)]),
+										__mf_84("div", _hoisted_142, [item.fields && item.fields.length ? (__mf_132(), __mf_83("table", _hoisted_143, [_cache[60] || (_cache[60] = __mf_84("thead", null, [__mf_84("tr", null, [
 											__mf_84("th", null, "字段"),
 											__mf_84("th", null, "值"),
 											__mf_84("th", null, "来源"),
@@ -1271,122 +1646,122 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 											__mf_84("th", null, "原文件名推断获得的值")
 										])], -1)), __mf_84("tbody", null, [(__mf_132(true), __mf_83(__mf_69, null, __mf_138(item.fields, (field, fi) => {
 											return __mf_132(), __mf_83("tr", { key: field.key || fi }, [
-												__mf_84("td", _hoisted_103, __mf_61(field.label || field.key), 1),
-												__mf_84("td", _hoisted_104, __mf_61(showValue(field.value)), 1),
-												__mf_84("td", null, [__mf_84("span", _hoisted_105, __mf_61(field.source || ""), 1)]),
-												__mf_84("td", _hoisted_106, __mf_61(field.probe_value || ""), 1),
-												__mf_84("td", _hoisted_107, __mf_61(field.filename_value || ""), 1)
+												__mf_84("td", _hoisted_144, __mf_61(field.label || field.key), 1),
+												__mf_84("td", _hoisted_145, __mf_61(showValue(field.value)), 1),
+												__mf_84("td", null, [__mf_84("span", _hoisted_146, __mf_61(field.source || ""), 1)]),
+												__mf_84("td", _hoisted_147, __mf_61(field.probe_value || ""), 1),
+												__mf_84("td", _hoisted_148, __mf_61(field.filename_value || ""), 1)
 											]);
 										}), 128))])])) : __mf_82("", true)]),
-										!item.fields || !item.fields.length ? (__mf_132(), __mf_83("p", _hoisted_108, "没有字段明细。")) : __mf_82("", true)
+										!item.fields || !item.fields.length ? (__mf_132(), __mf_83("p", _hoisted_149, "没有字段明细。")) : __mf_82("", true)
 									]),
-									__mf_84("div", _hoisted_109, [item.probe && item.probe.ok ? (__mf_132(), __mf_83(__mf_69, { key: 0 }, [
-										__mf_84("div", _hoisted_110, [_cache[43] || (_cache[43] = __mf_90("音轨 ", -1)), __mf_84("span", _hoisted_111, __mf_61(item.probe.audio_count !== void 0 && item.probe.audio_count !== null ? item.probe.audio_count : (item.probe.audio_tracks || []).length), 1)]),
-										item.probe.audio_tracks && item.probe.audio_tracks.length ? (__mf_132(), __mf_83("ul", _hoisted_112, [(__mf_132(true), __mf_83(__mf_69, null, __mf_138(item.probe.audio_tracks, (t, ti) => {
+									__mf_84("div", _hoisted_150, [item.probe && item.probe.ok ? (__mf_132(), __mf_83(__mf_69, { key: 0 }, [
+										__mf_84("div", _hoisted_151, [_cache[61] || (_cache[61] = __mf_90("音轨 ", -1)), __mf_84("span", _hoisted_152, __mf_61(item.probe.audio_count !== void 0 && item.probe.audio_count !== null ? item.probe.audio_count : (item.probe.audio_tracks || []).length), 1)]),
+										item.probe.audio_tracks && item.probe.audio_tracks.length ? (__mf_132(), __mf_83("ul", _hoisted_153, [(__mf_132(true), __mf_83(__mf_69, null, __mf_138(item.probe.audio_tracks, (t, ti) => {
 											return __mf_132(), __mf_83("li", { key: ti }, [
-												__mf_84("span", _hoisted_113, "音轨 " + __mf_61(ti + 1), 1),
+												__mf_84("span", _hoisted_154, "音轨 " + __mf_61(ti + 1), 1),
 												__mf_90(" " + __mf_61([
 													t.codec,
 													t.audio_channels,
 													t.language,
 													t.title
 												].filter(Boolean).join(" · ") || "—") + " ", 1),
-												t.default ? (__mf_132(), __mf_83("span", _hoisted_114, "默认")) : __mf_82("", true),
-												t.atmos ? (__mf_132(), __mf_83("span", _hoisted_115, "Atmos")) : __mf_82("", true)
+												t.default ? (__mf_132(), __mf_83("span", _hoisted_155, "默认")) : __mf_82("", true),
+												t.atmos ? (__mf_132(), __mf_83("span", _hoisted_156, "Atmos")) : __mf_82("", true)
 											]);
-										}), 128))])) : (__mf_132(), __mf_83("p", _hoisted_116, "没有检测到音轨。")),
-										__mf_84("div", _hoisted_117, [_cache[44] || (_cache[44] = __mf_90("字幕 ", -1)), __mf_84("span", _hoisted_118, __mf_61(item.probe.subtitle_count || 0), 1)]),
-										item.probe.subtitle_tracks && item.probe.subtitle_tracks.length ? (__mf_132(), __mf_83("ul", _hoisted_119, [(__mf_132(true), __mf_83(__mf_69, null, __mf_138(item.probe.subtitle_tracks, (t, ti) => {
+										}), 128))])) : (__mf_132(), __mf_83("p", _hoisted_157, "没有检测到音轨。")),
+										__mf_84("div", _hoisted_158, [_cache[62] || (_cache[62] = __mf_90("字幕 ", -1)), __mf_84("span", _hoisted_159, __mf_61(item.probe.subtitle_count || 0), 1)]),
+										item.probe.subtitle_tracks && item.probe.subtitle_tracks.length ? (__mf_132(), __mf_83("ul", _hoisted_160, [(__mf_132(true), __mf_83(__mf_69, null, __mf_138(item.probe.subtitle_tracks, (t, ti) => {
 											return __mf_132(), __mf_83("li", { key: t.index !== void 0 ? t.index : ti }, [
-												__mf_84("span", _hoisted_120, "字幕 " + __mf_61(ti + 1), 1),
+												__mf_84("span", _hoisted_161, "字幕 " + __mf_61(ti + 1), 1),
 												__mf_90(" " + __mf_61([
 													t.codec,
 													t.language,
 													t.title
 												].filter(Boolean).join(" · ") || "—") + " ", 1),
-												t.default ? (__mf_132(), __mf_83("span", _hoisted_121, "默认")) : __mf_82("", true),
-												t.forced ? (__mf_132(), __mf_83("span", _hoisted_122, "强制")) : __mf_82("", true),
-												t.hearing_impaired ? (__mf_132(), __mf_83("span", _hoisted_123, "SDH")) : __mf_82("", true)
+												t.default ? (__mf_132(), __mf_83("span", _hoisted_162, "默认")) : __mf_82("", true),
+												t.forced ? (__mf_132(), __mf_83("span", _hoisted_163, "强制")) : __mf_82("", true),
+												t.hearing_impaired ? (__mf_132(), __mf_83("span", _hoisted_164, "SDH")) : __mf_82("", true)
 											]);
-										}), 128))])) : (__mf_132(), __mf_83("p", _hoisted_124, "没有内嵌字幕（外挂 .srt/.ass 文件不在视频流里，ffprobe 对视频看不出来）。")),
-										__mf_84("p", _hoisted_125, "探测方式：" + __mf_61(item.probe.source || "—"), 1)
-									], 64)) : (__mf_132(), __mf_83("p", _hoisted_126, __mf_61(item.probe && item.probe.error || "ffprobe 未运行或没有返回结果。"), 1))]),
-									candState[item.path] && candState[item.path].open ? (__mf_132(), __mf_83("div", _hoisted_127, [
-										__mf_84("div", _hoisted_128, [_cache[45] || (_cache[45] = __mf_84("strong", null, "搜索 TMDB 候选", -1)), candState[item.path].query ? (__mf_132(), __mf_83("span", _hoisted_129, "查询词：" + __mf_61(candState[item.path].query), 1)) : __mf_82("", true)]),
-										__mf_84("div", _hoisted_130, [
+										}), 128))])) : (__mf_132(), __mf_83("p", _hoisted_165, "没有内嵌字幕（外挂 .srt/.ass 文件不在视频流里，ffprobe 对视频看不出来）。")),
+										__mf_84("p", _hoisted_166, "探测方式：" + __mf_61(item.probe.source || "—"), 1)
+									], 64)) : (__mf_132(), __mf_83("p", _hoisted_167, __mf_61(item.probe && item.probe.error || "ffprobe 未运行或没有返回结果。"), 1))]),
+									candState[item.path] && candState[item.path].open ? (__mf_132(), __mf_83("div", _hoisted_168, [
+										__mf_84("div", _hoisted_169, [_cache[63] || (_cache[63] = __mf_84("strong", null, "搜索 TMDB 候选", -1)), candState[item.path].query ? (__mf_132(), __mf_83("span", _hoisted_170, "查询词：" + __mf_61(candState[item.path].query), 1)) : __mf_82("", true)]),
+										__mf_84("div", _hoisted_171, [
 											__mf_168(__mf_84("input", {
 												"onUpdate:modelValue": ($event) => candState[item.path].query = $event,
 												class: "vn-input",
 												type: "text",
 												placeholder: "可修改查询词后重新搜索",
 												onKeydown: __mf_23(__mf_24(($event) => searchCandidates(item), ["prevent"]), ["enter"])
-											}, null, 40, _hoisted_131), [[__mf_21, candState[item.path].query]]),
+											}, null, 40, _hoisted_172), [[__mf_21, candState[item.path].query]]),
 											__mf_84("button", {
 												type: "button",
 												class: "vn-btn vn-btn-sm",
 												disabled: candState[item.path].loading,
 												onClick: ($event) => searchCandidates(item)
-											}, __mf_61(candState[item.path].loading ? "搜索中…" : "搜索候选"), 9, _hoisted_132),
+											}, __mf_61(candState[item.path].loading ? "搜索中…" : "搜索候选"), 9, _hoisted_173),
 											__mf_84("button", {
 												type: "button",
 												class: "vn-btn vn-btn-sm vn-btn-ghost",
 												onClick: ($event) => candState[item.path].open = false
-											}, "收起", 8, _hoisted_133)
+											}, "收起", 8, _hoisted_174)
 										]),
-										candState[item.path].error ? (__mf_132(), __mf_83("p", _hoisted_134, __mf_61(candState[item.path].error), 1)) : !candState[item.path].loading && candState[item.path].searched && !candState[item.path].list.length ? (__mf_132(), __mf_83("p", _hoisted_135, "没有找到候选，可以换个查询词再试。")) : __mf_82("", true),
-										candState[item.path].list.length ? (__mf_132(), __mf_83("ul", _hoisted_136, [(__mf_132(true), __mf_83(__mf_69, null, __mf_138(candState[item.path].list, (c, ci) => {
+										candState[item.path].error ? (__mf_132(), __mf_83("p", _hoisted_175, __mf_61(candState[item.path].error), 1)) : !candState[item.path].loading && candState[item.path].searched && !candState[item.path].list.length ? (__mf_132(), __mf_83("p", _hoisted_176, "没有找到候选，可以换个查询词再试。")) : __mf_82("", true),
+										candState[item.path].list.length ? (__mf_132(), __mf_83("ul", _hoisted_177, [(__mf_132(true), __mf_83(__mf_69, null, __mf_138(candState[item.path].list, (c, ci) => {
 											return __mf_132(), __mf_83("li", {
 												key: candidateKey(c, ci),
 												class: "vn-cand-item"
-											}, [__mf_84("div", _hoisted_137, [
+											}, [__mf_84("div", _hoisted_178, [
 												__mf_84("div", null, [
 													__mf_84("strong", null, __mf_61(c.title || "（无标题）"), 1),
-													_cache[46] || (_cache[46] = __mf_90(" ", -1)),
-													c.year ? (__mf_132(), __mf_83("span", _hoisted_138, "(" + __mf_61(c.year) + ")", 1)) : __mf_82("", true)
+													_cache[64] || (_cache[64] = __mf_90(" ", -1)),
+													c.year ? (__mf_132(), __mf_83("span", _hoisted_179, "(" + __mf_61(c.year) + ")", 1)) : __mf_82("", true)
 												]),
-												candidateAlt(c) ? (__mf_132(), __mf_83("div", _hoisted_139, __mf_61(candidateAlt(c)), 1)) : __mf_82("", true),
-												__mf_84("div", _hoisted_140, [__mf_90(__mf_61(c.type || "未知类型") + " · " + __mf_61(c.media_source) + " · ID " + __mf_61(c.media_id), 1), c.tmdb_id ? (__mf_132(), __mf_83(__mf_69, { key: 0 }, [__mf_90(" · TMDB " + __mf_61(c.tmdb_id), 1)], 64)) : __mf_82("", true)])
+												candidateAlt(c) ? (__mf_132(), __mf_83("div", _hoisted_180, __mf_61(candidateAlt(c)), 1)) : __mf_82("", true),
+												__mf_84("div", _hoisted_181, [__mf_90(__mf_61(c.type || "未知类型") + " · " + __mf_61(c.media_source) + " · ID " + __mf_61(c.media_id), 1), c.tmdb_id ? (__mf_132(), __mf_83(__mf_69, { key: 0 }, [__mf_90(" · TMDB " + __mf_61(c.tmdb_id), 1)], 64)) : __mf_82("", true)])
 											]), __mf_84("button", {
 												type: "button",
 												class: "vn-btn vn-btn-sm vn-btn-primary",
 												disabled: previewLoading.value || isJobRunning.value || batchRenaming.value,
 												onClick: ($event) => useCandidate(item, c)
-											}, "用此候选重试", 8, _hoisted_141)]);
+											}, "用此候选重试", 8, _hoisted_182)]);
 										}), 128))])) : __mf_82("", true)
 									])) : __mf_82("", true)
 								], 42, _hoisted_74);
 							}), 128))]),
-							isMultiMode.value && filteredItems.value.length ? (__mf_132(), __mf_83("nav", _hoisted_142, [
+							isMultiMode.value && filteredItems.value.length ? (__mf_132(), __mf_83("nav", _hoisted_183, [
 								__mf_84("button", {
 									type: "button",
 									class: "vn-btn vn-btn-sm",
 									disabled: currentPage.value <= 1,
 									onClick: _cache[11] || (_cache[11] = ($event) => goDirPage(-1))
-								}, "上一页", 8, _hoisted_143),
-								__mf_84("span", _hoisted_144, [
-									_cache[47] || (_cache[47] = __mf_90("第 ", -1)),
+								}, "上一页", 8, _hoisted_184),
+								__mf_84("span", _hoisted_185, [
+									_cache[65] || (_cache[65] = __mf_90("第 ", -1)),
 									__mf_84("strong", null, __mf_61(currentPage.value), 1),
 									__mf_90(" / " + __mf_61(pageCount.value) + " 页 ", 1),
-									__mf_84("span", _hoisted_145, "· 匹配 " + __mf_61(filteredItems.value.length) + " 项，共 " + __mf_61(previewSummary.value.total) + " 项", 1)
+									__mf_84("span", _hoisted_186, "· 匹配 " + __mf_61(filteredItems.value.length) + " 项，共 " + __mf_61(previewSummary.value.total) + " 项", 1)
 								]),
 								__mf_84("button", {
 									type: "button",
 									class: "vn-btn vn-btn-sm",
 									disabled: currentPage.value >= pageCount.value,
 									onClick: _cache[12] || (_cache[12] = ($event) => goDirPage(1))
-								}, "下一页", 8, _hoisted_146)
+								}, "下一页", 8, _hoisted_187)
 							])) : __mf_82("", true)
 						], 64)) : __mf_82("", true)
 					]),
-					preview.value && isMultiMode.value ? (__mf_132(), __mf_83("footer", _hoisted_147, [
-						_cache[48] || (_cache[48] = __mf_84("span", { class: "vn-muted vn-small" }, "已选择文件会逐项生成预览；确认后将依次改名。", -1)),
-						_cache[49] || (_cache[49] = __mf_84("span", { class: "vn-grow" }, null, -1)),
+					preview.value && isMultiMode.value ? (__mf_132(), __mf_83("footer", _hoisted_188, [
+						_cache[66] || (_cache[66] = __mf_84("span", { class: "vn-muted vn-small" }, "已选择文件会逐项生成预览；确认后将依次改名。", -1)),
+						_cache[67] || (_cache[67] = __mf_84("span", { class: "vn-grow" }, null, -1)),
 						__mf_84("button", {
 							type: "button",
 							class: "vn-btn vn-btn-primary",
 							disabled: !readyItems.value.length || isJobRunning.value || batchRenaming.value,
 							onClick: confirmAllReady
-						}, __mf_61(batchRenaming.value ? `改名中 ${batchState.done}/${batchState.total}` : `确认改名全部（${readyItems.value.length}）`), 9, _hoisted_148),
+						}, __mf_61(batchRenaming.value ? `改名中 ${batchState.done}/${batchState.total}` : `确认改名全部（${readyItems.value.length}）`), 9, _hoisted_189),
 						__mf_84("button", {
 							type: "button",
 							class: "vn-btn",
@@ -1397,7 +1772,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			]);
 		};
 	}
-}, [["__scopeId", "data-v-49dd3c89"]]);
+}, [["__scopeId", "data-v-55a367de"]]);
 // src/components/HistoryWorkspace.vue
 var _hoisted_1$1 = { class: "vn-history" };
 var _hoisted_2$1 = { class: "vn-history-top" };
@@ -1459,23 +1834,29 @@ var _hoisted_30 = {
 	key: 0,
 	class: "vn-record-undone"
 };
-var _hoisted_31 = { class: "vn-record-side" };
-var _hoisted_32 = {
+var _hoisted_31 = {
+	key: 1,
+	class: "vn-record-origin"
+};
+var _hoisted_32 = ["title"];
+var _hoisted_33 = { class: "vn-record-side" };
+var _hoisted_34 = {
 	key: 0,
 	class: "vn-record-size"
 };
-var _hoisted_33 = ["title"];
-var _hoisted_34 = ["disabled", "onClick"];
-var _hoisted_35 = { class: "vn-history-foot" };
-var _hoisted_36 = { class: "vn-page-size-label" };
-var _hoisted_37 = { class: "vn-history-range" };
-var _hoisted_38 = {
+var _hoisted_35 = ["title"];
+var _hoisted_36 = ["onClick"];
+var _hoisted_37 = ["disabled", "onClick"];
+var _hoisted_38 = { class: "vn-history-foot" };
+var _hoisted_39 = { class: "vn-page-size-label" };
+var _hoisted_40 = { class: "vn-history-range" };
+var _hoisted_41 = {
 	class: "vn-page-buttons",
 	"aria-label": "改名记录分页"
 };
-var _hoisted_39 = ["disabled"];
-var _hoisted_40 = ["onClick"];
-var _hoisted_41 = ["disabled"];
+var _hoisted_42 = ["disabled"];
+var _hoisted_43 = ["onClick"];
+var _hoisted_44 = ["disabled"];
 var HistoryWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 	__name: "HistoryWorkspace",
 	props: {
@@ -1488,7 +1869,7 @@ var HistoryWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			default: "VideoNormalizer"
 		}
 	},
-	emits: ["changed"],
+	emits: ["changed", "reopen"],
 	setup(__props, { emit: __emit }) {
 		const props = __props;
 		const emit = __emit;
@@ -1659,6 +2040,29 @@ var HistoryWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 				rollingId.value = "";
 			}
 		}
+		function reopenTarget(record) {
+			if (!record) return null;
+			if (record.lineage_id) {
+				const latest = records.value.find((item) => item.lineage_id === record.lineage_id && item.status === "completed");
+				if (latest) return latest;
+			}
+			return record.status === "completed" ? record : null;
+		}
+		function canReopen(record) {
+			const target = reopenTarget(record);
+			return !!(target && target.new_path);
+		}
+		function reopenRecord(record) {
+			const target = reopenTarget(record);
+			if (!target || !target.new_path) {
+				notify("warning", "这条记录的当前文件路径不可用");
+				return;
+			}
+			emit("reopen", {
+				path: target.new_path,
+				record: target
+			});
+		}
 		__mf_126(async () => {
 			await loadHistory();
 		});
@@ -1765,31 +2169,41 @@ var HistoryWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 										title: r.new_path
 									}, __mf_61(r.new_path || r.new_name), 9, _hoisted_29)
 								])]),
-								r.undone_at ? (__mf_132(), __mf_83("div", _hoisted_30, "回滚时间：" + __mf_61(displayTime(r.undone_at)), 1)) : __mf_82("", true)
+								r.undone_at ? (__mf_132(), __mf_83("div", _hoisted_30, "回滚时间：" + __mf_61(displayTime(r.undone_at)), 1)) : __mf_82("", true),
+								r.origin_name && r.origin_name !== r.original_name ? (__mf_132(), __mf_83("div", _hoisted_31, [_cache[16] || (_cache[16] = __mf_90(" 最初文件名：", -1)), __mf_84("span", {
+									class: "vn-mono",
+									title: r.origin_path
+								}, __mf_61(r.origin_name), 9, _hoisted_32)])) : __mf_82("", true)
 							]),
-							__mf_84("div", _hoisted_31, [
-								r.size !== null && r.size !== void 0 ? (__mf_132(), __mf_83("span", _hoisted_32, __mf_61(__mf_55(formatSize)(r.size)), 1)) : __mf_82("", true),
+							__mf_84("div", _hoisted_33, [
+								r.size !== null && r.size !== void 0 ? (__mf_132(), __mf_83("span", _hoisted_34, __mf_61(__mf_55(formatSize)(r.size)), 1)) : __mf_82("", true),
 								__mf_84("span", {
 									class: "vn-record-time",
 									title: r.ts
-								}, __mf_61(displayTime(r.ts)), 9, _hoisted_33),
-								r.status === "completed" ? (__mf_132(), __mf_83("button", {
+								}, __mf_61(displayTime(r.ts)), 9, _hoisted_35),
+								canReopen(r) ? (__mf_132(), __mf_83("button", {
 									key: 1,
+									type: "button",
+									class: "vn-btn vn-btn-sm",
+									onClick: ($event) => reopenRecord(r)
+								}, "重新规范", 8, _hoisted_36)) : __mf_82("", true),
+								r.status === "completed" ? (__mf_132(), __mf_83("button", {
+									key: 2,
 									type: "button",
 									class: "vn-btn vn-btn-sm",
 									disabled: rollingId.value === r.id,
 									onClick: ($event) => rollback(r)
-								}, __mf_61(rollingId.value === r.id ? "回滚中…" : "回滚"), 9, _hoisted_34)) : __mf_82("", true)
+								}, __mf_61(rollingId.value === r.id ? "回滚中…" : "回滚"), 9, _hoisted_37)) : __mf_82("", true)
 							])
 						], 2);
 					}), 128))])) : __mf_82("", true)]);
-				}), 128)), __mf_84("div", _hoisted_35, [
-					__mf_84("label", _hoisted_36, [_cache[17] || (_cache[17] = __mf_90(" 每页 ", -1)), __mf_168(__mf_84("select", {
+				}), 128)), __mf_84("div", _hoisted_38, [
+					__mf_84("label", _hoisted_39, [_cache[18] || (_cache[18] = __mf_90(" 每页 ", -1)), __mf_168(__mf_84("select", {
 						"onUpdate:modelValue": _cache[3] || (_cache[3] = ($event) => pageSize.value = $event),
 						class: "vn-input vn-page-size-input",
 						"aria-label": "每页记录数",
 						onChange: onPageSizeChange
-					}, [..._cache[16] || (_cache[16] = [
+					}, [..._cache[17] || (_cache[17] = [
 						__mf_84("option", { value: 20 }, "20", -1),
 						__mf_84("option", { value: 50 }, "50", -1),
 						__mf_84("option", { value: 100 }, "100", -1)
@@ -1799,22 +2213,22 @@ var HistoryWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 						void 0,
 						{ number: true }
 					]])]),
-					__mf_84("span", _hoisted_37, __mf_61(pageStart.value) + " - " + __mf_61(pageEnd.value) + " / " + __mf_61(filteredRecords.value.length), 1),
-					__mf_84("div", _hoisted_38, [
+					__mf_84("span", _hoisted_40, __mf_61(pageStart.value) + " - " + __mf_61(pageEnd.value) + " / " + __mf_61(filteredRecords.value.length), 1),
+					__mf_84("div", _hoisted_41, [
 						__mf_84("button", {
 							type: "button",
 							class: "vn-page-btn",
 							disabled: currentPage.value <= 1,
 							"aria-label": "上一页",
 							onClick: _cache[4] || (_cache[4] = ($event) => goPage(currentPage.value - 1))
-						}, "‹", 8, _hoisted_39),
+						}, "‹", 8, _hoisted_42),
 						(__mf_132(true), __mf_83(__mf_69, null, __mf_138(pageButtons.value, (p) => {
 							return __mf_132(), __mf_83("button", {
 								key: p,
 								type: "button",
 								class: __mf_58(["vn-page-btn", { "is-active": p === currentPage.value }]),
 								onClick: ($event) => goPage(p)
-							}, __mf_61(p), 11, _hoisted_40);
+							}, __mf_61(p), 11, _hoisted_43);
 						}), 128)),
 						__mf_84("button", {
 							type: "button",
@@ -1822,13 +2236,13 @@ var HistoryWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 							disabled: currentPage.value >= pageCount.value,
 							"aria-label": "下一页",
 							onClick: _cache[5] || (_cache[5] = ($event) => goPage(currentPage.value + 1))
-						}, "›", 8, _hoisted_41)
+						}, "›", 8, _hoisted_44)
 					])
 				])], 64))
 			]);
 		};
 	}
-}, [["__scopeId", "data-v-0f380c83"]]);
+}, [["__scopeId", "data-v-f831e67a"]]);
 // src/components/VideoNormalizerPanel.vue
 var _hoisted_1 = {
 	key: 0,
@@ -1884,6 +2298,13 @@ var VideoNormalizerPanel_default = /*#__PURE__*/ _plugin_vue_export_helper_defau
 			tab.value = next;
 			if (next === "rename") renameRef.value?.refresh?.();
 		}
+		function onHistoryReopen(payload) {
+			tab.value = "rename";
+			__mf_119(() => {
+				renameRef.value?.refresh?.();
+				renameRef.value?.openRecord?.(payload);
+			});
+		}
 		return (_ctx, _cache) => {
 			return __mf_132(), __mf_83("div", { class: __mf_58(["vn-shell", "vn-view-" + __props.view]) }, [!hasApi.value ? (__mf_132(), __mf_83("div", _hoisted_1, " 宿主 API 不可用。请从 MoviePilot 的插件页面打开「视频规范命名」。 ")) : (__mf_132(), __mf_83(__mf_69, { key: 1 }, [
 				__mf_84("header", _hoisted_2, [_cache[2] || (_cache[2] = __mf_84("h2", { class: "vn-page-title" }, "视频规范命名", -1)), __mf_84("div", _hoisted_3, [__mf_84("button", {
@@ -1910,10 +2331,11 @@ var VideoNormalizerPanel_default = /*#__PURE__*/ _plugin_vue_export_helper_defau
 					key: 0,
 					api: props.api,
 					"plugin-id": props.pluginId,
-					onChanged: onHistoryChanged
+					onChanged: onHistoryChanged,
+					onReopen: onHistoryReopen
 				}, null, 8, ["api", "plugin-id"])) : __mf_82("", true)
 			], 64))], 2);
 		};
 	}
-}, [["__scopeId", "data-v-b7c73927"]]);
+}, [["__scopeId", "data-v-715e2514"]]);
 export { VideoNormalizerPanel_default as t };

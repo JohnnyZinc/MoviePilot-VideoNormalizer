@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import RenameWorkspace from './RenameWorkspace.vue'
 import HistoryWorkspace from './HistoryWorkspace.vue'
 
@@ -27,6 +27,13 @@ function onHistoryChanged() {
 function selectTab(next) {
   tab.value = next
   if (next === 'rename') renameRef.value?.refresh?.()
+}
+function onHistoryReopen(payload) {
+  tab.value = 'rename'
+  nextTick(() => {
+    renameRef.value?.refresh?.()
+    renameRef.value?.openRecord?.(payload)
+  })
 }
 </script>
 
@@ -73,6 +80,7 @@ function selectTab(next) {
         :api="props.api"
         :plugin-id="props.pluginId"
         @changed="onHistoryChanged"
+        @reopen="onHistoryReopen"
       />
     </template>
   </div>
