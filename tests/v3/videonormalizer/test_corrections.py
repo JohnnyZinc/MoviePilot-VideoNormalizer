@@ -254,3 +254,29 @@ def test_filename_candidate_column_keeps_raw_provenance_when_manual_override_exi
     assert values["remux"] == ""
     assert values["revision"] == ""
     assert values["release_group"] == "CMCT"
+
+
+def test_batch_shared_provenance_marks_only_filled_fields_as_batch_source():
+    fields = [
+        {"key": "edition", "value": "Director's.Cut", "source": "原文件名"},
+        {"key": "platform", "value": "NF", "source": "原文件名"},
+        {"key": "source", "value": "WEB-DL", "source": "原文件名"},
+        {"key": "remux", "value": "REMUX", "source": "原文件名"},
+        {"key": "release_group", "value": "NoGroup", "source": "默认值"},
+        {"key": "video_codec", "value": "H265", "source": "ffprobe"},
+    ]
+    plugin._apply_batch_provenance_sources(
+        fields,
+        {
+            "edition": "Director's Cut",
+            "web_source": "NF",
+            "resource_type": "WEB-DL",
+            "remux": True,
+            "release_group": "",
+        },
+    )
+    by_key = {field["key"]: field for field in fields}
+    for key in ("edition", "platform", "source", "remux"):
+        assert by_key[key]["source"] == plugin.BATCH_SOURCE
+    assert by_key["release_group"]["source"] == "默认值"
+    assert by_key["video_codec"]["source"] == "ffprobe"

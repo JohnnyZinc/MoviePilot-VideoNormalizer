@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import re
 import time
@@ -39,6 +40,7 @@ except Exception:  # pragma: no cover - 仅本地隔离测试时
     logger = _logging.getLogger("videonormalizer")
 
 from . import naming as naming_mod
+from . import batch as batch_mod
 from . import probe as probe_mod
 from . import provenance as provenance_mod
 
@@ -47,6 +49,7 @@ __all__ = ["VideoNormalizer"]
 HISTORY_KEY = "video_normalizer_history"
 LINEAGE_KEY = "video_normalizer_lineages"
 MANUAL_SOURCE = "手动修正"
+BATCH_SOURCE = "批次基准"
 DEFAULT_START_PATH = "/mnt/user/media"
 BROWSE_MAX_ENTRIES = 1000
 PREVIEW_TTL_SECONDS = 1800
@@ -520,6 +523,27 @@ def _candidate_dict(candidate: Any) -> Dict[str, Any]:
 
 _RECOGNITION_TEXT_KEYS = ("title", "original_title", "en_title", "original_language", "year")
 _PROVENANCE_TEXT_KEYS = ("edition", "web_source", "resource_type", "revision", "release_group")
+_BATCH_SHARED_PROVENANCE_KEYS = (
+    "edition",
+    "web_source",
+    "resource_type",
+    "remux",
+    "release_group",
+)
+_BATCH_SHARED_RECOGNITION_KEYS = (
+    "title",
+    "original_title",
+    "en_title",
+    "original_language",
+    "year",
+)
+_BATCH_PROVENANCE_FIELD_MAP = {
+    "edition": "edition",
+    "web_source": "platform",
+    "resource_type": "source",
+    "remux": "remux",
+    "release_group": "release_group",
+}
 _MANUAL_SOURCE_FIELD_KEYS = {
     "main_title": {"title", "original_title", "en_title", "original_language"},
     "second_title": {"title", "original_title", "en_title", "original_language"},
@@ -703,6 +727,29 @@ def _apply_manual_field_sources(
             field["source"] = MANUAL_SOURCE
 
 
+def _apply_batch_provenance_sources(
+    fields: Any, shared_provenance: Mapping[str, Any]
+) -> None:
+    """批次共享原文件名字段：最终有值且基准提供了该字段时来源标为批次基准。"""
+    if not isinstance(fields, list) or not isinstance(shared_provenance, Mapping):
+        return
+    field_to_source = {
+        field_key: source_key
+        for source_key, field_key in _BATCH_PROVENANCE_FIELD_MAP.items()
+    }
+    for field in fields:
+        if not isinstance(field, dict):
+            continue
+        field_key = _as_text(field.get("key"))
+        source_key = field_to_source.get(field_key)
+        if source_key is None or source_key not in shared_provenance:
+            continue
+        value = shared_provenance.get(source_key)
+        has_shared = bool(value) if not isinstance(value, bool) else value
+        if has_shared and _as_text(field.get("value")):
+            field["source"] = BATCH_SOURCE
+
+
 # ---------------------------------------------------------------------------
 # 插件主类
 # ---------------------------------------------------------------------------
@@ -717,7 +764,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "0.5.4"
+    plugin_version = "0.6.1"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -814,6 +861,20 @@ class VideoNormalizer(_PluginBase):
                 "methods": ["POST"],
                 "auth": "bear",
                 "summary": "对多选文件启动后台规范命名预览",
+            },
+            {
+                "path": "/tv_options",
+                "endpoint": self.api_tv_options,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "读取 TMDB 电视剧的季列表、剧集组与剧集组内季",
+            },
+            {
+                "path": "/batch_apply",
+                "endpoint": self.api_batch_apply,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "按批次基准统一规范电视剧集的 TMDB、季集与共享字段",
             },
             {
                 "path": "/candidates",
@@ -1051,6 +1112,8 @@ class VideoNormalizer(_PluginBase):
             "processed": int(job.get("processed") or 0),
             "batch_limit": int(job.get("batch_limit") or DIRECTORY_MAX_FILES),
             "error": job.get("error"),
+            "batch_analysis": job.get("batch_analysis"),
+            "batch_applied": job.get("batch_applied"),
         }
 
     def _start_directory_job(self, directory: Path) -> Dict[str, Any]:
@@ -1187,6 +1250,8 @@ class VideoNormalizer(_PluginBase):
                 await asyncio.gather(
                     *(_worker(index, file_path) for index, file_path in enumerate(files))
                 )
+            job["_base_items"] = copy.deepcopy(job.get("items") or [])
+            job["batch_analysis"] = batch_mod.analyze_batch(job["_base_items"])
             job["state"] = "done"
             job["finished_at"] = time.time()
         except asyncio.CancelledError:
@@ -1272,6 +1337,8 @@ class VideoNormalizer(_PluginBase):
                     if isinstance(item, dict) and item.get("recognized"):
                         job["directory_recognition"] = item["recognized"]
                         break
+            job["_base_items"] = copy.deepcopy(job.get("items") or [])
+            job["batch_analysis"] = batch_mod.analyze_batch(job["_base_items"])
             job["state"] = "done"
             job["finished_at"] = time.time()
         except asyncio.CancelledError:
@@ -1663,6 +1730,417 @@ class VideoNormalizer(_PluginBase):
         except Exception as exc:
             logger.exception("VideoNormalizer /preview_selected 失败: %s", exc)
             return _fail("预览选中文件失败：%s" % exc)
+
+    async def api_tv_options(self, request: Request) -> Dict[str, Any]:
+        """读取 TMDB 电视剧详情：季列表、剧集组列表，以及所选剧集组内各季。"""
+        try:
+            try:
+                body = await request.json()
+            except Exception:
+                return _fail("请求体不是有效的 JSON")
+            if not isinstance(body, dict):
+                return _fail("请求体必须是 JSON 对象")
+            tmdb_id = _to_int(body.get("tmdb_id"))
+            if tmdb_id is None or tmdb_id <= 0:
+                return _fail("tmdb_id 必须是正整数")
+            episode_group_id = _as_text(body.get("episode_group_id"))
+            try:
+                from app.modules.themoviedb.tmdbapi import TmdbApi
+            except Exception as exc:
+                return _fail("TMDB 接口不可用：%s" % exc)
+            api = TmdbApi()
+            if getattr(api, "tv", None) is None:
+                return _fail("TMDB 接口未就绪")
+            try:
+                details = await api.tv.async_details(tv_id=tmdb_id) or {}
+            except Exception as exc:
+                logger.exception("VideoNormalizer /tv_options 查询详情失败: %s", exc)
+                return _fail("查询 TMDB 电视剧详情失败：%s" % exc)
+            if not isinstance(details, Mapping) or not details:
+                return _fail("未找到 TMDB 电视剧：%s" % tmdb_id)
+            try:
+                raw_groups = await api.tv.async_episode_groups(tmdb_id) or []
+            except Exception as exc:
+                logger.warning("VideoNormalizer /tv_options 查询剧集组失败: %s", exc)
+                raw_groups = []
+            groups: List[Dict[str, Any]] = []
+            for group in raw_groups:
+                if not isinstance(group, Mapping):
+                    continue
+                gid = _as_text(group.get("id"))
+                if not gid:
+                    continue
+                groups.append(
+                    {
+                        "id": gid,
+                        "name": _as_text(group.get("name")) or "未命名剧集组",
+                        "type": _as_text(group.get("type")),
+                        "group_count": _to_int(group.get("group_count")) or 0,
+                        "episode_count": _to_int(group.get("episode_count")) or 0,
+                        "description": _as_text(group.get("description")),
+                    }
+                )
+            seasons: List[Dict[str, Any]] = []
+            for season in details.get("seasons") or []:
+                if not isinstance(season, Mapping):
+                    continue
+                number = _to_int(season.get("season_number"))
+                if number is None:
+                    continue
+                seasons.append(
+                    {
+                        "season_number": number,
+                        "name": _as_text(season.get("name")),
+                        "episode_count": _to_int(season.get("episode_count")) or 0,
+                        "air_date": _as_text(season.get("air_date")) or None,
+                    }
+                )
+            seasons.sort(key=lambda row: int(row["season_number"]))
+            result: Dict[str, Any] = {
+                "tmdb_id": tmdb_id,
+                "title": _as_text(details.get("name"))
+                or _as_text(details.get("original_name")),
+                "original_name": _as_text(details.get("original_name")),
+                "first_air_date": _as_text(details.get("first_air_date")) or None,
+                "original_language": _as_text(details.get("original_language")),
+                "seasons": seasons,
+                "episode_groups": groups,
+            }
+            if episode_group_id:
+                if not any(group["id"] == episode_group_id for group in groups):
+                    return _fail("该 TMDB 电视剧没有剧集组：%s" % episode_group_id)
+                try:
+                    raw_group_seasons = (
+                        await api.tv.async_group_episodes(episode_group_id) or []
+                    )
+                except Exception as exc:
+                    logger.exception("VideoNormalizer /tv_options 查询组内季失败: %s", exc)
+                    return _fail("查询剧集组内季失败：%s" % exc)
+                group_seasons: List[Dict[str, Any]] = []
+                for raw_group in raw_group_seasons:
+                    if not isinstance(raw_group, Mapping):
+                        continue
+                    order = _to_int(raw_group.get("order"))
+                    if order is None:
+                        continue
+                    info = batch_mod.group_episode_map(raw_group)
+                    group_seasons.append(
+                        {
+                            "order": order,
+                            "name": _as_text(raw_group.get("name")) or "",
+                            "episode_count": int(info.get("episode_count") or 0),
+                            "default_season": batch_mod.default_output_season(raw_group),
+                        }
+                    )
+                group_seasons.sort(key=lambda row: int(row["order"]))
+                result["group_seasons"] = group_seasons
+            return _ok(result)
+        except ValueError as exc:
+            return _fail(str(exc))
+        except Exception as exc:
+            logger.exception("VideoNormalizer /tv_options 失败: %s", exc)
+            return _fail("读取 TMDB 电视剧选项失败：%s" % exc)
+
+    async def api_batch_apply(self, request: Request) -> Dict[str, Any]:
+        """按批次基准统一一批电视剧集的 TMDB、目标季集与共享原文件名信息。"""
+        try:
+            try:
+                body = await request.json()
+            except Exception:
+                return _fail("请求体不是有效的 JSON")
+            if not isinstance(body, dict):
+                return _fail("请求体必须是 JSON 对象")
+            job_id = _as_text(body.get("job_id"))
+            if not job_id:
+                return _fail("缺少 job_id")
+            job = self._jobs().get(job_id)
+            if not isinstance(job, dict):
+                return _fail("预览任务不存在或已过期，请重新预览")
+            if job.get("state") != "done":
+                return _fail("预览任务尚未完成，请等待全部文件预览结束后再应用批次")
+            base_items = job.get("_base_items")
+            if not isinstance(base_items, list) or not base_items:
+                return _fail("没有可应用的批次预览项，请重新预览")
+
+            tmdb_id = _to_int(body.get("tmdb_id"))
+            if tmdb_id is None or tmdb_id <= 0:
+                return _fail("请指定有效的 TMDB 电视剧 ID")
+            season = _to_int(body.get("season"))
+            if season is None or season < 0:
+                return _fail("请指定本批输出季号（非负整数）")
+            episode_group_id = _as_text(body.get("episode_group_id"))
+            group_season = _to_int(body.get("group_season"))
+
+            raw_shared = body.get("shared_provenance")
+            if raw_shared is None:
+                raw_shared = {}
+            if not isinstance(raw_shared, Mapping):
+                return _fail("shared_provenance 必须是对象")
+            normalized_shared = _normalise_recognition_overrides(raw_shared)
+            shared_prov: Dict[str, Any] = {}
+            for key in _BATCH_SHARED_PROVENANCE_KEYS:
+                if key in normalized_shared:
+                    shared_prov[key] = normalized_shared[key]
+
+            raw_shared_rec = body.get("shared_recognition")
+            if raw_shared_rec is None:
+                raw_shared_rec = {}
+            if not isinstance(raw_shared_rec, Mapping):
+                return _fail("shared_recognition 必须是对象")
+            normalized_shared_rec = _normalise_recognition_overrides(raw_shared_rec)
+            shared_rec: Dict[str, Any] = {}
+            for key in _BATCH_SHARED_RECOGNITION_KEYS:
+                if key in normalized_shared_rec:
+                    shared_rec[key] = normalized_shared_rec[key]
+
+            baseline_path = _as_text(body.get("baseline_path"))
+            baseline_item: Optional[Mapping[str, Any]] = None
+            for item in base_items:
+                if not isinstance(item, Mapping):
+                    continue
+                if baseline_path and _as_text(item.get("path")) == baseline_path:
+                    baseline_item = item
+                    break
+                if not baseline_path and baseline_item is None:
+                    baseline_item = item
+            if baseline_item is None:
+                return _fail("基准集路径不在本批文件中")
+
+            analysis = job.get("batch_analysis")
+            if not isinstance(analysis, Mapping):
+                analysis = batch_mod.analyze_batch(base_items)
+            confirm = bool(
+                body.get("confirm_cross_season")
+                or body.get("confirm_group_conflict")
+            )
+            if analysis.get("group_conflict") and not confirm:
+                data = self._job_public(job)
+                data["applied"] = False
+                data["requires_confirmation"] = True
+                data["batch_analysis"] = analysis
+                return _ok(data)
+
+            try:
+                from app.modules.themoviedb.tmdbapi import TmdbApi
+            except Exception as exc:
+                return _fail("TMDB 接口不可用：%s" % exc)
+            api = TmdbApi()
+            if getattr(api, "tv", None) is None:
+                return _fail("TMDB 接口未就绪")
+            candidate_spec = {
+                "media_source": "themoviedb",
+                "media_id": str(tmdb_id),
+                "type": "电视剧",
+            }
+            meta_path = Path(
+                _as_text(baseline_item.get("origin_path"))
+                or _as_text(baseline_item.get("path"))
+            )
+            meta = self._metainfo_for(meta_path)
+            try:
+                media = await self._recognize_candidate(meta, candidate_spec)
+            except Exception as exc:
+                logger.exception("VideoNormalizer 批次 TMDB 识别失败: %s", exc)
+                return _fail("按 TMDB ID 识别电视剧失败：%s" % exc)
+            if media is None:
+                return _fail("按 TMDB ID %s 未能识别到电视剧，请确认条目 ID" % tmdb_id)
+            series_rec = _recognized_dict(media, meta) or _blank_recognized()
+            series_type = _as_text(series_rec.get("type"))
+            if series_type and series_type != "电视剧":
+                return _fail(
+                    "TMDB ID %s 不是电视剧（识别类型：%s）" % (tmdb_id, series_type)
+                )
+            series_rec["type"] = "电视剧"
+            series_rec["tmdb_id"] = tmdb_id
+            series_rec["media_source"] = "themoviedb"
+            series_rec["media_id"] = str(tmdb_id)
+            if shared_rec:
+                _apply_recognition_overrides(series_rec, shared_rec)
+            series_rec["type"] = "电视剧"
+            series_rec["tmdb_id"] = tmdb_id
+            series_rec["media_source"] = "themoviedb"
+            series_rec["media_id"] = str(tmdb_id)
+
+            raw_group: Optional[Mapping[str, Any]] = None
+            if episode_group_id:
+                try:
+                    groups_meta = await api.tv.async_episode_groups(tmdb_id) or []
+                except Exception as exc:
+                    return _fail("验证 TMDB 剧集组失败：%s" % exc)
+                if not any(
+                    isinstance(group, Mapping)
+                    and _as_text(group.get("id")) == episode_group_id
+                    for group in groups_meta
+                ):
+                    return _fail("TMDB 条目 %s 没有剧集组 %s" % (tmdb_id, episode_group_id))
+                try:
+                    raw_groups = await api.tv.async_group_episodes(episode_group_id) or []
+                except Exception as exc:
+                    return _fail("读取剧集组详情失败：%s" % exc)
+                raw_group = batch_mod.select_group_season(
+                    raw_groups, group_season, season
+                )
+                if raw_group is None:
+                    return _fail("无法定位剧集组内对应季，请明确选择剧集组内的季")
+
+            new_items: List[Dict[str, Any]] = []
+            old_tokens: set = set()
+            for current_item in job.get("items") or []:
+                if isinstance(current_item, Mapping):
+                    old_token = _as_text(current_item.get("preview_token"))
+                    if old_token:
+                        old_tokens.add(old_token)
+            for base in base_items:
+                if not isinstance(base, Mapping):
+                    continue
+                item = copy.deepcopy(dict(base))
+                token_old = _as_text(item.get("preview_token"))
+                if token_old:
+                    old_tokens.add(token_old)
+
+                source_season, source_episode = batch_mod.source_episode(base)
+                map_error = ""
+                target_episode = source_episode
+                if raw_group is not None:
+                    target_episode, map_error = batch_mod.map_episode_to_group(
+                        raw_group, source_season, source_episode, season
+                    )
+                elif target_episode is None:
+                    map_error = "source_episode_missing"
+
+                rec = copy.deepcopy(series_rec)
+                if map_error:
+                    rec["season"] = season
+                    rec["episode"] = None
+                    rec["season_episode"] = ""
+                else:
+                    rec["season"] = season
+                    rec["episode"] = target_episode
+                    rec["season_episode"] = (
+                        naming_mod.format_episode(season, target_episode) or ""
+                    )
+
+                raw_prov = copy.deepcopy(base.get("provenance") or {})
+                if not isinstance(raw_prov, dict):
+                    raw_prov = {}
+                applied_prov = copy.deepcopy(raw_prov)
+                _apply_provenance_overrides(applied_prov, shared_prov)
+
+                origin_name = (
+                    _as_text(item.get("origin_name"))
+                    or _as_text(item.get("old_name"))
+                    or Path(_as_text(item.get("path"))).name
+                )
+                ext = Path(origin_name).suffix or _as_text(item.get("ext"))
+                built = naming_mod.build_preview(
+                    rec,
+                    probe=item.get("probe"),
+                    provenance=applied_prov,
+                    original_filename=origin_name,
+                    file_ext=ext,
+                )
+                new_name = _as_text(built.get("filename"))
+                fields = list(built.get("fields") or [])
+                _apply_batch_provenance_sources(fields, shared_prov)
+                _apply_manual_field_sources(fields, shared_rec)
+
+                item["recognized"] = rec
+                item["provenance"] = applied_prov
+                item["fields"] = fields
+                item["warnings"] = list(built.get("warnings") or [])
+                item["batch_source_season"] = source_season
+                item["batch_source_episode"] = source_episode
+                item["batch_target_season"] = season
+                item["batch_target_episode"] = target_episode
+                item["batch_applied"] = True
+                item["needs_review"] = False
+                item["batch_differences"] = []
+                item["applied_candidate"] = dict(candidate_spec)
+                batch_overrides: Dict[str, Any] = {}
+                batch_overrides.update(shared_rec)
+                batch_overrides.update(shared_prov)
+                batch_overrides["season"] = season
+                batch_overrides["episode"] = target_episode
+                item["applied_overrides"] = batch_overrides
+                item["correction_touched"] = True
+
+                map_message = ""
+                if map_error == "source_episode_missing":
+                    map_message = "无法从原文件名确定本集集号，请人工处理这一集"
+                elif map_error == "no_matching_group_episode":
+                    source_label = (
+                        f"S{source_season:02d}E{source_episode:02d}"
+                        if source_season is not None
+                        else f"E{source_episode:02d}"
+                    )
+                    map_message = (
+                        f"所选剧集组内找不到 {source_label} 对应集，"
+                        "请检查剧集组/输出季或分批处理"
+                    )
+
+                token = ""
+                if not new_name or "/" in new_name or "\\" in new_name or new_name in (".", ".."):
+                    item["status"] = "error"
+                    item["error"] = "未能生成规范文件名"
+                    item["preview_token"] = ""
+                elif map_message:
+                    item["new_name"] = new_name
+                    item["new_path"] = str(Path(_as_text(item["path"])).with_name(new_name))
+                    item["status"] = "error"
+                    item["error"] = map_message
+                    item["preview_token"] = ""
+                    item["warnings"].append(map_message)
+                else:
+                    item["new_name"] = new_name
+                    item["new_path"] = str(Path(_as_text(item["path"])).with_name(new_name))
+                    if new_name == _as_text(item.get("old_name")):
+                        item["status"] = "same"
+                    else:
+                        item["status"] = "ready"
+                    token = self._issue_preview_token(item, rec)
+                    item["preview_token"] = token
+
+                _annotate_field_comparisons(item, raw_prov)
+                if not map_message:
+                    diff = batch_mod.diff_batch_item(base, baseline_item)
+                    item["batch_differences"] = list(diff.get("differences") or [])
+                    item["needs_review"] = bool(
+                        diff.get("needs_review")
+                        and item.get("status") in ("ready", "same")
+                    )
+                new_items.append(item)
+
+            cache = self._cache()
+            for token in old_tokens:
+                cache.pop(token, None)
+            job["items"] = new_items
+            job["processed"] = len(new_items)
+            job["state"] = "done"
+            job["batch_analysis"] = analysis
+            job["batch_applied"] = {
+                "tmdb_id": tmdb_id,
+                "season": season,
+                "episode_group_id": episode_group_id or None,
+                "group_season": group_season if episode_group_id else None,
+                "baseline_path": _as_text(baseline_item.get("path")),
+                "shared_provenance": dict(shared_prov),
+                "shared_recognition": dict(shared_rec),
+                "confirmed_group_conflict": bool(
+                    analysis.get("group_conflict") and confirm
+                ),
+                "applied_at": _now_iso(),
+            }
+            if isinstance(series_rec, dict):
+                job["directory_recognition"] = dict(series_rec)
+            data = self._job_public(job)
+            data["applied"] = True
+            data["requires_confirmation"] = False
+            return _ok(data)
+        except ValueError as exc:
+            return _fail(str(exc))
+        except Exception as exc:
+            logger.exception("VideoNormalizer /batch_apply 失败: %s", exc)
+            return _fail("应用电视剧批次基准失败：%s" % exc)
 
     async def api_preview_job(self, id: str = "") -> Dict[str, Any]:
         """Return the current progress and partial results of a preview job."""
