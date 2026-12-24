@@ -1,6 +1,6 @@
 # VideoNormalizer 验证报告
 
-日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.6.1（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3–v0.5 与 v0.6 见文末）
+日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.7.3（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3–v0.7 见文末）
 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
@@ -347,3 +347,38 @@
   `python -m py_compile` 通过，Vue 联邦前端 `npm run build` 通过。
 - 部署 v0.6.1：MoviePilot `state=true, runtime_status=active, plugin_version=0.6.1`，remotes URL `?v=0.6.1`。
 - 临时目录 `_vn_batch_case` / `_vn_batch_conflict` 已删除；临时账号已删除；插件 reset 并恢复 `enabled=true`，当前 `/history` 为空；真实影视库未改动。
+
+## v0.7 文件管理界面复刻 MP（当前版本 v0.7.3）
+
+### 1. 实现内容
+
+- 外壳：页标题 + 标签改为「文件管理」「改名记录」；文件管理页标题右侧新增刷新图标；配置/空状态相关文案同步改为「文件管理」。
+- 文件管理器按 MoviePilot `FileBrowser/FileList/FileNavigator` 结构复刻：
+  - 面包屑：`本地`（存储入口，带下拉箭头/文件夹图标）+ `mdi-chevron-right` + 各路径段 + 右侧 `mdi-arrow-up-bold-outline` 返回上一级；点击「本地」展开绝对路径输入（保留任意可达路径能力）。
+  - 工具条：`目录树`（描边按钮 + 树图标）、搜索（放大镜 + 通配符占位 `筛选当前目录（支持 * ? 通配符）`）、`Aa` 大小写开关、`选择/完成选择`。
+  - 列表：图标 + 文件名 / 大小 / 修改时间 / 每行横向三点按钮；表头 文件名/大小/修改时间均可点击升降序，活动列显示箭头；行高 58px、分隔线、hover/active 圆角高亮、目录图标主题色。
+  - 目录树：桌面打开左侧 240px 懒加载侧栏，根节点 `本地`（home 图标），节点折叠箭头/加载旋转图标；当前路径自动展开并高亮，点子目录加载并导航。
+  - 首批显示 200 项，底部显示 `已显示 200 / 625 条 · 排序作用于当前目录` + 「加载更多」；再次点击变 400。
+  - 行三点菜单 Teleport 到 `.v-application`，只有一个动作「规范命名」：文件夹=递归预览该目录，媒体文件=单文件预览，非媒体文件置灰；不使用识别/刮削/整理/删除等其它 MP 动作。
+  - 选择模式：行首出现复选框（文件夹与媒体文件可勾，非媒体文件无复选框）；选择栏 `全选/取消全选`、`已选 N 项`、右侧「规范命名」；Shift 点击连续多选；普通模式点击文件夹名进入下一级、点击媒体文件名预览。
+  - 主题：新样式使用 `--mp-fg / --mp-muted-fg / --mp-list-row-divider / --mp-list-row-hover / --app-grouped-list-active-background / --v-theme-primary` 等宿主变量；深色、浅色主题自动跟随。图标使用宿主全局注册的 Vuetify `v-icon`（MDI SVG），与 MP 实际渲染一致。
+- 后端 `/preview_selected` 扩展：`paths` 可混合媒体文件与目录；目录递归收集媒体文件、忽略非媒体、合并去重、合计最多 500；空结果/超限返回中文提示。选择文件夹点规范命名生成 `mode=selection` 任务，`total` 为展开后的文件数。
+
+### 2. 真实浏览器验收（Playwright MCP，1440×900，深/浅主题）
+
+- 主题：深色下 `.vn-file-manager` 前景 `rgb(244,244,246)`、应用背景 `rgb(13,14,17)`、主色 `rgb(141,81,249)`；浅色前景 `rgb(24,24,27)`、背景 `rgb(242,242,247)`。两种主题下 SVG 图标均显示（首轮用 `.mdi` 字体时插件作用域不显示图标，v0.7.1 已改 `v-icon` 并复验）。
+- 导航：根 `/mnt/user/media` 显示 9 个文件夹；点击「影视库」行名称后面包屑到 `本地 > mnt > user > media > 影视库`，列出 `电视剧/电影`；右侧三点菜单只显示 `规范命名`，点该菜单打开单文件预览弹窗（龙珠Z-S01E01…）显示旧名→新名及字段明细；无改动磁盘。
+- 目录树：点击「目录树」打开侧栏，展开 `/` 及当前 `/mnt/user/media` 路径，当前节点 `media` active；点树节点可导航（点击根 `/media` 后路径变为 `本地 > media`）。
+- 路径输入 + 大目录：点「本地」展开输入，提交 `/mnt/user/media/影视库/电视剧/日本动画/龙珠Z(1989)/Season 1`；
+  行数 200、底部 `已显示 200 / 625 条 · 排序作用于当前目录`；点「加载更多」行数 400、底部 `已显示 400 / 625 条`。
+- 搜索：`*s01e01*` 默认忽略大小写匹配 3 项（jpg/nfo/strm）；点 `Aa` 改为区分大小写后 0 项并显示 `没有匹配“*s01e01*”的项目`；改 `*S01E01*` 再匹配 3 项。`?` 通配符 `*S01E0?*.strm` 匹配 9 项。
+- 排序：点「大小」表头首次 `aria-sort=ascending`，首行为最小 94 B 的 `.strm`；再次点击 `descending`，首行为最大 387 KB 的 `.jpg`。
+- 多选（媒体）：选择模式过滤后的 9 个 `.strm` 均有复选框；点第 1 行 `已选 1 项`，Shift 点第 3 行 `已选 3 项`、3 行 active、底部「规范命名」启用；文本选中为空（v0.7.2 加 `user-select:none` 修复 Shift 蓝色选区）；点「规范命名」打开 `已选择 3 个文件` 多选预览（v0.7.2 时标签，后续统一为 `已选择 N 项`）。
+- 多选（文件夹）：临时目录 `/mnt/user/media/_vn_ui_fmcase` 放 2 个 `.strm`；选择模式下 `/mnt/user/media` 的 10 行均有复选框，点临时文件夹行不进入目录（模拟 MP 勾选），`已选 1 项`；点「规范命名」打开 `已选择 1 项`、`共 2 项` 的多选预览，后端成功展开文件夹内 2 个媒体文件。文件夹行三点「规范命名」也能打开 `整目录递归 /mnt/user/media/_vn_ui_fmcase / 共 2 项`。
+- 截图：`screenshots/26-v07-filemanager-dark.png`、`27-v07-filemanager-light.png`、`28-v07-directory-tree.png`、`29-v07-row-menu.png`、`30-v07-select-folders.png`、`31-v07-select-media-range.png`。
+
+### 3. 自动化、部署与清理
+
+- 前端 `npm run build` 通过；后端 `py_compile` 通过；原有纯函数/桩测试 **224 passed**（文件管理为 UI + `/preview_selected` 目录展开逻辑，用真机 API/浏览器验证）。
+- 部署 v0.7.3：MoviePilot `state=true, runtime_status=active, plugin_version=0.7.3`，remotes URL `?v=0.7.3`。
+- 临时目录 `_vn_ui_fmcase` 已删除；临时账号已删除；插件已 reset 并恢复 `enabled=true`，当前 `/history` 为空；真实影视库文件未改动。

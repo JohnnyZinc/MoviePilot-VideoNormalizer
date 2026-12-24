@@ -4,7 +4,7 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## 特性（v0.6.1）
+## 特性（v0.7.3）
 
 - 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
 - `ffprobe` 读取真实技术参数：分辨率、视频编码、位深、HDR/DoVi、帧率、主音轨、声道、音轨数。
@@ -15,7 +15,14 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 - **内嵌字幕流列表**：`ffprobe` 读取 ASS / PGS / SRT 等字幕的编码、语言、标题、默认/强制/SDH 标记（外挂字幕文件除外）。
 - **字段明细五列对比**：字段 / 值 / 来源 / ffprobe 获得的值 / 原文件名推断获得的值；无候选时留空。
 - **大目录页面**：紧凑行 + 分页（20/50/100 条每页）+ 搜索 + 状态筛选 + 单条展开详情，最多扫描 500 个媒体文件。
-- **两个标签页（v0.4）**：「文件重命名」仿 MP 文件管理（面包屑、路径输入、目录列表、勾选多选、点击文件名弹预览）；「改名记录」仿 MP 媒体整理（搜索、分组、修改前后卡片、回滚、分页）。
+- **两个标签页（v0.4）**：「文件管理」的界面于 v0.7 对齐 MP 文件管理（深/浅主题、面包屑、目录树、通配符搜索、表头排序、选择模式、行菜单）；「改名记录」仿 MP 媒体整理（搜索、分组、修改前后卡片、回滚、分页）。
+- **文件管理复刻 MP（v0.7）**：
+  - 页头/面包屑/本地存储入口/返回上一级/刷新，样式使用 MoviePilot 主题变量与 Vuetify SVG 图标，深色和浅色主题自动跟随
+  - 「目录树」懒加载侧栏：根节点/当前路径自动展开/高亮，可展开子目录并点击导航
+  - 工具条：通配符筛选（`*` `?`）、`Aa` 大小写开关、排序（文件名/大小/修改时间）
+  - 「选择」进入多选：文件夹和媒体文件都可勾选、全选、Shift 连续选择；选中项「规范命名」，文件夹会递归展开其中媒体文件生成批次预览
+  - 每行右侧三点菜单与 MP 一致：本插件只保留唯一的「规范命名」动作；点击文件夹名进入下一级、点击媒体文件或菜单项打开预览
+  - 大目录首批显示 200 项，「加载更多」每次追加 200 项并显示已显示/总数；点击「本地」可展开绝对路径输入
 - **取消根目录白名单（v0.4）**：MoviePilot 容器内可达的所有绝对路径都可浏览/预览/改名，默认起点 `/mnt/user/media`。插件配置只保留启用开关。
 - **改名记录不设上限（v0.4）**：写入不再截断；记录页可按日期 / 作品 / 状态 / 不分组进行折叠分组。
 - **电影不输出季集（v0.4.3）**：即使文件名带 `S01E01`，只要 TMDB 最终类型是电影，字段明细和新文件名都不会出现季集。
@@ -59,6 +66,15 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 - [应用庆余年特别版：S01EXX → S00EXX，来源标为批次基准](docs/screenshots/24-v06-batch-group-mapped.png)
 - [跨季制作组不同：继续统一应用或改为分批规范](docs/screenshots/25-v06-cross-season-confirm.png)
 
+**v0.7 文件管理复刻：**
+
+- [文件管理（深色主题）：面包屑、工具条、表头排序、文件夹/文件图标与行菜单](docs/screenshots/26-v07-filemanager-dark.png)
+- [文件管理（浅色主题）](docs/screenshots/27-v07-filemanager-light.png)
+- [目录树懒加载侧栏：当前路径自动展开并高亮](docs/screenshots/28-v07-directory-tree.png)
+- [行右侧三点菜单只保留「规范命名」](docs/screenshots/29-v07-row-menu.png)
+- [选择模式：文件夹可勾选/全选，选中后规范命名递归展开](docs/screenshots/30-v07-select-folders.png)
+- [选择模式：媒体文件 Shift 连续多选与通配符过滤](docs/screenshots/31-v07-select-media-range.png)
+
 **v0.3 功能：**
 
 - [任务进度条](docs/screenshots/09-job-progress.png)
@@ -98,5 +114,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 224 个纯函数 / 桩测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=0.6.1）
+package.v3.json               # V3 插件市场索引（version=0.7.3）
 ```
