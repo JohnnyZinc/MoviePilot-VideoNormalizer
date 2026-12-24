@@ -1,0 +1,165 @@
+"""v0.5 人工纠错纯逻辑测试（用最小 MoviePilot 桩隔离插件 __init__）。"""
+
+from __future__ import annotations
+
+import importlib.util
+import logging
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[3]
+_PLUGIN_DIR = _ROOT / "plugins.v3" / "videonormalizer"
+
+
+def _load_plugin_module():
+    """只执行插件模块里的纯 helper，不连接真实 MoviePilot / 文件系统。"""
+
+    def ensure(name: str, **attrs):
+        if name in sys.modules:
+            mod = sys.modules[name]
+        else:
+            mod = types.ModuleType(name)
+            sys.modules[name] = mod
+        for key, value in attrs.items():
+            if not hasattr(mod, key):
+                setattr(mod, key, value)
+        return mod
+
+    ensure("app")
+    ensure("app.chain")
+    ensure("app.chain.media", MediaChain=type("MediaChain", (), {}))
+    ensure("app.schemas")
+
+    class MediaSource:
+        THEMOVIEDB = "themoviedb"
+
+    class MediaType:
+        MOVIE = "电影"
+        TV = "电视剧"
+
+    ensure("app.schemas.types", MediaSource=MediaSource, MediaType=MediaType)
+    ensure("app.sdk")
+
+    class MetaInfoPath:
+        def __init__(self, path):
+            self.path = path
+
+    ensure(
+        "app.sdk.media",
+        MediaInfo=type("MediaInfo", (), {}),
+        MetaInfoPath=MetaInfoPath,
+    )
+    ensure("app.sdk.plugin", _PluginBase=type("_PluginBase", (), {}))
+    ensure("app.sdk.logging", logger=logging.getLogger("videonormalizer-test"))
+
+    pkg_name = "_videonormalizer_v05_test"
+    if pkg_name in sys.modules:
+        return sys.modules[pkg_name]
+    pkg = types.ModuleType(pkg_name)
+    pkg.__path__ = [str(_PLUGIN_DIR)]
+    sys.modules[pkg_name] = pkg
+    spec = importlib.util.spec_from_file_location(
+        pkg_name,
+        _PLUGIN_DIR / "__init__.py",
+        submodule_search_locations=[str(_PLUGIN_DIR)],
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[pkg_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+plugin = _load_plugin_module()
+
+
+def test_candidate_spec_normalises_tmdb_id_and_type():
+    spec = plugin._normalise_candidate_spec({"tmdb_id": 226145, "type": "movie"})
+    assert spec == {"media_source": "themoviedb", "media_id": "226145", "type": "电影"}
+    tv = plugin._normalise_candidate_spec(
+        {"media_source": "themoviedb", "media_id": "119100", "type": "tv"}
+    )
+    assert tv == {"media_source": "themoviedb", "media_id": "119100", "type": "电视剧"}
+    assert plugin._normalise_candidate_spec({}) is None
+    with pytest.raises(ValueError):
+        plugin._normalise_candidate_spec({"media_source": "themoviedb"})
+
+
+def test_manual_overrides_normalise_and_movie_clears_episode():
+    rec = plugin._blank_recognized()
+    rec.update(
+        {
+            "title": "自动标题",
+            "original_title": "自动原始标题",
+            "year": "2020",
+            "type": "电视剧",
+            "season": 1,
+            "episode": 1,
+            "season_episode": "S01E01",
+        }
+    )
+    overrides = plugin._normalise_recognition_overrides(
+        {
+            "title": " 手动标题 ",
+            "original_title": "手动原始标题",
+            "en_title": "Manual Title",
+            "original_language": "zh",
+            "year": 2021,
+            "type": "电影",
+            "season": "",
+            "episode": "",
+        }
+    )
+    assert overrides["title"] == "手动标题"
+    assert overrides["year"] == "2021"
+    assert overrides["season"] is None
+    assert overrides["episode"] is None
+
+    plugin._apply_recognition_overrides(rec, overrides)
+    assert rec["title"] == "手动标题"
+    assert rec["year"] == "2021"
+    assert rec["type"] == "电影"
+    assert rec["season"] is None
+    assert rec["episode"] is None
+    assert rec["season_episode"] == ""
+
+
+def test_manual_tv_episode_is_recomputed_and_validated():
+    rec = plugin._blank_recognized()
+    rec.update({"type": "电视剧"})
+    overrides = plugin._normalise_recognition_overrides(
+        {"season": "1", "episode": "2"}
+    )
+    plugin._apply_recognition_overrides(rec, overrides)
+    assert rec["season_episode"] == "S01E02"
+
+    with pytest.raises(ValueError):
+        plugin._normalise_recognition_overrides({"season": "-1"})
+    with pytest.raises(ValueError):
+        plugin._normalise_recognition_overrides({"type": "未知类型"})
+    with pytest.raises(ValueError):
+        plugin._normalise_recognition_overrides({"episode": "abc"})
+
+
+def test_manual_field_sources_only_mark_overridden_nonempty_fields():
+    fields = [
+        {"key": "main_title", "value": "手动标题", "source": "TMDB"},
+        {"key": "year", "value": "2021", "source": "TMDB"},
+        {"key": "resolution", "value": "1080p", "source": "ffprobe"},
+        {"key": "episode", "value": "", "source": ""},
+    ]
+    plugin._apply_manual_field_sources(fields, {"title": "手动标题", "year": "2021"})
+    by_key = {field["key"]: field for field in fields}
+    assert by_key["main_title"]["source"] == plugin.MANUAL_SOURCE
+    assert by_key["year"]["source"] == plugin.MANUAL_SOURCE
+    assert by_key["resolution"]["source"] == "ffprobe"
+    assert by_key["episode"]["source"] == ""
+
+
+def test_correction_snapshot_is_omitted_when_empty():
+    assert plugin._make_correction(None, {}) is None
+    candidate = {"media_source": "themoviedb", "media_id": "25676", "type": "电影"}
+    assert plugin._make_correction(candidate, {}) == {"candidate": candidate}
+    assert plugin._make_correction(None, {"year": "2007"}) == {"overrides": {"year": "2007"}}

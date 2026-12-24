@@ -45,6 +45,8 @@ from . import provenance as provenance_mod
 __all__ = ["VideoNormalizer"]
 
 HISTORY_KEY = "video_normalizer_history"
+LINEAGE_KEY = "video_normalizer_lineages"
+MANUAL_SOURCE = "手动修正"
 DEFAULT_START_PATH = "/mnt/user/media"
 BROWSE_MAX_ENTRIES = 1000
 PREVIEW_TTL_SECONDS = 1800
@@ -506,6 +508,157 @@ def _candidate_dict(candidate: Any) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# 文件谱系与人工修正
+# ---------------------------------------------------------------------------
+
+_RECOGNITION_TEXT_KEYS = ("title", "original_title", "en_title", "original_language", "year")
+_MANUAL_SOURCE_FIELD_KEYS = {
+    "main_title": {"title", "original_title", "en_title", "original_language"},
+    "second_title": {"title", "original_title", "en_title", "original_language"},
+    "year": {"year"},
+    "episode": {"season", "episode", "type"},
+}
+
+
+def _normalise_candidate_spec(raw: Any) -> Optional[Dict[str, str]]:
+    """把 candidate 规整成可持久化的精简规格；空值返回 None。"""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("candidate 必须是对象或 null")
+    if not raw:
+        return None
+    source = _as_text(raw.get("media_source") or raw.get("mediaSource") or "themoviedb")
+    raw_id = raw.get("media_id")
+    if raw_id in (None, ""):
+        raw_id = raw.get("mediaId")
+    if raw_id in (None, ""):
+        raw_id = raw.get("tmdb_id") if raw.get("tmdb_id") not in (None, "") else raw.get("tmdbId")
+    if raw_id in (None, ""):
+        raw_id = raw.get("id")
+    media_id = _as_text(raw_id)
+    if not source or not media_id:
+        raise ValueError("candidate 缺少 media_source 或 media_id")
+    out: Dict[str, str] = {"media_source": source, "media_id": media_id}
+    type_raw = raw.get("type") if raw.get("type") not in (None, "") else raw.get("media_type")
+    if type_raw in (None, ""):
+        type_raw = raw.get("mtype")
+    if type_raw not in (None, ""):
+        label = _media_type_label(type_raw)
+        if label in ("电影", "电视剧"):
+            out["type"] = label
+    return out
+
+
+def _normalise_recognition_overrides(raw: Any) -> Dict[str, Any]:
+    """校验并规整人工编辑的识别字段；只接受一次性识别字段。"""
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise ValueError("overrides 必须是对象")
+    out: Dict[str, Any] = {}
+    for key in _RECOGNITION_TEXT_KEYS:
+        if key in raw:
+            out[key] = _as_text(raw.get(key))
+    if "type" in raw:
+        type_raw = raw.get("type")
+        if type_raw in (None, "") or not _as_text(type_raw):
+            out["type"] = ""
+        else:
+            label = _media_type_label(type_raw)
+            if label not in ("电影", "电视剧"):
+                raise ValueError("类型只能填写「电影」或「电视剧」")
+            out["type"] = label
+    for key in ("season", "episode"):
+        if key not in raw:
+            continue
+        value = raw.get(key)
+        if value is None or _as_text(value) == "":
+            out[key] = None
+            continue
+        if isinstance(value, bool):
+            raise ValueError("季/集必须是非负整数")
+        try:
+            number = int(str(value).strip())
+        except (TypeError, ValueError):
+            raise ValueError("季/集必须是非负整数")
+        if number < 0:
+            raise ValueError("季/集必须是非负整数")
+        out[key] = number
+    return out
+
+
+def _make_correction(
+    candidate: Optional[Dict[str, str]], overrides: Optional[Mapping[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    out: Dict[str, Any] = {}
+    if candidate:
+        out["candidate"] = dict(candidate)
+    if overrides:
+        out["overrides"] = dict(overrides)
+    return out or None
+
+
+def _blank_recognized() -> Dict[str, Any]:
+    return {
+        "title": "",
+        "en_title": "",
+        "original_title": "",
+        "original_language": "",
+        "year": "",
+        "type": "",
+        "tmdb_id": None,
+        "imdb_id": None,
+        "media_source": None,
+        "media_id": None,
+        "season": None,
+        "episode": None,
+        "season_episode": "",
+        "poster_path": "",
+        "overview": "",
+    }
+
+
+def _apply_recognition_overrides(
+    recognized: Dict[str, Any], overrides: Mapping[str, Any]
+) -> None:
+    """把人工字段覆盖到 recognized；季/集与电影规则和自动识别保持一致。"""
+    for key in _RECOGNITION_TEXT_KEYS:
+        if key in overrides:
+            recognized[key] = overrides[key]
+    if "type" in overrides:
+        recognized["type"] = overrides["type"]
+    for key in ("season", "episode"):
+        if key in overrides:
+            recognized[key] = overrides[key]
+
+    if recognized.get("type") == "电影":
+        recognized["season"] = None
+        recognized["episode"] = None
+        recognized["season_episode"] = ""
+    elif any(key in overrides for key in ("season", "episode", "type")):
+        recognized["season_episode"] = naming_mod.format_episode(
+            recognized.get("season"), recognized.get("episode")
+        ) or ""
+
+
+def _apply_manual_field_sources(
+    fields: Any, overrides: Mapping[str, Any]
+) -> None:
+    if not isinstance(fields, list) or not overrides:
+        return
+    keys = set(overrides)
+    for field in fields:
+        if not isinstance(field, dict):
+            continue
+        if not _as_text(field.get("value")):
+            continue
+        field_key = _as_text(field.get("key"))
+        if _MANUAL_SOURCE_FIELD_KEYS.get(field_key, set()) & keys:
+            field["source"] = MANUAL_SOURCE
+
+
+# ---------------------------------------------------------------------------
 # 插件主类
 # ---------------------------------------------------------------------------
 
@@ -519,7 +672,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "0.4.4"
+    plugin_version = "0.5.2"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -789,6 +942,12 @@ class VideoNormalizer(_PluginBase):
             "year": recognized.get("year") or "",
             "media_type": recognized.get("type") or "",
             "warnings": list(item.get("warnings") or []),
+            "lineage_id": item.get("lineage_id"),
+            "origin_path": item.get("origin_path"),
+            "origin_name": item.get("origin_name"),
+            "applied_candidate": item.get("applied_candidate"),
+            "applied_overrides": dict(item.get("applied_overrides") or {}),
+            "correction_touched": bool(item.get("correction_touched")),
         }
         self._prune_preview_cache()
         return token
@@ -1148,6 +1307,9 @@ class VideoNormalizer(_PluginBase):
         probe_enabled: bool,
         candidate: Optional[Mapping] = None,
         fallback_media: Any = None,
+        overrides: Optional[Mapping[str, Any]] = None,
+        overrides_provided: bool = False,
+        reset_correction: bool = False,
     ) -> Dict[str, Any]:
         old_name = path.name
         ext = path.suffix
@@ -1168,27 +1330,81 @@ class VideoNormalizer(_PluginBase):
             "fields": [],
             "preview_token": "",
             "candidates": [],
+            "origin_path": str(path),
+            "origin_name": old_name,
+            "origin_directory": str(path.parent),
+            "lineage_id": None,
+            "lineage_rename_count": 0,
+            "origin_is_current": True,
+            "applied_candidate": None,
+            "applied_overrides": {},
+            "correction_touched": False,
         }
 
         try:
+            # 插件自己改名过的文件：识别、provenance、字段比较都以谱系最初的文件路径为准；
+            # probe 和实际 rename 仍用当前真实文件。
+            lineage = self._find_lineage_for_path(path)
+            basis_path = path
+            origin_name = old_name
+            if isinstance(lineage, dict):
+                stored_origin = _as_text(lineage.get("origin_path"))
+                stored_origin_name = _as_text(lineage.get("origin_name"))
+                if stored_origin and stored_origin_name:
+                    basis_path = Path(stored_origin)
+                    origin_name = stored_origin_name
+                item["lineage_id"] = lineage.get("id")
+                item["lineage_rename_count"] = int(lineage.get("rename_count") or 0)
+                item["origin_is_current"] = False
+            item["origin_path"] = str(basis_path)
+            item["origin_name"] = origin_name
+            item["origin_directory"] = str(basis_path.parent)
+
+            persisted = lineage.get("correction") if isinstance(lineage, dict) else None
+            if not isinstance(persisted, Mapping):
+                persisted = {}
+            explicit_candidate = candidate if candidate else None
+            if reset_correction:
+                candidate_spec = (
+                    _normalise_candidate_spec(explicit_candidate) if explicit_candidate else None
+                )
+                overrides_spec = _normalise_recognition_overrides(overrides) if overrides_provided else {}
+            else:
+                if explicit_candidate:
+                    candidate_spec = _normalise_candidate_spec(explicit_candidate)
+                elif persisted.get("candidate"):
+                    candidate_spec = _normalise_candidate_spec(persisted.get("candidate"))
+                else:
+                    candidate_spec = None
+                if overrides_provided:
+                    overrides_spec = _normalise_recognition_overrides(overrides)
+                else:
+                    overrides_spec = _normalise_recognition_overrides(persisted.get("overrides") or {})
+            correction_touched = bool(
+                reset_correction or explicit_candidate is not None or overrides_provided
+            )
+            item["applied_candidate"] = candidate_spec
+            item["applied_overrides"] = dict(overrides_spec)
+            item["correction_touched"] = correction_touched
+
             if probe_enabled:
                 probe_result = await asyncio.to_thread(probe_mod.probe_media, str(path))
             else:
                 probe_result = dict(BATCH_PROBE_PLACEHOLDER)
             item["probe"] = probe_result
-            provenance = provenance_mod.parse_provenance(str(path))
+            provenance = provenance_mod.parse_provenance(str(basis_path))
             item["provenance"] = provenance
 
             ctx = await MediaChain().async_recognize_by_path(
-                str(path), obtain_images=False
+                str(basis_path), obtain_images=False
             )
             media = _get(ctx, "media_info")
             meta = _get(ctx, "meta_info")
             if meta is None:
-                meta = self._metainfo_for(path)
+                meta = self._metainfo_for(basis_path)
 
-            if candidate is not None:
-                media = await self._recognize_candidate(meta, candidate)
+            if candidate_spec is not None:
+                media = await self._recognize_candidate(meta, candidate_spec)
 
             if media is None and fallback_media is not None:
                 media = fallback_media
@@ -1212,23 +1428,36 @@ class VideoNormalizer(_PluginBase):
                     item["probe"] = fallback_probe
 
             if media is None:
-                item["status"] = "unrecognized"
-                item["warnings"].append("未识别到媒体信息，可使用候选搜索或传入 candidate 重试")
-                return item
+                can_manual = any(
+                    _as_text(overrides_spec.get(key)) for key in ("title", "original_title", "en_title")
+                )
+                if can_manual:
+                    recognized = _blank_recognized()
+                    _apply_recognition_overrides(recognized, overrides_spec)
+                    item["recognized"] = recognized
+                else:
+                    item["status"] = "unrecognized"
+                    item["warnings"].append("未识别到媒体信息，可使用候选搜索、输入 TMDB ID 或人工编辑识别字段重试")
+                    return item
+            else:
+                recognized = _recognized_dict(media, meta)
+                if not isinstance(recognized, dict):
+                    recognized = _blank_recognized()
+                _apply_recognition_overrides(recognized, overrides_spec)
+                item["recognized"] = recognized
 
-            recognized = _recognized_dict(media, meta)
-            item["recognized"] = recognized
-
+            origin_ext = Path(origin_name).suffix or path.suffix
             built = naming_mod.build_preview(
                 recognized,
                 probe=probe_result,
                 provenance=provenance,
-                original_filename=path.name,
-                file_ext=path.suffix,
+                original_filename=origin_name,
+                file_ext=origin_ext,
             )
             new_name = _as_text(built.get("filename"))
             item["fields"] = list(built.get("fields") or [])
             item["warnings"] = list(built.get("warnings") or [])
+            _apply_manual_field_sources(item["fields"], overrides_spec)
             _annotate_field_comparisons(item)
             if not probe_enabled and probe_result.get("_from_filename"):
                 for field in item["fields"]:
@@ -1251,6 +1480,8 @@ class VideoNormalizer(_PluginBase):
             item["new_path"] = str(path.with_name(new_name))
             if new_name == old_name:
                 item["status"] = "same"
+                # 同名也可能是用户想手动改成别的名字，因此同样签发 token。
+                item["preview_token"] = self._issue_preview_token(item, recognized)
             else:
                 item["status"] = "ready"
                 item["preview_token"] = self._issue_preview_token(item, recognized)
@@ -1301,17 +1532,22 @@ class VideoNormalizer(_PluginBase):
                 return _fail("candidate 必须是对象或 null")
             if isinstance(candidate, dict) and not candidate:
                 candidate = None
+            overrides_raw = body.get("overrides")
+            overrides_provided = "overrides" in body and overrides_raw is not None
+            if overrides_provided and not isinstance(overrides_raw, dict):
+                return _fail("overrides 必须是对象或 null")
+            reset_correction = bool(body.get("reset_correction"))
 
             if not raw_path:
                 return _fail("缺少 path")
 
             target = self._resolve_allowed(raw_path)
             if not target.exists():
-                return _fail("路径不存在：%s" % target)
+                return _fail("路径不存在（可能已被外部移动、删除或重命名）：%s" % target)
 
             if target.is_dir():
-                if candidate is not None:
-                    return _fail("candidate 只支持单文件预览，不能用于目录")
+                if candidate is not None or overrides_provided or reset_correction:
+                    return _fail("候选与人工修正只支持单文件预览，不能用于目录")
                 data = self._start_directory_job(target)
                 return _ok(data)
 
@@ -1321,7 +1557,12 @@ class VideoNormalizer(_PluginBase):
                 return _fail("不是受支持的媒体文件：%s" % target.name)
 
             item = await self._preview_one(
-                target, probe_enabled=True, candidate=candidate
+                target,
+                probe_enabled=True,
+                candidate=candidate,
+                overrides=overrides_raw if overrides_provided else None,
+                overrides_provided=overrides_provided,
+                reset_correction=reset_correction,
             )
             data = {
                 "mode": "file",
@@ -1445,6 +1686,39 @@ class VideoNormalizer(_PluginBase):
     # 历史读写 / 回滚
     # ------------------------------------------------------------------
 
+    def _load_lineages(self) -> List[Dict[str, Any]]:
+        try:
+            raw = self.get_data(LINEAGE_KEY)
+        except Exception:
+            return []
+        if raw is None:
+            return []
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except Exception:
+                return []
+        if not isinstance(raw, list):
+            return []
+        return [dict(item) for item in raw if isinstance(item, dict)]
+
+    def _save_lineages(self, lineages: List[Dict[str, Any]]) -> None:
+        self.save_data(LINEAGE_KEY, lineages)
+
+    def _find_lineage_for_path(self, path: Path) -> Optional[Dict[str, Any]]:
+        try:
+            key = str(path.resolve())
+        except Exception:
+            key = str(path)
+        matches = [
+            lineage
+            for lineage in self._load_lineages()
+            if _as_text(lineage.get("current_path")) == key
+        ]
+        if not matches:
+            return None
+        return dict(max(matches, key=lambda item: _as_text(item.get("updated_at"))))
+
     def _load_history(self) -> List[Dict[str, Any]]:
         try:
             raw = self.get_data(HISTORY_KEY)
@@ -1526,9 +1800,20 @@ class VideoNormalizer(_PluginBase):
             if old_name != record.get("old_name"):
                 return _fail("文件名已发生变化，与预览记录不一致，请重新预览")
 
-            new_name = _as_text(record.get("new_name"))
-            if not new_name or "/" in new_name or "\\" in new_name or new_name in (".", ".."):
-                return _fail("预览记录中的新文件名非法")
+            manual_name = "new_name" in body and body.get("new_name") is not None
+            if manual_name:
+                raw_new_name = body.get("new_name")
+                if not isinstance(raw_new_name, str):
+                    return _fail("手动新文件名必须是字符串")
+                new_name = raw_new_name.strip()
+                if not new_name or "/" in new_name or "\\" in new_name or "\x00" in new_name or new_name in (".", ".."):
+                    return _fail("手动新文件名非法")
+                if current.suffix and not new_name.lower().endswith(current.suffix.lower()):
+                    return _fail("手动新文件名必须保留原扩展名：%s" % current.suffix)
+            else:
+                new_name = _as_text(record.get("new_name"))
+                if not new_name or "/" in new_name or "\\" in new_name or new_name in (".", ".."):
+                    return _fail("预览记录中的新文件名非法")
 
             try:
                 new_target = self._resolve_allowed(str(current.with_name(new_name)))
@@ -1559,13 +1844,87 @@ class VideoNormalizer(_PluginBase):
                 return _fail("重命名失败：%s" % exc)
 
             records = self._load_history()
+            now = _now_iso()
+            lineages = self._load_lineages()
+            matches = [
+                i
+                for i, lineage in enumerate(lineages)
+                if _as_text(lineage.get("current_path")) == str(current)
+            ]
+            lineage_index: Optional[int] = None
+            if matches:
+                lineage_index = max(
+                    matches,
+                    key=lambda i: _as_text(lineages[i].get("updated_at")),
+                )
+            lineage_created = lineage_index is None
+            if lineage_index is not None:
+                lineage = dict(lineages[lineage_index])
+                lineage["current_path"] = str(new_target)
+                lineage["current_name"] = new_name
+                lineage["updated_at"] = now
+                lineage["rename_count"] = int(lineage.get("rename_count") or 0) + 1
+                if bool(record.get("correction_touched")):
+                    correction_after = _make_correction(
+                        record.get("applied_candidate"),
+                        record.get("applied_overrides") or {},
+                    )
+                    if correction_after:
+                        lineage["correction"] = correction_after
+                    else:
+                        lineage.pop("correction", None)
+                elif not lineage.get("correction"):
+                    lineage.pop("correction", None)
+                lineages[lineage_index] = lineage
+            else:
+                lineage = {
+                    "id": uuid.uuid4().hex,
+                    "origin_path": str(current),
+                    "origin_name": old_name,
+                    "origin_directory": str(current.parent),
+                    "current_path": str(new_target),
+                    "current_name": new_name,
+                    "created_at": now,
+                    "updated_at": now,
+                    "rename_count": 1,
+                }
+                correction_after = _make_correction(
+                    record.get("applied_candidate"),
+                    record.get("applied_overrides") or {},
+                )
+                if correction_after:
+                    lineage["correction"] = correction_after
+                lineages.append(lineage)
+                lineage_index = len(lineages) - 1
+
+            # 重新规范同一个文件时更新原记录为「最初 A → 最新 C」，不留中间 B 的历史。
+            history_index: Optional[int] = None
+            if not lineage_created:
+                linked_id = _as_text(lineage.get("record_id"))
+                if linked_id:
+                    for i, item in enumerate(records):
+                        if _as_text(item.get("id")) == linked_id:
+                            history_index = i
+                            break
+                if history_index is None:
+                    for i, item in enumerate(records):
+                        if _as_text(item.get("lineage_id")) == _as_text(lineage.get("id")):
+                            history_index = i
+                            break
+
+            updated_existing = history_index is not None
+            entry_id = (
+                _as_text(records[history_index].get("id"))
+                if history_index is not None
+                else uuid.uuid4().hex
+            )
             new_record: Dict[str, Any] = {
-                "id": uuid.uuid4().hex,
-                "ts": _now_iso(),
-                "original_path": str(current),
+                "id": entry_id,
+                "ts": now,
+                "original_path": lineage["origin_path"],
                 "new_path": str(new_target),
-                "original_name": old_name,
-                "old_name": old_name,
+                "original_name": lineage["origin_name"],
+                "old_name": lineage["origin_name"],
                 "new_name": new_name,
                 "title": record.get("title") or "",
                 "tmdb_id": record.get("tmdb_id"),
@@ -1577,16 +1936,31 @@ class VideoNormalizer(_PluginBase):
                 "status": "completed",
                 "undone_at": None,
                 "warnings": list(record.get("warnings") or []),
+                "lineage_id": lineage["id"],
+                "origin_path": lineage["origin_path"],
+                "origin_name": lineage["origin_name"],
+                "origin_directory": lineage["origin_directory"],
+                "lineage_step": 1,
             }
+            if updated_existing:
+                records[history_index] = new_record
+            else:
+                records.insert(0, new_record)
+            lineage["record_id"] = entry_id
+            lineages[lineage_index] = lineage
             try:
-                self._save_history([new_record] + records)
+                self._save_history(records)
+                try:
+                    self._save_lineages(lineages)
+                except Exception:
+                    raise
             except Exception as exc:
                 try:
                     new_target.rename(current)
                 except Exception:
                     pass
-                logger.exception("VideoNormalizer 写历史失败，已尝试回退: %s", exc)
-                return _fail("写入历史失败，已尝试回退改名：%s" % exc)
+                logger.exception("VideoNormalizer 写历史/谱系失败，已尝试回退: %s", exc)
+                return _fail("写入历史或文件谱系失败，已尝试回退改名：%s" % exc)
 
             cache.pop(token, None)
             return _ok(
@@ -1595,6 +1969,10 @@ class VideoNormalizer(_PluginBase):
                     "original_path": new_record["original_path"],
                     "new_path": new_record["new_path"],
                     "new_name": new_record["new_name"],
+                    "lineage_id": new_record["lineage_id"],
+                    "origin_path": new_record["origin_path"],
+                    "origin_name": new_record["origin_name"],
+                    "updated": updated_existing,
                 }
             )
         except Exception as exc:
@@ -1657,18 +2035,63 @@ class VideoNormalizer(_PluginBase):
             except OSError as exc:
                 return _fail("回滚失败：%s" % exc)
 
+            history_before = [dict(item) for item in records]
+            lineages = self._load_lineages()
+            lineage_index: Optional[int] = None
+            lineage_id = _as_text(record.get("lineage_id"))
+            if lineage_id:
+                for i, lineage in enumerate(lineages):
+                    if _as_text(lineage.get("id")) == lineage_id:
+                        lineage_index = i
+                        break
+            if lineage_index is None:
+                for i, lineage in enumerate(lineages):
+                    if _as_text(lineage.get("current_path")) == str(new_path):
+                        lineage_index = i
+                        break
+            if lineage_index is not None:
+                lineage = dict(lineages[lineage_index])
+                origin_path_text = _as_text(
+                    lineage.get("origin_path") or record.get("origin_path")
+                )
+                if str(original_path) == origin_path_text:
+                    # 已回滚到插件第一次接手时的最初文件，移除谱系；历史记录保留。
+                    lineages.pop(lineage_index)
+                else:
+                    lineage["current_path"] = str(original_path)
+                    lineage["current_name"] = original_path.name
+                    lineage["updated_at"] = _now_iso()
+                    lineage["rename_count"] = max(
+                        1, int(lineage.get("rename_count") or 1) - 1
+                    )
+                    if "lineage_correction_before" in record:
+                        before = record.get("lineage_correction_before")
+                        if isinstance(before, Mapping):
+                            lineage["correction"] = dict(before)
+                        else:
+                            lineage.pop("correction", None)
+                    lineages[lineage_index] = lineage
+
             record["status"] = "undone"
             record["undone_at"] = _now_iso()
             records[index] = record
             try:
                 self._save_history(records)
+                try:
+                    self._save_lineages(lineages)
+                except Exception:
+                    try:
+                        self._save_history(history_before)
+                    except Exception:
+                        logger.exception("VideoNormalizer 回滚恢复历史失败")
+                    raise
             except Exception as exc:
                 try:
                     original_path.rename(new_path)
                 except Exception:
                     pass
-                logger.exception("VideoNormalizer 回滚写历史失败，已尝试恢复: %s", exc)
-                return _fail("回滚后写历史失败，已尝试恢复：%s" % exc)
+                logger.exception("VideoNormalizer 回滚写历史/谱系失败，已尝试恢复: %s", exc)
+                return _fail("回滚后写历史或谱系失败，已尝试恢复：%s" % exc)
 
             return _ok(record)
         except Exception as exc:
