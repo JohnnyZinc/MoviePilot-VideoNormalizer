@@ -743,3 +743,15 @@ def test_release_audio_label_preserves_probe(codec, label):
     assert f".{label}.5.1.Atmos" in name and f".{label}.5.1.Atmos" in folder
     assert next(f["value"] for f in preview["fields"] if f["key"] == "audio_codec") == label
     assert probe["audio_codec"] == codec
+
+
+def test_folder_uses_most_frequent_complete_profile():
+    def episode(number, spec):
+        return _preview_item(f"Series.S04E{number:02}.{spec}.mkv",
+                             dict(type="电视剧", season=4, episode=number))
+    odd = episode(1, "1080p.H264.24fps.AAC")
+    common = "2160p.H265.25fps.DDP"
+    items = [odd, episode(2, common), episode(3, common), episode(4, "2160p.H264.24fps.AAC")]
+    assert naming.build_folder_name_for_items(items)["name"] == "Series.S04." + common
+    assert "1080p.H264.24fps" in odd["new_name"]
+    assert naming.build_folder_name_for_items(items[:2])["name"] == "Series.S04.1080p.H264.24fps.AAC"

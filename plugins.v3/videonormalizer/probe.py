@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -225,32 +226,31 @@ def extract_strm_url(path: str | Path) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _parse_frame_rate(rate: Any) -> int | None:
-    """Convert an ffprobe rate string to a rounded integer fps."""
+def _frame_rate(rate: Any) -> Fraction | None:
+    try:
+        value = Fraction(str(rate).strip())
+    except (ValueError, ZeroDivisionError):
+        return None
+    return value if value > 0 else None
 
-    if not rate:
-        return None
-    text = str(rate).strip()
-    if text in ("0/0", "N/A", "nan"):
-        return None
-    if "/" in text:
-        num_s, _, den_s = text.partition("/")
-        try:
-            num = int(num_s.strip())
-            den = int(den_s.strip())
-        except (TypeError, ValueError):
-            return None
-        if den == 0:
-            return None
-        value = num / den
+
+def _set_frame_rate(out: dict, stream: dict) -> None:
+    """Prefer the timestamp grid only when it agrees closely with the average."""
+    base = _frame_rate(stream.get("r_frame_rate"))
+    avg = _frame_rate(stream.get("avg_frame_rate"))
+    out["r_frame_rate"] = str(base) if base else None
+    out["avg_frame_rate"] = str(avg) if avg else None
+    # A timestamp grid can be a multiple of the actual playback cadence.
+    # Compare before rounding, so e.g. 24.4326/25 qualifies but 24/25 does not.
+    if base and (not avg or abs(avg - base) <= min(base * Fraction(3, 100), 1)):
+        selected = base
+        out["fps_source"] = "r_frame_rate"
+    elif avg:
+        selected = avg
+        out["fps_source"] = "avg_frame_rate"
     else:
-        try:
-            value = float(text)
-        except ValueError:
-            return None
-    if value <= 0:
-        return None
-    return int(round(value))
+        return
+    out["fps"] = int(selected + Fraction(1, 2)) or None
 
 
 def _snap_height_to_standard(height: int) -> int:
@@ -579,10 +579,7 @@ def parse_ffprobe(data: Any) -> dict[str, Any]:
     out["video_codec"] = _map_video_codec(video_s.get("codec_name"))
     out["video_bit"] = _extract_video_bit_depth(video_s)
 
-    fps = _parse_frame_rate(video_s.get("avg_frame_rate"))
-    if fps is None:
-        fps = _parse_frame_rate(video_s.get("r_frame_rate"))
-    out["fps"] = fps
+    _set_frame_rate(out, video_s)
 
     effects, dynamic_range = _infer_effects(video_s)
     out["effects"] = effects

@@ -374,3 +374,9 @@ def test_correction_refreshes_only_selected_folder(tmp_path):
     job["folders"] = []
     asyncio.run(api._revise_in_job(job, revised))
     assert job["folders"] == []
+
+
+def test_frame_rate_detail_shows_both_values():
+    detail = plugin._ffprobe_comparison_values(dict(ok=True, fps=25, fps_source="r_frame_rate",
+                                                    r_frame_rate="25", avg_frame_rate="89350/3657"))
+    assert detail["fps"] == "基础 25（采用） · 平均 24.4326"

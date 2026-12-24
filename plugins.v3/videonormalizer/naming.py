@@ -43,6 +43,7 @@ file_ext::
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from fractions import Fraction
@@ -736,9 +737,13 @@ def build_folder_name_for_items(
     cross_season = len(seasons) > 1
     result["cross_season"] = cross_season
     result["media_type"] = type_text or "电视剧"
-    result["name"] = build_folder_name_from_file(
-        first.get("new_name"), "电视剧", cross_season=cross_season
+    # Vote on whole names after removing episode-specific parts. Never synthesize
+    # a combination of independent field winners. Ties follow preview order.
+    candidates = Counter(
+        build_folder_name_from_file(it["new_name"], "电视剧", cross_season=cross_season)
+        for it in usable if it.get("status") != "error"
     )
+    result["name"] = candidates.most_common(1)[0][0] if candidates else ""
     return result
 
 

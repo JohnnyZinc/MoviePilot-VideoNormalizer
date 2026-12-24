@@ -20,6 +20,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from datetime import datetime
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -369,13 +370,22 @@ def _ffprobe_comparison_values(probe: Any) -> Dict[str, str]:
     else:
         effect_text = _as_text(effects)
     fps = probe.get("fps")
+    fps_text = ("%sfps" % fps) if fps else ""
+    rates = []
+    for key, label in (("r_frame_rate", "基础"), ("avg_frame_rate", "平均")):
+        if probe.get(key):
+            value = float(Fraction(str(probe[key])))
+            marker = "（采用）" if probe.get("fps_source") == key else ""
+            rates.append(f"{label} {value:.4f}".rstrip("0").rstrip(".") + marker)
+    if rates:
+        fps_text = " · ".join(rates)
     audio_count = _to_int(probe.get("audio_count"))
     return {
         "resolution": _as_text(probe.get("video_format")),
         "video_codec": _as_text(probe.get("video_codec")),
         "video_bit": _as_text(probe.get("video_bit")),
         "effect": effect_text or _as_text(probe.get("dynamic_range")),
-        "fps": ("%sfps" % fps) if fps else "",
+        "fps": fps_text,
         "audio_codec": _as_text(probe.get("audio_codec")),
         "audio_channels": _as_text(probe.get("audio_channels")),
         "atmos": "Atmos" if probe.get("atmos") else "",
@@ -765,7 +775,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "1.1.1"
+    plugin_version = "1.2.0"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"

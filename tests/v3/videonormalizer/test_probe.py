@@ -592,3 +592,19 @@ def test_run_ffprobe_command_shape(monkeypatch):
     assert "-show_streams" in cmd and "-show_format" in cmd
     assert cmd[-2:] == ["-i", "https://example.invalid/video"]
     assert captured["kwargs"]["timeout"] == 15
+
+
+@pytest.mark.parametrize("avg, base, fps, source", [
+    ("89350/3657", "25/1", 25, "r_frame_rate"),
+    ("24/1", "25/1", 24, "avg_frame_rate"),
+    ("24000/1001", "25/1", 24, "avg_frame_rate"),
+    ("25/1", "50/1", 25, "avg_frame_rate"),
+    ("25/1", "90000/1", 25, "avg_frame_rate"),
+    ("25/1", "0/0", 25, "avg_frame_rate"),
+    ("0/0", "25/1", 25, "r_frame_rate"),
+    ("58.5", "60", 59, "avg_frame_rate"),
+])
+def test_frame_rate_selection(avg, base, fps, source):
+    result = probe.parse_ffprobe(_doc(_video(avg_frame_rate=avg, r_frame_rate=base)))
+    assert result["fps"] == fps
+    assert result["fps_source"] == source
