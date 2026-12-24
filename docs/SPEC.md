@@ -30,7 +30,8 @@ MoviePilot V3（本机 v3.3.8）的独立第三方插件 **VideoNormalizer**（�
    只从原始名字读取；缺失就省略（制作组缺失写 `NoGroup`），不猜测。
 5. 生成规范文件名（只改文件名，不移动目录；扩展名保持不变），预览每个字段的值与来源。
 6. 用户确认后执行 `Path.rename`；不覆盖已存在目标；写操作记录并支持回滚。
-7. 设置项：允许操作的根目录白名单（默认建议 `/mnt/user/media/影视库` 等，必须可配置）。
+7. 访问范围（v0.4）：**取消根目录白名单**，MoviePilot 容器进程可达的所有绝对路径都可浏览/预览/改名；
+   默认浏览起点 `/mnt/user/media`（存在时，否则 `/`）只是便捷入口，不是限制。插件配置只保留启用开关。
 8. 字段明细（v0.3）：同一张五列表展示「字段 / 值 / 来源 / ffprobe 获得的值 / 原文件名推断获得的值」；
    不再单列 ffprobe 摘要和 provenance 摘要。
 9. 流信息（v0.3）：列出全部内嵌音轨与全部内嵌字幕流（编码、语言、标题、默认/强制/SDH 标记）。
@@ -38,6 +39,17 @@ MoviePilot V3（本机 v3.3.8）的独立第三方插件 **VideoNormalizer**（�
 10. 大目录预览（v0.3）：目录预览对每个媒体文件真实调用 ffprobe，最多扫描 500 个文件；
     以内存后台任务执行（4 并发），前端轮询进度并逐步显示结果；前端使用分页（默认 20 条/页）、
     状态筛选、搜索与逐条展开的紧凑行，绝不把 291 个文件全部平铺成大块。
+11. 界面重构（v0.4）：**两个标签页**。
+    - 「文件重命名」：仿 MP 文件管理 — 面包屑 + 可输入绝对路径 + 目录列表（文件名/大小/修改时间）；
+      点击目录进入，点击文件名打开单文件预览弹窗；勾选多个媒体文件（可全选当前/清空）→「规范重命名选中」→
+      多选预览任务；另外保留「递归预览当前目录」。
+    - 「改名记录」：仿 MP 媒体整理 — 全部记录不设上限、搜索、分组（按日期/按作品/按状态/不分组、可折叠）、
+      每条卡片展示作品名、类型/年份、状态、**修改前路径 → 修改后路径**、大小、时间与回滚；每页 20/50/100 条。
+12. 改名弹窗（v0.4）：单文件直接显示详情；多选/整目录后台任务显示进度，可搜索、按状态筛选、分页、
+    展开单条看五列字段/音轨/字幕/候选；单条「确认改名」与底部「确认改名全部」都可用；关闭有改名的弹窗刷新目录。
+    从记录页回滚后切回改名页会刷新当前目录列表。
+13. 改名历史（v0.4）：写入不再截断（原 200 条上限移除），`/history` 默认返回全部记录；
+    `/history?limit=N` 仅给调用方自行限流；文件记录增加 `size` 便于展示。
 
 ## 目标文件名格式
 
@@ -100,10 +112,12 @@ MoviePilot V3（本机 v3.3.8）的独立第三方插件 **VideoNormalizer**（�
 ## API 与界面方向
 
 - `get_api()` 注册插件 API（默认 auth=apikey；Vue 页面用宿主注入的 api 调用）。
-- 接口草案：`GET roots`、`GET browse?path=`、`POST preview`（可传 path 或 directory）、
-  `POST rename`、`GET history`、`POST rollback`。所有接口统一可读的 envelope 或裸数据，前后端一致即可。
+- API（v0.4）：`GET config`、`GET browse?path=`、`POST preview`（单文件同步 / 目录后台 job）、
+  `POST preview_selected`（多选文件后台 job）、`GET preview_job?id=`、`POST candidates`、`POST rename`、
+  `GET history`（默认全部）、`POST rollback`。`/roots` 已移除。所有接口统一 envelope。
 - 界面优先使用 **Vue 联邦**（`get_render_mode() -> ("vue", "dist/assets")`）：
-  `Page.vue` 插件详情页、`AppPage.vue` 侧栏独立面板。V1 先做 Page，再补 AppPage。
+  `Page.vue` 插件详情页、`AppPage.vue` 侧栏独立面板、`Config.vue` 只保留启用开关。
+  `VideoNormalizerPanel.vue` 外壳分两个标签；`RenameWorkspace.vue` 与 `HistoryWorkspace.vue` 分别实现。
 - 每个里程碑必须有「MP 页面里能点、能看」的交付；无 CLI-only 验证。
 
 ## 不做 / 待定

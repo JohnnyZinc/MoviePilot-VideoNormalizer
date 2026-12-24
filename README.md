@@ -4,7 +4,7 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## 特性（v0.3.3）
+## 特性（v0.4.1）
 
 - 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
 - `ffprobe` 读取真实技术参数：分辨率、视频编码、位深、HDR/DoVi、帧率、主音轨、声道、音轨数。
@@ -15,10 +15,22 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 - **内嵌字幕流列表**：`ffprobe` 读取 ASS / PGS / SRT 等字幕的编码、语言、标题、默认/强制/SDH 标记（外挂字幕文件除外）。
 - **字段明细五列对比**：字段 / 值 / 来源 / ffprobe 获得的值 / 原文件名推断获得的值；无候选时留空。
 - **大目录页面**：紧凑行 + 分页（20/50/100 条每页）+ 搜索 + 状态筛选 + 单条展开详情，最多扫描 500 个媒体文件。
+- **两个标签页（v0.4）**：「文件重命名」仿 MP 文件管理（面包屑、路径输入、目录列表、勾选多选、点击文件名弹预览）；「改名记录」仿 MP 媒体整理（搜索、分组、修改前后卡片、回滚、分页）。
+- **取消根目录白名单（v0.4）**：MoviePilot 容器内可达的所有绝对路径都可浏览/预览/改名，默认起点 `/mnt/user/media`。插件配置只保留启用开关。
+- **改名记录不设上限（v0.4）**：写入不再截断；记录页可按日期 / 作品 / 状态 / 不分组进行折叠分组。
 
-> v0.3 暂不包含：目录名与文件名一起改名、Sample 过滤、合集目录 fallback 收窄、CD/Part 多段命名；这些计划在后续处理。
+> 目前仍未包含：目录名与文件名一起改名、Sample 过滤、合集目录 fallback 收窄、CD/Part 多段命名；这些计划在后续处理。
 
-### v0.3 截图
+### 截图
+
+**v0.4 UI：**
+
+- [文件重命名：文件管理式目录列表与多选](docs/screenshots/12-v04-rename-files.png)
+- [多选预览弹窗](docs/screenshots/13-v04-preview-modal.png)
+- [改名记录：媒体整理式分组卡片](docs/screenshots/14-v04-history.png)
+- [改名记录：按作品分组](docs/screenshots/15-v04-history-group-title.png)
+
+**v0.3 功能：**
 
 - [任务进度条](docs/screenshots/09-job-progress.png)
 - [五列字段 + 音轨/字幕 + 分页紧凑列表](docs/screenshots/10-dir-detail.png)
@@ -29,7 +41,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 1. 新建一个 GitHub 仓库，把本仓库内容放到默认分支根目录（`package.v3.json` 与 `plugins.v3/` 必须在根目录）。
 2. 在 MoviePilot 的插件市场设置里把该仓库地址追加到插件市场源（多个地址用英文逗号分隔，不要覆盖官方地址）。
 3. 刷新插件市场，搜索「视频规范命名」安装；
-4. 在插件配置中设置允许操作的根目录（默认 `/mnt/user/media/影视库`），启用并保存。
+4. 启用并保存即可。无需设置根目录白名单；默认从 `/mnt/user/media` 开始浏览，可在页面路径栏输入 MoviePilot 容器可达的任意绝对路径。
 
 本地开发：把仓库放到 MoviePilot 容器可读的本地路径，设置 `PLUGIN_LOCAL_REPO_PATHS`，可选 `PLUGIN_AUTO_RELOAD=true`。
 
@@ -57,5 +69,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 210 个纯函数测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=0.3.3）
+package.v3.json               # V3 插件市场索引（version=0.4.1）
 ```

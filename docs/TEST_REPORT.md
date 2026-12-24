@@ -1,6 +1,6 @@
 # VideoNormalizer 验证报告
 
-日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.3.3（下文 01–08 为 v0.2.0 首轮基线，09–11 与“v0.3 迭代验证”为 v0.3.2；v0.3.3 回归见文末）
+日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.4.1（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 与 v0.4 验证为当前版本）
 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
@@ -109,3 +109,38 @@
 - `test_probe.py` 新增 1440x1080、1920x800、1366x768 的分辨率映射用例；
 - 全套纯函数测试 **210 passed**；`python -m py_compile` 通过；
 - 实机插件 `VideoNormalizer` v0.3.3 `state=true, runtime_status=active`。
+
+## v0.4 界面重构验证（当前版本 v0.4.1）
+
+### 1. 根目录白名单已移除
+
+- `GET /config` 只返回 `{"enabled":true,"start_path":"/mnt/user/media"}`，不再有 `allowed_roots`；`/roots` 路由已移除。
+- 直接浏览旧白名单之外的 `/tmp`：`GET /browse?path=/tmp` → `success=true`，能列出 `.X11-unix` 等条目并返回 `mtime`；
+  `GET /browse`（省略 path）从 `/mnt/user/media` 开始，列出 9 项。
+- 实机插件 `VideoNormalizer` v0.4.1 `state=true, runtime_status=active, has_page=true`。
+
+### 2. 两个标签页 / 文件管理式改名
+
+- 「文件重命名」：面包屑 `根目录 › mnt › user › media › _vn_ui_case`、可编辑路径栏、全选/清空按钮、目录列表
+  列为「文件名 / 大小 / 修改时间 / 操作」；两行测试文件均显示 `94 B` 与修改时间；目录行点击进入，文件名点击弹预览。
+- 用 `POST /preview_selected` 对 2 个选中文件建立 `mode=selection` 后台任务，返回 `total=2`，完成后 2/2 ready，
+  每个文件真实 ffprobe；弹窗「规范命名预览」显示「多选 / 已选择 2 个文件」、两条摘要、分页与「确认改名全部（2）」。
+- 展开第一条显示五列字段明细（与 v0.3 一致：主标题/年份/分辨率/编码/位深/帧率/音轨/字幕等）和流信息（内嵌字幕 2 条 ASS）。
+- 点「确认改名全部（2）」后，界面显示「已改名 2」；磁盘上两个文件都变为规范名；关闭弹窗后列表自动刷新展示新文件名。
+- 点击单个媒体文件名 → 弹窗 `mode=file / 单文件`，显示详情、五列字段、音轨 3 条、字幕 3 条 ASS；未改变真实媒体库文件。
+- 截图：`screenshots/12-v04-rename-files.png`、`screenshots/13-v04-preview-modal.png`。
+
+### 3. 媒体整理式改名记录
+
+- 点「改名记录」标签 → `/history` 不分页拉取全部（实测 2 条全部返回，无 limit 截断；后端 `_save_history` 也已移除 200 条上限）。
+- 界面显示「共 2 条记录 · 1 页」；每条卡片展示作品名、类型/年份、状态「已完成」、**修改前路径 / 修改后路径**、`94 B`、`2026-12-24 16:30:34` 与「回滚」。
+- 分组下拉：默认「按日期」一组（`2026-12-24`）；切换「按作品」后分成 `宝贝计划 (2006)` 与 `孤独摇滚！ (2022)` 两组，可折叠。
+- 截图：`screenshots/14-v04-history.png`（按日期）、`screenshots/15-v04-history-group-title.png`（按作品）。
+- 记录页点「回滚」→ 状态变「已回滚」并出现回滚时间，磁盘恢复旧文件名；切回「文件重命名」标签后当前目录列表刷新为回滚后的文件名
+  （v0.4.1 修复了跨标签列表不刷新的问题，已实测）。
+
+### 4. 自动化测试与清理
+
+- `test_naming.py + test_probe.py + test_provenance.py + test_subtitles.py`：**210 passed**；`python -m py_compile` 通过。
+- 本轮测试临时目录 `/mnt/user/media/_vn_ui_case` 已删除；临时账号 `vn_ui_verifier` 已删除；
+  插件 reset 后恢复 `enabled=true`（此时配置只有 enabled，无 allowed_roots），测试历史为空；正式影视库文件未改动。
