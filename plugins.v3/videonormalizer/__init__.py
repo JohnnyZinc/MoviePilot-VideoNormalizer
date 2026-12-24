@@ -764,7 +764,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "0.6.1"
+    plugin_version = "0.7.3"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1706,9 +1706,9 @@ class VideoNormalizer(_PluginBase):
             if not isinstance(raw_paths, list):
                 return _fail("paths 必须是文件路径数组")
             if not raw_paths:
-                return _fail("请至少选择一个文件")
+                return _fail("请至少选择一个文件或目录")
             if len(raw_paths) > DIRECTORY_MAX_FILES:
-                return _fail("一次最多选择 %d 个文件" % DIRECTORY_MAX_FILES)
+                return _fail("一次最多选择 %d 项" % DIRECTORY_MAX_FILES)
 
             files: List[Path] = []
             seen: set = set()
@@ -1716,14 +1716,28 @@ class VideoNormalizer(_PluginBase):
                 target = self._resolve_allowed(raw_path)
                 if not target.exists():
                     return _fail("路径不存在：%s" % target)
+                if target.is_dir():
+                    found = self._collect_media_files(target, DIRECTORY_MAX_FILES + 1)
+                    if len(files) + len(found) > DIRECTORY_MAX_FILES:
+                        return _fail(
+                            "一次最多预览 %d 个媒体文件；所选目录内容过多，请减少选择或分批处理"
+                            % DIRECTORY_MAX_FILES
+                        )
+                    for file_path in found:
+                        if str(file_path) not in seen:
+                            seen.add(str(file_path))
+                            files.append(file_path)
+                    continue
                 if not target.is_file():
-                    return _fail("只能选择文件：%s" % target)
+                    return _fail("只能选择文件或目录：%s" % target)
                 if not _is_media_path(target):
                     return _fail("不是受支持的媒体文件：%s" % target.name)
                 if str(target) in seen:
                     continue
                 seen.add(str(target))
                 files.append(target)
+            if not files:
+                return _fail("所选目录或文件中没有可处理的媒体文件")
             return _ok(self._start_selection_job(files))
         except ValueError as exc:
             return _fail(str(exc))
