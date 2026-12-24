@@ -1,4 +1,4 @@
-import { B as __mf_90, L as __mf_82, M as __mf_61, R as __mf_83, T as __mf_45, c as __mf_132, f as __mf_161, h as __mf_17, m as __mf_168, z as __mf_84 } from "./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__loadShare__shared-CjG80Rq7.js";
+import { B as __mf_83, D as __mf_45, H as __mf_90, P as __mf_61, V as __mf_84, c as __mf_132, g as __mf_17, h as __mf_168, p as __mf_161, z as __mf_82 } from "./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__loadShare__shared-C8Hf3Xoj.js";
 import { t as _plugin_vue_export_helper_default } from "./_plugin-vue_export-helper-DjkACiAr.js";
 // src/components/Config.vue
 var _hoisted_1 = { class: "vn-config-root" };
@@ -71,7 +71,7 @@ var Config_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 				_cache[4] || (_cache[4] = __mf_84("p", { class: "vn-config-note vn-config-info" }, [
 					__mf_90(" 默认允许访问 MoviePilot 容器内所有可达路径：以 "),
 					__mf_84("code", null, "/"),
-					__mf_90(" 为根的绝对路径都可以在「文件重命名」页中直接输入或通过面包屑浏览。 网页端调用接口仍需 MoviePilot 登录权限；插件不会绕过容器的文件系统权限。 ")
+					__mf_90(" 为根的绝对路径都可以在「文件管理」页中点击「本地」输入或通过面包屑、目录树浏览。 网页端调用接口仍需 MoviePilot 登录权限；插件不会绕过容器的文件系统权限。 ")
 				], -1)),
 				submitted.value ? (__mf_132(), __mf_83("div", _hoisted_3, __mf_61(submitted.value), 1)) : __mf_82("", true),
 				__mf_84("div", _hoisted_4, [
@@ -94,5 +94,5 @@ var Config_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			]);
 		};
 	}
-}, [["__scopeId", "data-v-875b8e71"]]);
+}, [["__scopeId", "data-v-77f43fd9"]]);
 export { Config_default as default };

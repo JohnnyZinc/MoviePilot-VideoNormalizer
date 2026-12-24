@@ -252,7 +252,7 @@ onBeforeUnmount(() => {
     <div v-if="loading && !records.length" class="vn-history-empty">读取改名记录中…</div>
     <div v-else-if="!records.length" class="vn-history-empty">
       <strong>还没有改名记录</strong>
-      <span>在「文件重命名」里完成一次规范重命名后，修改前后的路径会显示在这里。</span>
+      <span>在「文件管理」里完成一次规范重命名后，修改前后的路径会显示在这里。</span>
     </div>
     <div v-else-if="!filteredRecords.length" class="vn-history-empty">没有匹配“{{ search }}”的改名记录。</div>
 

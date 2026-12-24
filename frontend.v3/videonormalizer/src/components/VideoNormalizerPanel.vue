@@ -35,6 +35,9 @@ function onHistoryReopen(payload) {
     renameRef.value?.openRecord?.(payload)
   })
 }
+function refreshRename() {
+  renameRef.value?.refresh?.()
+}
 </script>
 
 <template>
@@ -46,23 +49,33 @@ function onHistoryReopen(payload) {
     <template v-else>
       <header class="vn-shell-head">
         <h2 class="vn-page-title">视频规范命名</h2>
-        <div class="vn-tabs" role="tablist" aria-label="视频规范命名标签页">
+        <div class="vn-shell-tools">
+          <div class="vn-tabs" role="tablist" aria-label="视频规范命名标签页">
+            <button
+              type="button"
+              class="vn-tab"
+              :class="{ 'is-active': tab === 'rename' }"
+              role="tab"
+              :aria-selected="tab === 'rename'"
+              @click="selectTab('rename')"
+            >文件管理</button>
+            <button
+              type="button"
+              class="vn-tab"
+              :class="{ 'is-active': tab === 'history' }"
+              role="tab"
+              :aria-selected="tab === 'history'"
+              @click="selectTab('history')"
+            >改名记录</button>
+          </div>
           <button
+            v-if="tab === 'rename'"
             type="button"
-            class="vn-tab"
-            :class="{ 'is-active': tab === 'rename' }"
-            role="tab"
-            :aria-selected="tab === 'rename'"
-            @click="selectTab('rename')"
-          >文件重命名</button>
-          <button
-            type="button"
-            class="vn-tab"
-            :class="{ 'is-active': tab === 'history' }"
-            role="tab"
-            :aria-selected="tab === 'history'"
-            @click="selectTab('history')"
-          >改名记录</button>
+            class="vn-shell-refresh"
+            title="刷新当前目录"
+            aria-label="刷新当前目录"
+            @click="refreshRename"
+          ><v-icon icon="mdi-refresh" size="24" /></button>
         </div>
       </header>
 
@@ -124,6 +137,31 @@ function onHistoryReopen(payload) {
   flex-wrap: wrap;
   min-width: 0;
 }
+.vn-shell-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.vn-shell-refresh {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  margin-bottom: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgb(var(--v-theme-on-surface, 33, 33, 33));
+  cursor: pointer;
+  opacity: 0.82;
+}
+.vn-shell-refresh:hover { background: rgba(var(--v-theme-on-surface, 33, 33, 33), 0.08); opacity: 1; }
+.vn-shell-refresh .v-icon { flex: 0 0 auto; }
 .vn-page-title {
   margin: 0 0 2px;
   font-size: 28px;

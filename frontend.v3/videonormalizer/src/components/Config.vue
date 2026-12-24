@@ -54,8 +54,8 @@ function reset() {
       </span>
     </label>
 
-    <p class="vn-config-note vn-config-info">
-      默认允许访问 MoviePilot 容器内所有可达路径：以 <code>/</code> 为根的绝对路径都可以在「文件重命名」页中直接输入或通过面包屑浏览。
+  <p class="vn-config-note vn-config-info">
+    默认允许访问 MoviePilot 容器内所有可达路径：以 <code>/</code> 为根的绝对路径都可以在「文件管理」页中点击「本地」输入或通过面包屑、目录树浏览。
       网页端调用接口仍需 MoviePilot 登录权限；插件不会绕过容器的文件系统权限。
     </p>
 

@@ -1,5 +1,5 @@
-import { S as __mf_4 } from "./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__loadShare__shared-CjG80Rq7.js";
-import { t as Page_default } from "./Page-D7U5APVi.js";
+import { w as __mf_4 } from "./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__loadShare__shared-C8Hf3Xoj.js";
+import { t as Page_default } from "./Page-B7nGJDfk.js";
 // \0vite/modulepreload-polyfill.js
 (function polyfill() {
 	const relList = document.createElement("link").relList;

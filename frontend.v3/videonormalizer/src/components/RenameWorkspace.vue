@@ -38,12 +38,62 @@ const browseError = ref('')
 const search = ref('')
 const jumpPath = ref('')
 const selected = ref([])
+const selectMode = ref(false)
+const ignoreCase = ref(true)
+const sortKey = ref('name')
+const sortOrder = ref('asc')
+const displayLimit = ref(200)
+const showTree = ref(false)
+const treeChildren = reactive({})
+const treeExpanded = reactive(new Set())
+const treeLoading = reactive({})
+const pathEditing = ref(false)
+const rowMenu = reactive({ open: false, entry: null, left: 0, top: 0 })
+let lastSelectedIndex = -1
+
+const FILE_ICONS = {
+  mp4: 'mdi-file-video-outline',
+  mkv: 'mdi-file-video-outline',
+  avi: 'mdi-file-video-outline',
+  wmv: 'mdi-file-video-outline',
+  mov: 'mdi-file-video-outline',
+  m4v: 'mdi-file-video-outline',
+  flv: 'mdi-file-video-outline',
+  rmvb: 'mdi-file-video-outline',
+  ts: 'mdi-file-video-outline',
+  m2ts: 'mdi-file-video-outline',
+  strm: 'mdi-file-video-outline',
+  iso: 'mdi-file-video-outline',
+  mp3: 'mdi-music',
+  flac: 'mdi-music',
+  m4a: 'mdi-music',
+  wav: 'mdi-music',
+  aac: 'mdi-music',
+  srt: 'mdi-subtitles-outline',
+  ass: 'mdi-subtitles-outline',
+  ssa: 'mdi-subtitles-outline',
+  sub: 'mdi-subtitles-outline',
+  jpg: 'mdi-file-jpg-box',
+  jpeg: 'mdi-file-jpg-box',
+  png: 'mdi-file-png-box',
+  gif: 'mdi-file-gif-box',
+  webp: 'mdi-file-image-box',
+  bmp: 'mdi-file-image-box',
+  pdf: 'mdi-file-pdf-box',
+  txt: 'mdi-file-document-outline',
+  nfo: 'mdi-file-document-outline',
+  md: 'mdi-file-document-outline',
+  json: 'mdi-file-document-outline',
+  zip: 'mdi-folder-zip-outline',
+  rar: 'mdi-folder-zip-outline',
+  '7z': 'mdi-folder-zip-outline',
+}
 
 const breadcrumbs = computed(() => {
   const s = currentPath.value || '/'
-  if (s === '/') return [{ label: '根目录', path: '/' }]
+  if (s === '/') return [{ label: '本地', path: '/' }]
   const parts = s.split('/').filter(Boolean)
-  const out = [{ label: '根目录', path: '/' }]
+  const out = [{ label: '本地', path: '/' }]
   let acc = ''
   for (const part of parts) {
     acc += '/' + part
@@ -52,18 +102,85 @@ const breadcrumbs = computed(() => {
   return out
 })
 
+function wildcardMatcher(query) {
+  const q = String(query || '')
+  if (!q) return () => true
+  const caseSensitive = !ignoreCase.value
+  if (!q.includes('*') && !q.includes('?')) {
+    const needle = caseSensitive ? q : q.toLowerCase()
+    return (name) => {
+      const value = String(name || '')
+      return (caseSensitive ? value : value.toLowerCase()).includes(needle)
+    }
+  }
+  let pattern = '^'
+  for (const ch of q) {
+    if (ch === '*') pattern += '.*'
+    else if (ch === '?') pattern += '.'
+    else pattern += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+  }
+  pattern += '$'
+  let rx
+  try {
+    rx = new RegExp(pattern, caseSensitive ? '' : 'i')
+  } catch (e) {
+    return () => false
+  }
+  return (name) => rx.test(String(name || ''))
+}
+
 const filteredEntries = computed(() => {
-  const q = search.value.trim().toLowerCase()
-  if (!q) return entries.value
-  return entries.value.filter((e) => String(e.name || '').toLowerCase().includes(q))
+  const matcher = wildcardMatcher(search.value.trim())
+  const list = entries.value.filter((entry) => matcher(entry.name))
+  const dirFirst = (a, b) => {
+    if (a.type === b.type) return 0
+    return a.type === 'dir' ? -1 : 1
+  }
+  const cmp = (a, b) => {
+    const d = dirFirst(a, b)
+    if (d !== 0) return d
+    let result = 0
+    if (sortKey.value === 'size') {
+      result = (Number(a.size) || 0) - (Number(b.size) || 0)
+    } else if (sortKey.value === 'time') {
+      result = String(a.mtime || '').localeCompare(String(b.mtime || ''))
+    } else {
+      result = String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN', {
+        numeric: true,
+        sensitivity: 'base',
+      })
+    }
+    if (result === 0) {
+      result = String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN', {
+        numeric: true,
+      })
+    }
+    return sortOrder.value === 'asc' ? result : -result
+  }
+  return list.slice().sort(cmp)
 })
 
-const mediaEntries = computed(() => filteredEntries.value.filter((e) => e.type === 'file' && e.is_media))
+const displayedEntries = computed(() => filteredEntries.value.slice(0, displayLimit.value))
+const hasMoreEntries = computed(() => filteredEntries.value.length > displayLimit.value)
+const selectableEntries = computed(
+  () => displayedEntries.value.filter((e) => e.type === 'dir' || (e.type === 'file' && e.is_media)),
+)
 const allVisibleSelected = computed(() => {
-  if (!mediaEntries.value.length) return false
-  return mediaEntries.value.every((e) => selected.value.includes(e.path))
+  if (!selectableEntries.value.length) return false
+  return selectableEntries.value.every((e) => selected.value.includes(e.path))
 })
 const selectionCount = computed(() => selected.value.length)
+const treeItems = computed(() => {
+  const out = []
+  const walk = (parent, level) => {
+    for (const dir of treeChildren[parent] || []) {
+      out.push({ ...dir, level })
+      if (treeExpanded.has(dir.path)) walk(dir.path, level + 1)
+    }
+  }
+  walk('/', 0)
+  return out
+})
 
 function formatTime(value) {
   if (!value) return '—'
@@ -122,6 +239,10 @@ async function loadDirectory(target) {
   if (browsing.value) return
   browsing.value = true
   browseError.value = ''
+  closeRowMenu()
+  pathEditing.value = false
+  displayLimit.value = 200
+  lastSelectedIndex = -1
   try {
     const data = await client.value.get('browse', target ? { path: target } : undefined)
     currentPath.value = (data && data.path) || target || '/'
@@ -133,6 +254,7 @@ async function loadDirectory(target) {
     jumpPath.value = currentPath.value
     const validPaths = new Set(entries.value.filter((e) => e.type === 'file' && e.is_media).map((e) => e.path))
     selected.value = selected.value.filter((p) => validPaths.has(p))
+    if (showTree.value) revealTreePath(currentPath.value)
   } catch (e) {
     browseError.value = errText(e)
     notify('error', '读取目录失败：' + browseError.value)
@@ -151,6 +273,7 @@ function submitJump() {
     notify('warning', '请输入服务器上的绝对路径')
     return
   }
+  pathEditing.value = false
   loadDirectory(p)
 }
 
@@ -158,14 +281,46 @@ function openDirectory(entry) {
   if (entry && entry.type === 'dir') loadDirectory(entry.path)
 }
 
-function toggleSelect(entry) {
-  if (!entry || entry.type !== 'file' || !entry.is_media) return
-  if (selected.value.includes(entry.path)) selected.value = selected.value.filter((p) => p !== entry.path)
-  else selected.value = [...selected.value, entry.path]
+function togglePathEditing() {
+  pathEditing.value = !pathEditing.value
+  if (pathEditing.value) {
+    jumpPath.value = currentPath.value
+  } else {
+    jumpPath.value = currentPath.value
+  }
+}
+
+function cancelPathEditing() {
+  pathEditing.value = false
+  jumpPath.value = currentPath.value
+}
+
+function toggleSelect(entry, shiftKey = false) {
+  if (!entry || !(entry.type === 'dir' || (entry.type === 'file' && entry.is_media))) return
+  const visible = selectableEntries.value
+  const index = visible.findIndex((e) => e.path === entry.path)
+  const targetSelected = !selected.value.includes(entry.path)
+  const next = new Set(selected.value)
+  if (shiftKey && lastSelectedIndex >= 0 && index >= 0) {
+    const start = Math.min(lastSelectedIndex, index)
+    const end = Math.max(lastSelectedIndex, index)
+    for (let i = start; i <= end; i += 1) {
+      const item = visible[i]
+      if (!item) continue
+      if (targetSelected) next.add(item.path)
+      else next.delete(item.path)
+    }
+  } else if (targetSelected) {
+    next.add(entry.path)
+  } else {
+    next.delete(entry.path)
+  }
+  selected.value = Array.from(next)
+  lastSelectedIndex = index
 }
 
 function toggleSelectAll() {
-  const visible = mediaEntries.value.map((e) => e.path)
+  const visible = selectableEntries.value.map((e) => e.path)
   if (!visible.length) return
   if (allVisibleSelected.value) {
     const remove = new Set(visible)
@@ -178,9 +333,177 @@ function toggleSelectAll() {
 
 function clearSelection() {
   selected.value = []
+  lastSelectedIndex = -1
+}
+
+function toggleSelectMode() {
+  if (selectMode.value) {
+    selectMode.value = false
+    clearSelection()
+  } else {
+    selectMode.value = true
+    lastSelectedIndex = -1
+  }
+}
+
+function handleRowClick(entry, event) {
+  if (!entry) return
+  if (selectMode.value && (entry.type === 'dir' || (entry.type === 'file' && entry.is_media))) {
+    toggleSelect(entry, !!(event && event.shiftKey))
+    return
+  }
+  if (entry.type === 'dir') {
+    loadDirectory(entry.path)
+    return
+  }
+  if (entry.type === 'file' && entry.is_media) {
+    openFile(entry)
+  }
+}
+
+function onSearchInput() {
+  displayLimit.value = 200
+  lastSelectedIndex = -1
+}
+
+function toggleSort(key) {
+  if (sortKey.value === key) {
+    sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
+  } else {
+    sortKey.value = key
+    sortOrder.value = 'asc'
+  }
+  displayLimit.value = 200
+  lastSelectedIndex = -1
+}
+
+function sortIcon(key) {
+  return sortKey.value === key && sortOrder.value === 'desc'
+    ? 'mdi-arrow-down'
+    : 'mdi-arrow-up'
+}
+
+function loadMoreEntries() {
+  displayLimit.value += 200
+}
+
+function fileIcon(entry) {
+  if (entry && entry.type === 'dir') return 'mdi-folder'
+  const name = String((entry && entry.name) || '')
+  const dot = name.lastIndexOf('.')
+  const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : ''
+  if (FILE_ICONS[ext]) return FILE_ICONS[ext]
+  return entry && entry.is_media ? 'mdi-file-video-outline' : 'mdi-file-outline'
+}
+
+function fileSizeText(entry) {
+  if (!entry || entry.type !== 'file') return ''
+  return formatSize(entry.size) || ''
+}
+
+/* ----------------------------- directory tree ----------------------------- */
+async function loadTreeChildren(path) {
+  if (treeChildren[path] || treeLoading[path]) return
+  treeLoading[path] = true
+  try {
+    const data = await client.value.get('browse', { path })
+    treeChildren[path] = (data && Array.isArray(data.entries) ? data.entries : []).filter(
+      (entry) => entry.type === 'dir',
+    )
+  } catch (e) {
+    treeChildren[path] = []
+  } finally {
+    delete treeLoading[path]
+  }
+}
+
+async function revealTreePath(path) {
+  if (!showTree.value) return
+  const parts = String(path || '/').split('/').filter(Boolean)
+  treeExpanded.add('/')
+  await loadTreeChildren('/')
+  let acc = ''
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    acc += '/' + parts[i]
+    treeExpanded.add(acc)
+    await loadTreeChildren(acc)
+  }
+}
+
+async function toggleTree() {
+  showTree.value = !showTree.value
+  if (showTree.value) {
+    await revealTreePath(currentPath.value)
+  }
+}
+
+async function toggleTreeNode(dir) {
+  if (!dir || dir.type !== 'dir') return
+  const path = dir.path
+  if (treeExpanded.has(path)) {
+    treeExpanded.delete(path)
+    return
+  }
+  treeExpanded.add(path)
+  await loadTreeChildren(path)
+  if (!(treeChildren[path] || []).length) treeExpanded.delete(path)
+}
+
+function navigateTreeRoot() {
+  loadDirectory('/')
+}
+
+/* ----------------------------- row action menu ----------------------------- */
+function closeRowMenu() {
+  rowMenu.open = false
+  rowMenu.entry = null
+}
+
+function openRowMenu(entry, event) {
+  if (rowMenu.open && rowMenu.entry && rowMenu.entry.path === entry.path) {
+    closeRowMenu()
+    return
+  }
+  const rect = event.currentTarget.getBoundingClientRect()
+  const menuWidth = 172
+  const menuHeight = 46
+  const padding = 8
+  let left = rect.right - menuWidth
+  left = Math.max(padding, Math.min(left, window.innerWidth - menuWidth - padding))
+  let top = rect.bottom + 4
+  if (top + menuHeight > window.innerHeight - padding) {
+    top = Math.max(padding, rect.top - menuHeight - 4)
+  }
+  Object.assign(rowMenu, { open: true, entry, left, top })
+}
+
+function menuActionDisabled(entry) {
+  return !entry || (entry.type === 'file' && !entry.is_media)
+}
+
+function runRowMenuAction() {
+  const entry = rowMenu.entry
+  closeRowMenu()
+  if (!entry) return
+  if (entry.type === 'dir') {
+    previewDirectoryPath(entry.path)
+  } else if (entry.is_media) {
+    openFile(entry)
+  }
+}
+
+function onDocumentKeydown(event) {
+  if (event.key === 'Escape') {
+    closeRowMenu()
+    if (pathEditing.value) cancelPathEditing()
+  }
 }
 
 onMounted(async () => {
+  document.addEventListener('click', closeRowMenu)
+  document.addEventListener('keydown', onDocumentKeydown)
+  window.addEventListener('resize', closeRowMenu)
+  window.addEventListener('scroll', closeRowMenu, true)
   await loadDirectory()
 })
 
@@ -775,18 +1098,22 @@ function previewSelected() {
   if (!paths.length) return
   beginPreview(
     () => client.value.post('preview_selected', { paths }),
-    `已选择 ${paths.length} 个文件`,
+    `已选择 ${paths.length} 项`,
+    true,
+  )
+}
+
+function previewDirectoryPath(path) {
+  if (!path) return
+  beginPreview(
+    () => client.value.post('preview', { path }),
+    path,
     true,
   )
 }
 
 function previewCurrentDir() {
-  if (!currentPath.value) return
-  beginPreview(
-    () => client.value.post('preview', { path: currentPath.value }),
-    currentPath.value,
-    true,
-  )
+  previewDirectoryPath(currentPath.value)
 }
 
 function closeModal() {
@@ -797,6 +1124,7 @@ function closeModal() {
   previewError.value = ''
   if (renamedAny.value) {
     selected.value = []
+    selectMode.value = false
     renamedAny.value = false
     if (currentPath.value) loadDirectory(currentPath.value)
   }
@@ -1031,6 +1359,10 @@ defineExpose({
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('click', closeRowMenu)
+  document.removeEventListener('keydown', onDocumentKeydown)
+  window.removeEventListener('resize', closeRowMenu)
+  window.removeEventListener('scroll', closeRowMenu, true)
   stopJobPolling()
   unlockBodyScroll()
   if (flashTimer) clearTimeout(flashTimer)
@@ -1044,125 +1376,233 @@ onBeforeUnmount(() => {
       <button type="button" class="vn-flash-close" aria-label="关闭提示" @click="flash = null">×</button>
     </div>
 
-    <!-- 改名页：复用 MP 文件管理的工作方式 -->
-    <section class="vn-card vn-browser-card">
-      <div class="vn-path-bar">
-        <nav class="vn-crumbs" aria-label="当前目录">
-          <template v-for="(crumb, ci) in breadcrumbs" :key="crumb.path">
-            <span v-if="ci > 0" class="vn-crumb-sep" aria-hidden="true">›</span>
-            <button
-              type="button"
-              class="vn-crumb"
-              :class="{ 'is-current': ci === breadcrumbs.length - 1 }"
-              @click="loadDirectory(crumb.path)"
-            >{{ crumb.label }}</button>
-          </template>
-        </nav>
-        <div class="vn-path-actions">
-          <button type="button" class="vn-icon-btn" :disabled="!parentPath || browsing" title="上一级目录" aria-label="上一级目录" @click="goParent">↑</button>
-          <button type="button" class="vn-icon-btn" :disabled="browsing || !currentPath" title="刷新当前目录" aria-label="刷新当前目录" @click="loadDirectory(currentPath)">↻</button>
-        </div>
-      </div>
-
-      <div class="vn-path-jump">
-        <input
-          v-model="jumpPath"
-          class="vn-input vn-mono vn-jump-input"
-          type="text"
-          placeholder="输入 MoviePilot 容器可达的绝对路径，例如 /mnt/user/media"
-          aria-label="前往路径"
-          spellcheck="false"
-          @keyup.enter="submitJump"
-        />
-        <button type="button" class="vn-btn" :disabled="browsing" @click="submitJump">前往</button>
-      </div>
-
-      <div class="vn-browser-toolbar">
-        <div class="vn-selection-tools">
-          <button type="button" class="vn-btn vn-btn-sm" :disabled="!mediaEntries.length" @click="toggleSelectAll">
-            {{ allVisibleSelected ? '取消全选' : '全选当前媒体' }}
-          </button>
-          <button v-if="selected.length" type="button" class="vn-btn vn-btn-sm vn-btn-ghost" @click="clearSelection">清空选择</button>
+    <!-- 文件管理：复刻 MoviePilot FileManager 的工具栏、目录树、选择模式与行菜单 -->
+    <section class="vn-file-manager">
+      <div class="vn-fm-browser-toolbar">
+        <nav class="vn-fm-crumbs" aria-label="当前目录">
           <button
             type="button"
-            class="vn-btn vn-btn-sm vn-btn-primary"
-            :disabled="!selected.length || !selected.length"
-            @click="previewSelected"
-          >规范重命名选中<span v-if="selected.length">（{{ selected.length }}）</span></button>
-          <button type="button" class="vn-btn vn-btn-sm" :disabled="!currentPath || browsing" title="递归扫描此目录及其子目录下的全部媒体文件" @click="previewCurrentDir">递归预览当前目录</button>
-        </div>
-        <label class="vn-search-box">
-          <span class="vn-search-icon" aria-hidden="true">⌕</span>
-          <input v-model="search" class="vn-input vn-search-input" type="search" placeholder="筛选当前目录文件名" aria-label="筛选当前目录" />
-        </label>
+            class="vn-fm-storage"
+            :class="{ 'is-active': pathEditing }"
+            :title="pathEditing ? '收起路径输入' : '点击输入容器可达的绝对路径'"
+            @click="togglePathEditing"
+          >
+            <v-icon icon="mdi-folder-outline" size="20" />
+            <span>本地</span>
+            <v-icon icon="mdi-chevron-down" size="18" />
+          </button>
+          <template v-if="!pathEditing">
+            <template v-for="(crumb, ci) in breadcrumbs.slice(1)" :key="crumb.path">
+              <v-icon icon="mdi-chevron-right" size="18" class="vn-fm-chevron" />
+              <button
+                type="button"
+                class="vn-fm-crumb"
+                :class="{ 'is-current': ci === breadcrumbs.length - 2 }"
+                :title="crumb.path"
+                @click="loadDirectory(crumb.path)"
+              >{{ crumb.label }}</button>
+            </template>
+          </template>
+          <div v-else class="vn-fm-path-edit">
+            <input
+              v-model="jumpPath"
+              class="vn-input vn-mono vn-fm-path-input"
+              type="text"
+              aria-label="前往路径"
+              placeholder="输入绝对路径，例如 /mnt/user/media"
+              spellcheck="false"
+              @keyup.enter="submitJump"
+            />
+            <button type="button" class="vn-fm-text-btn is-primary" :disabled="browsing" @click="submitJump">前往</button>
+            <button type="button" class="vn-fm-text-btn" @click="cancelPathEditing">取消</button>
+          </div>
+        </nav>
+        <button
+          v-if="parentPath"
+          type="button"
+          class="vn-fm-icon-btn vn-fm-up-btn"
+          :disabled="browsing"
+          title="上一级目录"
+          aria-label="上一级目录"
+          @click="goParent"
+        ><v-icon icon="mdi-arrow-up-bold-outline" size="24" /></button>
       </div>
 
-      <p class="vn-hint vn-browser-hint">点击媒体文件名打开预览；勾选多个文件可批量预览并确认改名。目录只作为浏览导航，本轮不会改名目录。所有插件进程可达的绝对路径均可浏览，不再需要根目录白名单。</p>
+      <div class="vn-fm-toolbar">
+        <button type="button" class="vn-fm-outline-btn vn-fm-tree-btn" :aria-pressed="showTree" aria-label="目录树" @click="toggleTree">
+          <v-icon icon="mdi-file-tree-outline" size="18" />
+          <span>目录树</span>
+        </button>
+        <label class="vn-fm-search">
+          <v-icon icon="mdi-magnify" size="18" class="vn-fm-search-icon" />
+          <input
+            v-model="search"
+            class="vn-fm-search-input"
+            type="search"
+            placeholder="筛选当前目录（支持 * ? 通配符）"
+            aria-label="筛选当前目录（支持 * ? 通配符）"
+            @input="onSearchInput"
+          />
+        </label>
+        <button
+          type="button"
+          class="vn-fm-outline-btn vn-fm-case-btn"
+          :class="{ 'is-active': ignoreCase }"
+          :aria-pressed="ignoreCase"
+          :aria-label="ignoreCase ? '忽略大小写' : '区分大小写'"
+          title="忽略大小写"
+          @click="ignoreCase = !ignoreCase; lastSelectedIndex = -1"
+        ><v-icon icon="mdi-format-letter-case" size="20" /></button>
+        <button
+          type="button"
+          class="vn-fm-outline-btn vn-fm-select-btn"
+          :class="{ 'is-active': selectMode }"
+          :aria-pressed="selectMode"
+          aria-label="多选"
+          @click="toggleSelectMode"
+        >
+          <v-icon :icon="selectMode ? 'mdi-selection-remove' : 'mdi-select'" size="18" />
+          <span>{{ selectMode ? '完成选择' : '选择' }}</span>
+        </button>
+      </div>
 
-      <div v-if="browseError" class="vn-error">{{ browseError }}</div>
-      <div v-if="browsing" class="vn-empty">读取目录中…</div>
-      <template v-else>
-        <div v-if="!entries.length" class="vn-empty">此目录为空。</div>
-        <template v-else>
-          <div class="vn-table-wrap">
-            <table class="vn-file-table">
-              <thead>
-                <tr>
-                  <th class="vn-col-check">
-                    <input
-                      type="checkbox"
-                      :checked="allVisibleSelected"
-                      :disabled="!mediaEntries.length"
-                      aria-label="全选当前可见媒体文件"
-                      @change="toggleSelectAll"
-                    />
-                  </th>
-                  <th>文件名</th>
-                  <th class="vn-col-size">大小</th>
-                  <th class="vn-col-time">修改时间</th>
-                  <th class="vn-col-action"></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="entry in filteredEntries" :key="entry.path" :class="{ 'is-selected': selected.includes(entry.path), 'is-dir': entry.type === 'dir' }">
-                  <td class="vn-col-check">
-                    <input
-                      v-if="entry.type === 'file' && entry.is_media"
-                      type="checkbox"
-                      :checked="selected.includes(entry.path)"
-                      :aria-label="'选择 ' + entry.name"
-                      @change="toggleSelect(entry)"
-                    />
-                  </td>
-                  <td class="vn-col-name">
-                    <button v-if="entry.type === 'dir'" type="button" class="vn-file-link" :title="entry.path" @click="openDirectory(entry)">
-                      <span class="vn-file-icon vn-folder-icon" aria-hidden="true">▸</span>
-                      <span class="vn-file-name">{{ entry.name }}</span>
-                    </button>
-                    <button v-else-if="entry.is_media" type="button" class="vn-file-link" :title="entry.path" @click="openFile(entry)">
-                      <span class="vn-file-icon vn-video-icon" aria-hidden="true">▶</span>
-                      <span class="vn-file-name">{{ entry.name }}</span>
-                    </button>
-                    <span v-else class="vn-file-link is-static">
-                      <span class="vn-file-icon vn-other-icon" aria-hidden="true">·</span>
-                      <span class="vn-file-name">{{ entry.name }}</span>
-                    </span>
-                  </td>
-                  <td class="vn-col-size">{{ entry.type === 'file' ? (formatSize(entry.size) || '—') : '—' }}</td>
-                  <td class="vn-col-time">{{ formatTime(entry.mtime) }}</td>
-                  <td class="vn-col-action">
-                    <button v-if="entry.type === 'file' && entry.is_media" type="button" class="vn-link-btn" @click="openFile(entry)">预览</button>
-                    <button v-else-if="entry.type === 'dir'" type="button" class="vn-link-btn" @click="openDirectory(entry)">打开</button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+      <div v-if="selectMode" class="vn-fm-selection-bar">
+        <button type="button" class="vn-fm-text-btn" @click="toggleSelectAll">{{ allVisibleSelected ? '取消全选' : '全选' }}</button>
+        <span class="vn-fm-selected-count num">已选 {{ selectionCount }} 项</span>
+        <div class="vn-fm-selection-actions">
+          <button type="button" class="vn-fm-outline-btn vn-fm-batch-btn" :disabled="!selected.length" @click="previewSelected">
+            <v-icon icon="mdi-rename-box" size="18" />
+            <span>规范命名</span>
+          </button>
+        </div>
+      </div>
+
+      <div v-if="browseError" class="vn-error vn-fm-error">{{ browseError }}</div>
+
+      <div class="vn-fm-body">
+        <aside v-if="showTree" class="vn-fm-tree" aria-label="目录树">
+          <div class="vn-fm-tree-scroll">
+            <div class="vn-fm-tree-item vn-fm-tree-root" :class="{ active: currentPath === '/' }" @click="navigateTreeRoot">
+              <span class="vn-fm-tree-toggle"></span>
+              <span class="vn-fm-tree-folder"><v-icon icon="mdi-home" color="primary" size="20" /><span>本地</span></span>
+            </div>
+            <template v-for="node in treeItems" :key="node.path">
+              <div class="vn-fm-tree-item" :class="{ active: currentPath === node.path }" :style="{ paddingInlineStart: 12 * node.level + 'px' }">
+                <button type="button" class="vn-fm-tree-toggle" :aria-label="treeExpanded.has(node.path) ? '收起' : '展开'" @click.stop="toggleTreeNode(node)">
+                  <v-icon v-if="treeLoading[node.path]" icon="mdi-loading" size="18" class="vn-fm-spin" />
+                  <v-icon v-else :icon="treeExpanded.has(node.path) ? 'mdi-chevron-down' : 'mdi-chevron-right'" size="18" />
+                </button>
+                <button type="button" class="vn-fm-tree-folder" :title="node.path" @click.stop="loadDirectory(node.path)">
+                  <v-icon :icon="treeExpanded.has(node.path) ? 'mdi-folder-open' : 'mdi-folder'" :color="currentPath === node.path ? 'primary' : undefined" size="18" />
+                  <span class="vn-fm-tree-name">{{ node.name }}</span>
+                </button>
+              </div>
+            </template>
+            <div v-if="treeChildren['/'] && !treeChildren['/'].length && !treeItems.length" class="vn-fm-tree-empty">没有子目录</div>
           </div>
-          <p v-if="filteredEntries.length === 0 && search" class="vn-empty">没有匹配“{{ search }}”的目录项。</p>
-          <p v-if="truncated" class="vn-warn-line">此目录共有 {{ totalEntries }} 项，只显示前 {{ entries.length }} 项；可用文件名筛选，或进入子目录处理。</p>
-        </template>
-      </template>
+        </aside>
+
+        <div class="vn-fm-list">
+          <div class="vn-fm-columns" role="row">
+            <button type="button" class="vn-fm-sort" :class="{ 'is-active': sortKey === 'name' }" :aria-sort="sortKey === 'name' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'" @click="toggleSort('name')">
+              <span>文件名</span><v-icon :icon="sortIcon('name')" size="14" class="vn-fm-sort-icon" />
+            </button>
+            <button type="button" class="vn-fm-sort" :class="{ 'is-active': sortKey === 'size' }" :aria-sort="sortKey === 'size' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'" @click="toggleSort('size')">
+              <span>大小</span><v-icon :icon="sortIcon('size')" size="14" class="vn-fm-sort-icon" />
+            </button>
+            <button type="button" class="vn-fm-sort" :class="{ 'is-active': sortKey === 'time' }" :aria-sort="sortKey === 'time' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'" @click="toggleSort('time')">
+              <span>修改时间</span><v-icon :icon="sortIcon('time')" size="14" class="vn-fm-sort-icon" />
+            </button>
+            <span></span>
+          </div>
+
+          <div class="vn-fm-list-container" role="list">
+            <div v-if="browsing" class="vn-fm-empty">读取目录中…</div>
+            <template v-else>
+              <div v-if="!entries.length" class="vn-fm-empty">
+                <v-icon icon="mdi-folder-open-outline" size="40" />
+                <p>此目录为空</p>
+              </div>
+              <div v-else-if="!displayedEntries.length" class="vn-fm-empty">
+                <v-icon icon="mdi-folder-open-outline" size="40" />
+                <p>没有匹配“{{ search }}”的项目</p>
+              </div>
+              <template v-else>
+                <div
+                  v-for="(entry, idx) in displayedEntries"
+                  :key="entry.path"
+                  class="vn-fm-row"
+                  :class="{ 'is-active': selected.includes(entry.path), 'is-selectable': selectMode && (entry.type === 'dir' || entry.is_media) }"
+                  role="listitem"
+                  tabindex="0"
+                  @click="handleRowClick(entry, $event)"
+                  @keydown.enter.prevent="handleRowClick(entry, $event)"
+                >
+                  <div class="vn-fm-name">
+                    <span v-if="selectMode" class="vn-fm-check-wrap" @click.stop>
+                      <input
+                        v-if="entry.type === 'dir' || entry.is_media"
+                        type="checkbox"
+                        class="vn-fm-check"
+                        :checked="selected.includes(entry.path)"
+                        :aria-label="'选择 ' + entry.name"
+                        @click.stop
+                        @change="toggleSelect(entry)"
+                      />
+                    </span>
+                    <v-icon
+                      class="vn-fm-row-icon"
+                      :icon="fileIcon(entry)"
+                      :color="entry.type === 'dir' ? 'primary' : undefined"
+                      size="24"
+                    />
+                    <span class="vn-fm-filename" :title="entry.name">{{ entry.name }}</span>
+                  </div>
+                  <span class="vn-fm-size num">{{ fileSizeText(entry) }}</span>
+                  <span class="vn-fm-time num">{{ formatTime(entry.mtime) }}</span>
+                  <span class="vn-fm-row-actions" @click.stop>
+                    <button
+                      type="button"
+                      class="vn-fm-menu-btn"
+                      :aria-label="'操作 ' + entry.name"
+                      :title="'规范命名 ' + entry.name"
+                      @click.stop="openRowMenu(entry, $event)"
+                    ><v-icon icon="mdi-dots-horizontal" size="22" /></button>
+                  </span>
+                </div>
+              </template>
+            </template>
+          </div>
+
+          <div v-if="hasMoreEntries && !browsing" class="vn-fm-footer">
+            <span class="vn-fm-footer-note num">已显示 {{ displayedEntries.length }} / {{ filteredEntries.length }} 条 · 排序作用于当前目录</span>
+            <button type="button" class="vn-fm-text-btn is-primary" @click="loadMoreEntries">加载更多</button>
+          </div>
+          <p v-else-if="truncated && !browsing" class="vn-fm-footer-note vn-fm-truncated">此目录共有 {{ totalEntries }} 项，只显示前 {{ entries.length }} 项；可进入子目录或筛选。</p>
+        </div>
+      </div>
     </section>
+
+    <Teleport to=".v-application">
+      <div
+        v-if="rowMenu.open"
+        class="vn-fm-menu"
+        :style="{ left: rowMenu.left + 'px', top: rowMenu.top + 'px' }"
+        role="menu"
+        @click.stop
+      >
+        <button
+          type="button"
+          class="vn-fm-menu-item"
+          role="menuitem"
+          :disabled="menuActionDisabled(rowMenu.entry)"
+          @click="runRowMenuAction"
+        >
+          <v-icon icon="mdi-rename-box" size="20" />
+          <span>规范命名</span>
+        </button>
+      </div>
+    </Teleport>
 
     <!-- 预览弹窗：移到 body 下，position:fixed 才是相对浏览器窗口而不是被页面滚动/transform 的祖先影响 -->
     <Teleport to=".v-application">
@@ -3066,6 +3506,489 @@ onBeforeUnmount(() => {
   color: #b26a00;
 }
 
+/* --- v0.7：复刻 MoviePilot FileManager --- */
+.vn-file-manager {
+  --vn-fm-fg: var(--mp-fg, rgb(var(--v-theme-on-surface, 33, 33, 33)));
+  --vn-fm-muted: var(--mp-muted-fg, rgba(var(--v-theme-on-surface, 33, 33, 33), 0.62));
+  --vn-fm-primary: rgb(var(--v-theme-primary, 124, 77, 255));
+  --vn-fm-divider: var(--mp-list-row-divider, rgba(var(--v-theme-on-surface, 33, 33, 33), 0.1));
+  --vn-fm-hover: var(--mp-list-row-hover, rgba(var(--v-theme-on-surface, 33, 33, 33), 0.06));
+  --vn-fm-active: var(--app-grouped-list-active-background, rgba(var(--v-theme-primary, 124, 77, 255), 0.14));
+  --vn-fm-separator: var(--app-grouped-list-separator-color, rgba(var(--v-theme-on-surface, 33, 33, 33), 0.16));
+  --vn-fm-search-bg: var(--app-search-input-background, rgba(var(--v-theme-on-surface, 33, 33, 33), 0.06));
+  --vn-fm-search-radius: var(--app-search-input-radius, 22px);
+  --vn-fm-control-radius: var(--app-control-radius, 8px);
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  height: calc(100vh - 185px);
+  min-height: 480px;
+  color: var(--vn-fm-fg);
+  font-size: var(--mp-text-body, 14px);
+  line-height: 1.5;
+  user-select: none;
+  -webkit-user-select: none;
+  box-sizing: border-box;
+}
+.vn-file-manager *,
+.vn-file-manager *::before,
+.vn-file-manager *::after { box-sizing: border-box; }
+.vn-file-manager button,
+.vn-file-manager input { font-family: inherit; }
+.vn-file-manager .num { font-variant-numeric: tabular-nums; }
+.vn-file-manager .v-icon { flex: 0 0 auto; }
+
+.vn-fm-browser-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  min-width: 0;
+  margin-bottom: 8px;
+}
+.vn-fm-crumbs {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.vn-fm-storage {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--vn-fm-control-radius);
+  background: transparent;
+  color: var(--vn-fm-fg);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.vn-fm-storage:hover,
+.vn-fm-storage.is-active { background: var(--vn-fm-hover); }
+.vn-fm-storage .v-icon:last-child { margin-inline-start: -2px; }
+.vn-fm-chevron { flex: 0 0 auto; font-size: 18px; color: var(--vn-fm-muted); margin-inline: -2px; }
+.vn-fm-crumb {
+  appearance: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--vn-fm-control-radius);
+  background: transparent;
+  color: var(--vn-fm-fg);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.vn-fm-crumb:hover { background: var(--vn-fm-hover); }
+.vn-fm-crumb.is-current { font-weight: 500; }
+.vn-fm-path-edit {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-inline-start: 4px;
+}
+.vn-fm-path-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--vn-fm-divider);
+  border-radius: var(--vn-fm-search-radius);
+  background: var(--vn-fm-search-bg);
+  color: var(--vn-fm-fg);
+  font-size: 13px;
+  outline: none;
+}
+.vn-fm-path-input:focus { border-color: var(--vn-fm-primary); box-shadow: inset 0 0 0 1px var(--vn-fm-primary); }
+.vn-fm-path-input { user-select: text; -webkit-user-select: text; }
+.vn-fm-icon-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--vn-fm-fg);
+  cursor: pointer;
+  opacity: 0.86;
+}
+.vn-fm-icon-btn:hover:not(:disabled) { background: var(--vn-fm-hover); opacity: 1; }
+.vn-fm-icon-btn:disabled { opacity: 0.32; cursor: not-allowed; }
+.vn-fm-up-btn { margin-inline-start: auto; }
+.vn-fm-text-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--vn-fm-control-radius);
+  background: transparent;
+  color: var(--vn-fm-fg);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.vn-fm-text-btn:hover:not(:disabled) { background: var(--vn-fm-hover); }
+.vn-fm-text-btn.is-primary { color: var(--vn-fm-primary); }
+.vn-fm-text-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.vn-fm-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  min-width: 0;
+  margin-bottom: 8px;
+}
+.vn-fm-outline-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--vn-fm-separator);
+  border-radius: var(--vn-fm-control-radius);
+  background: transparent;
+  color: var(--vn-fm-fg);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.vn-fm-outline-btn .v-icon { flex: 0 0 auto; }
+.vn-fm-outline-btn:hover:not(:disabled) { background: var(--vn-fm-hover); }
+.vn-fm-outline-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.vn-fm-outline-btn.is-active {
+  color: var(--vn-fm-primary);
+  border-color: rgba(var(--v-theme-primary, 124, 77, 255), 0.5);
+  background: rgba(var(--v-theme-primary, 124, 77, 255), 0.1);
+}
+.vn-fm-case-btn { width: 38px; min-width: 38px; padding: 0; }
+.vn-fm-case-btn.is-active .v-icon { color: var(--vn-fm-primary); }
+.vn-fm-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 240px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--vn-fm-search-radius);
+  background: var(--vn-fm-search-bg);
+  color: var(--vn-fm-muted);
+}
+.vn-fm-search:focus-within { box-shadow: inset 0 0 0 1px var(--vn-fm-primary); }
+.vn-fm-search-icon { flex: 0 0 auto; font-size: 18px; opacity: 0.9; }
+.vn-fm-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--vn-fm-fg);
+  font-size: 13px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.vn-fm-search-input::placeholder { color: var(--vn-fm-muted); opacity: 0.92; }
+.vn-fm-selection-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 2px 0 4px;
+  border-bottom: 1px solid var(--vn-fm-divider);
+  margin-bottom: 2px;
+}
+.vn-fm-selected-count { font-size: 12px; color: var(--vn-fm-muted); }
+.vn-fm-selection-actions { margin-inline-start: auto; display: flex; align-items: center; gap: 6px; }
+.vn-fm-batch-btn:not(:disabled) {
+  border-color: rgba(var(--v-theme-primary, 124, 77, 255), 0.55);
+  color: var(--vn-fm-primary);
+}
+.vn-fm-error { margin: 4px 0 6px; }
+
+.vn-fm-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.vn-fm-tree {
+  display: flex;
+  flex: 0 0 240px;
+  flex-direction: column;
+  width: 240px;
+  max-width: 45%;
+  min-height: 0;
+  margin-inline-end: 10px;
+  overflow: hidden;
+}
+.vn-fm-tree-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding-inline-end: 2px;
+  scrollbar-gutter: stable;
+}
+.vn-fm-tree-item {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  min-width: 100%;
+  max-width: 100%;
+  border-radius: var(--vn-fm-control-radius);
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+.vn-fm-tree-item:hover { background: var(--app-grouped-list-hover-background, var(--vn-fm-hover)); }
+.vn-fm-tree-item.active { background: var(--vn-fm-active); }
+.vn-fm-tree-root { padding-inline-start: 12px; font-weight: 500; }
+.vn-fm-tree-root > .vn-fm-tree-toggle { display: none; }
+.vn-fm-tree-toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 32px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--vn-fm-fg);
+  cursor: pointer;
+}
+.vn-fm-tree-toggle .v-icon { opacity: 0.86; }
+.vn-fm-tree-folder {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 12px 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--vn-fm-fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.vn-fm-tree-folder .v-icon { flex: 0 0 auto; margin-inline-end: 4px; }
+.vn-fm-tree-root .vn-fm-tree-folder { padding-inline-start: 2px; }
+.vn-fm-tree-root .vn-fm-tree-folder .v-icon { margin-inline-end: 2px; }
+.vn-fm-tree-name { display: inline-block; overflow: hidden; max-width: 150px; text-overflow: ellipsis; white-space: nowrap; }
+.vn-fm-tree-empty { padding: 6px 16px; font-size: 12px; color: var(--vn-fm-muted); }
+
+.vn-fm-list {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.vn-fm-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6rem 10rem 2.75rem;
+  align-items: center;
+  gap: 1rem;
+  flex: 0 0 2rem;
+  min-height: 2rem;
+  padding-inline: 1rem 0.5rem;
+  border-bottom: 1px solid var(--vn-fm-divider);
+  color: var(--vn-fm-muted);
+  font-size: var(--mp-text-caption, 12px);
+}
+.vn-fm-sort {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.vn-fm-sort:hover,
+.vn-fm-sort:focus-visible,
+.vn-fm-sort.is-active { color: var(--vn-fm-fg); }
+.vn-fm-sort-icon { font-size: 14px; opacity: 0; transition: opacity 0.12s ease; }
+.vn-fm-sort.is-active .vn-fm-sort-icon,
+.vn-fm-sort:hover .vn-fm-sort-icon,
+.vn-fm-sort:focus-visible .vn-fm-sort-icon { opacity: 1; }
+.vn-fm-sort:not(.is-active):hover .vn-fm-sort-icon { opacity: 0.45; }
+.vn-fm-list-container {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  border-radius: 0;
+}
+.vn-fm-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6rem 10rem 2.75rem;
+  align-items: center;
+  gap: 1rem;
+  min-height: 3.625rem;
+  padding-inline: 1rem 0.5rem;
+  border-bottom: 1px solid var(--vn-fm-divider);
+  border-radius: 0;
+  cursor: pointer;
+}
+.vn-fm-row:hover:not(.is-active) { border-radius: 0.75rem; background: var(--vn-fm-hover); }
+.vn-fm-row.is-active { border-bottom-color: transparent; border-radius: 0.75rem; background: var(--vn-fm-active); }
+.vn-fm-row:focus-visible { outline: 2px solid var(--vn-fm-primary); outline-offset: -2px; border-radius: 0.75rem; }
+.vn-fm-name { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
+.vn-fm-check-wrap { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 20px; height: 24px; }
+.vn-fm-check { width: 16px; height: 16px; accent-color: var(--vn-fm-primary); cursor: pointer; }
+.vn-fm-row-icon { flex: 0 0 auto; font-size: 24px; opacity: 0.94; }
+.vn-fm-filename {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--mp-text-body, 14px);
+}
+.vn-fm-size,
+.vn-fm-time {
+  color: var(--vn-fm-muted);
+  font-size: var(--mp-text-body, 14px);
+  white-space: nowrap;
+}
+.vn-fm-row-actions { display: flex; align-items: center; justify-content: center; }
+.vn-fm-menu-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--vn-fm-fg);
+  cursor: pointer;
+  opacity: 0.86;
+}
+.vn-fm-menu-btn:hover { background: var(--vn-fm-hover); opacity: 1; }
+.vn-fm-empty {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 220px;
+  color: var(--vn-fm-muted);
+}
+.vn-fm-empty .v-icon { opacity: 0.72; }
+.vn-fm-empty p { margin: 0; font-size: 14px; }
+.vn-fm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 0.5rem;
+  color: var(--vn-fm-muted);
+  font-size: 12px;
+}
+.vn-fm-footer-note { color: var(--vn-fm-muted); font-size: var(--mp-text-caption, 12px); }
+.vn-fm-truncated { display: block; margin: 0; padding: 8px; }
+
+.vn-fm-menu {
+  position: fixed;
+  z-index: 5000;
+  min-width: 172px;
+  padding: 4px 0;
+  overflow: hidden;
+  border: 1px solid rgba(var(--v-theme-on-surface, 33, 33, 33), 0.14);
+  border-radius: 8px;
+  background: rgb(var(--v-theme-surface, 255, 255, 255));
+  color: rgb(var(--v-theme-on-surface, 33, 33, 33));
+  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+}
+.vn-fm-menu-item {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.vn-fm-menu-item:hover:not(:disabled) { background: rgba(var(--v-theme-on-surface, 33, 33, 33), 0.08); }
+.vn-fm-menu-item:disabled { opacity: 0.4; cursor: not-allowed; }
+.vn-fm-menu-item .v-icon { opacity: 0.85; }
+
+.vn-fm-spin { animation: vn-fm-rotate 1s linear infinite; }
+@keyframes vn-fm-rotate {
+  to { transform: rotate(360deg); }
+}
+
 @media (max-width: 760px) {
   .vn-browser-card { padding: 12px; }
   .vn-col-size, .vn-col-time { display: none; }
@@ -3081,6 +4004,25 @@ onBeforeUnmount(() => {
   .vn-batch-shared .vn-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vn-batch-baseline, .vn-batch-group, .vn-batch-group-season, .vn-batch-season { flex-basis: 100%; }
   .vn-batch-season-output, .vn-batch-tmdb-id { flex: 1 1 120px; }
+  .vn-file-manager { height: calc(100vh - 160px); }
+  .vn-fm-columns,
+  .vn-fm-row { grid-template-columns: minmax(0, 1fr) 2.75rem; gap: 0.375rem; padding-inline: 0.5rem; }
+  .vn-fm-columns > :nth-child(2),
+  .vn-fm-columns > :nth-child(3),
+  .vn-fm-size,
+  .vn-fm-time { display: none; }
+  .vn-fm-row { min-height: 4rem; }
+  .vn-fm-filename {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+  }
+  .vn-fm-tree-btn span,
+  .vn-fm-select-btn span { display: none; }
+  .vn-fm-tree { flex-basis: 190px; width: 190px; }
 }
 
 </style>
