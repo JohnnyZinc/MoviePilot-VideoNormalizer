@@ -143,19 +143,80 @@ def test_manual_tv_episode_is_recomputed_and_validated():
         plugin._normalise_recognition_overrides({"episode": "abc"})
 
 
+def test_provenance_fields_are_manual_overridable():
+    overrides = plugin._normalise_recognition_overrides(
+        {
+            "edition": "Uncut",
+            "platform": "NF",
+            "source": "WEB-DL",
+            "remux": "是",
+            "revision": "PROPER",
+            "release_group": "MYGROUP",
+        }
+    )
+    assert overrides == {
+        "edition": "Uncut",
+        "web_source": "NF",
+        "resource_type": "WEB-DL",
+        "remux": True,
+        "revision": "PROPER",
+        "release_group": "MYGROUP",
+    }
+    provenance = {
+        "edition": None,
+        "web_source": None,
+        "resource_type": None,
+        "remux": False,
+        "revision": None,
+        "release_group": None,
+    }
+    plugin._apply_provenance_overrides(provenance, overrides)
+    assert provenance == {
+        "edition": "Uncut",
+        "web_source": "NF",
+        "resource_type": "WEB-DL",
+        "remux": True,
+        "revision": "PROPER",
+        "release_group": "MYGROUP",
+    }
+    assert plugin._normalise_recognition_overrides({"remux": "false"})["remux"] is False
+    with pytest.raises(ValueError):
+        plugin._normalise_recognition_overrides({"remux": "maybe"})
+
+
 def test_manual_field_sources_only_mark_overridden_nonempty_fields():
     fields = [
         {"key": "main_title", "value": "手动标题", "source": "TMDB"},
         {"key": "year", "value": "2021", "source": "TMDB"},
         {"key": "resolution", "value": "1080p", "source": "ffprobe"},
         {"key": "episode", "value": "", "source": ""},
+        {"key": "edition", "value": "Uncut", "source": "原文件名"},
+        {"key": "platform", "value": "NF", "source": "原文件名"},
+        {"key": "source", "value": "WEB-DL", "source": "原文件名"},
+        {"key": "remux", "value": "REMUX", "source": "原文件名"},
+        {"key": "revision", "value": "PROPER", "source": "原文件名"},
+        {"key": "release_group", "value": "MYGROUP", "source": "原文件名"},
     ]
-    plugin._apply_manual_field_sources(fields, {"title": "手动标题", "year": "2021"})
+    plugin._apply_manual_field_sources(
+        fields,
+        {
+            "title": "手动标题",
+            "year": "2021",
+            "edition": "Uncut",
+            "web_source": "NF",
+            "resource_type": "WEB-DL",
+            "remux": True,
+            "revision": "PROPER",
+            "release_group": "MYGROUP",
+        },
+    )
     by_key = {field["key"]: field for field in fields}
     assert by_key["main_title"]["source"] == plugin.MANUAL_SOURCE
     assert by_key["year"]["source"] == plugin.MANUAL_SOURCE
     assert by_key["resolution"]["source"] == "ffprobe"
     assert by_key["episode"]["source"] == ""
+    for key in ("edition", "platform", "source", "remux", "revision", "release_group"):
+        assert by_key[key]["source"] == plugin.MANUAL_SOURCE
 
 
 def test_correction_snapshot_is_omitted_when_empty():
@@ -163,3 +224,33 @@ def test_correction_snapshot_is_omitted_when_empty():
     candidate = {"media_source": "themoviedb", "media_id": "25676", "type": "电影"}
     assert plugin._make_correction(candidate, {}) == {"candidate": candidate}
     assert plugin._make_correction(None, {"year": "2007"}) == {"overrides": {"year": "2007"}}
+
+
+def test_filename_candidate_column_keeps_raw_provenance_when_manual_override_exists():
+    item = {
+        "meta": {"resource_team": "CMCT", "resource_type": "BluRay"},
+        "provenance": {
+            "edition": "Uncut",
+            "web_source": "NF",
+            "resource_type": "WEB-DL",
+            "remux": True,
+            "revision": "PROPER",
+            "release_group": "MYGROUP",
+        },
+        "ext": ".strm",
+    }
+    raw = {
+        "edition": None,
+        "web_source": None,
+        "resource_type": "BluRay",
+        "remux": False,
+        "revision": None,
+        "release_group": "CMCT",
+    }
+    values = plugin._filename_comparison_values(item, raw)
+    assert values["edition"] == ""
+    assert values["platform"] == ""
+    assert values["source"] == "BluRay"
+    assert values["remux"] == ""
+    assert values["revision"] == ""
+    assert values["release_group"] == "CMCT"

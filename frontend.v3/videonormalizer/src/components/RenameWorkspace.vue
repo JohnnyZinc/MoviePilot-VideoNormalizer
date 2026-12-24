@@ -300,6 +300,7 @@ async function reviseItem(item, options = {}) {
 /* ----------------------------- manual correction ----------------------------- */
 function makeEditState(item) {
   const r = (item && item.recognized) || {}
+  const p = (item && item.provenance) || {}
   const type = r.type === '电视剧' ? '电视剧' : '电影'
   return {
     open: true,
@@ -316,6 +317,12 @@ function makeEditState(item) {
       type,
       season: r.season !== null && r.season !== undefined ? String(r.season) : '',
       episode: r.episode !== null && r.episode !== undefined ? String(r.episode) : '',
+      edition: p.edition || '',
+      web_source: p.web_source || '',
+      resource_type: p.resource_type || '',
+      remux: !!p.remux,
+      revision: p.revision || '',
+      release_group: p.release_group || '',
     },
   }
 }
@@ -359,7 +366,7 @@ async function applyManualFields(item) {
   editState[item.path] = st
   if (st.busy) return
   const f = st.fields || {}
-  const overrides = {
+  const current = {
     title: String(f.title || '').trim(),
     original_title: String(f.original_title || '').trim(),
     en_title: String(f.en_title || '').trim(),
@@ -368,6 +375,27 @@ async function applyManualFields(item) {
     type: f.type === '电视剧' ? '电视剧' : '电影',
     season: String(f.season || '').trim(),
     episode: String(f.episode || '').trim(),
+    edition: String(f.edition || '').trim(),
+    web_source: String(f.web_source || '').trim(),
+    resource_type: String(f.resource_type || '').trim(),
+    remux: !!f.remux,
+    revision: String(f.revision || '').trim(),
+    release_group: String(f.release_group || '').trim(),
+  }
+  const base = makeEditState(item).fields
+  const overrides = {}
+  for (const key of Object.keys(current)) {
+    const oldValue = typeof base[key] === 'boolean' ? !!base[key] : String(base[key] || '').trim()
+    const newValue = current[key]
+    if (newValue !== oldValue || (!item.recognized && key === 'type')) overrides[key] = newValue
+  }
+  // 保留之前已保存的人工字段修正，避免编辑一个新字段时把旧的覆盖丢掉。
+  for (const [key, value] of Object.entries(item.applied_overrides || {})) {
+    if (!Object.prototype.hasOwnProperty.call(overrides, key)) overrides[key] = value
+  }
+  if (!Object.keys(overrides).length) {
+    st.error = '没有修改任何字段'
+    return
   }
   st.busy = true
   st.error = ''
@@ -1003,7 +1031,7 @@ onBeforeUnmount(() => {
                 <div v-if="editState[item.path] && editState[item.path].open" class="vn-correct">
                   <div class="vn-correct-head">
                     <strong>人工纠错</strong>
-                    <span>用 TMDB ID 重新识别，或直接编辑识别字段。确认改名后修正会随这个文件保存，下次仍以最初文件名取信息。</span>
+                    <span>用 TMDB ID 重新识别，或直接编辑识别字段与原文件名信息（剪辑版本、平台、来源、REMUX、发布修订、制作组）。ffprobe 技术参数保持只读；确认改名后修正随这个文件保存。</span>
                   </div>
 
                   <div class="vn-correct-tmdb">
@@ -1035,7 +1063,7 @@ onBeforeUnmount(() => {
                     >{{ editState[item.path].busy ? '处理中…' : '按 TMDB ID 重新识别' }}</button>
                   </div>
 
-                  <div class="vn-correct-rule"><span>或手动编辑识别字段</span></div>
+                  <div class="vn-correct-rule"><span>或手动编辑识别字段与原文件名信息</span></div>
 
                   <div class="vn-edit-grid">
                     <label class="vn-edit-field vn-edit-wide">
@@ -1087,6 +1115,31 @@ onBeforeUnmount(() => {
                         :disabled="editState[item.path].fields.type === '电影'"
                       />
                     </label>
+                    <div class="vn-edit-section-title">原文件名信息（provenance）</div>
+                    <label class="vn-edit-field">
+                      <span>剪辑版本 edition</span>
+                      <input v-model="editState[item.path].fields.edition" class="vn-input" type="text" autocomplete="off" placeholder="Director's Cut / Extended / Uncut…" />
+                    </label>
+                    <label class="vn-edit-field">
+                      <span>平台 web_source</span>
+                      <input v-model="editState[item.path].fields.web_source" class="vn-input" type="text" autocomplete="off" placeholder="NF / DSNP / AMZN / TVB…" />
+                    </label>
+                    <label class="vn-edit-field">
+                      <span>来源 resource_type</span>
+                      <input v-model="editState[item.path].fields.resource_type" class="vn-input" type="text" autocomplete="off" placeholder="WEB-DL / BluRay / BDRip / HDTV…" />
+                    </label>
+                    <label class="vn-edit-field">
+                      <span>发布修订 revision</span>
+                      <input v-model="editState[item.path].fields.revision" class="vn-input" type="text" autocomplete="off" placeholder="PROPER / REPACK / RERIP…" />
+                    </label>
+                    <label class="vn-edit-field vn-edit-wide">
+                      <span>制作组 release_group</span>
+                      <input v-model="editState[item.path].fields.release_group" class="vn-input" type="text" autocomplete="off" placeholder="留空则使用 NoGroup" />
+                    </label>
+                    <label class="vn-edit-check">
+                      <input v-model="editState[item.path].fields.remux" type="checkbox" />
+                      <span>REMUX</span>
+                    </label>
                   </div>
 
                   <div class="vn-correct-actions">
@@ -1106,7 +1159,7 @@ onBeforeUnmount(() => {
                     >恢复自动识别</button>
                   </div>
                   <p v-if="editState[item.path].error" class="vn-banner vn-banner-error">{{ editState[item.path].error }}</p>
-                  <p class="vn-correct-hint">人工修改的字段来源会标为「手动修正」。重置表单只还原输入框；恢复自动识别才会丢弃已保存的修正。表单里的季/集仅用于电视剧。</p>
+                  <p class="vn-correct-hint">人工修改的字段来源会标为「手动修正」；清空是有效的修正（制作组清空后回退为 NoGroup）。重置表单只还原输入框；恢复自动识别才会丢弃已保存的修正。分辨率、视频编码、位深、HDR 特效、帧率、音频编码、声道、Atmos、音轨数由 ffprobe 读取，不提供人工修改。</p>
                 </div>
 
                 <details class="vn-details" open>
@@ -2390,6 +2443,32 @@ onBeforeUnmount(() => {
   gap: 8px 10px;
 }
 .vn-edit-wide { grid-column: span 2; }
+.vn-edit-section-title {
+  grid-column: 1 / -1;
+  margin-top: 3px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--vn-line);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--vn-accent);
+  letter-spacing: 0.01em;
+}
+.vn-edit-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: end;
+  height: 32px;
+  padding: 0 3px;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+.vn-edit-check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--vn-accent);
+}
 .vn-correct-actions {
   display: flex;
   align-items: center;

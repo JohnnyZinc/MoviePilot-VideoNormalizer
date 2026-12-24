@@ -379,10 +379,15 @@ def _ffprobe_comparison_values(probe: Any) -> Dict[str, str]:
     }
 
 
-def _filename_comparison_values(item: Mapping[str, Any]) -> Dict[str, str]:
+def _filename_comparison_values(
+    item: Mapping[str, Any], raw_provenance: Optional[Mapping[str, Any]] = None
+) -> Dict[str, str]:
     """Original filename/directory parsed candidates for the comparison table."""
     meta = item.get("meta") if isinstance(item.get("meta"), Mapping) else {}
-    prov = item.get("provenance") if isinstance(item.get("provenance"), Mapping) else {}
+    if isinstance(raw_provenance, Mapping):
+        prov = raw_provenance
+    else:
+        prov = item.get("provenance") if isinstance(item.get("provenance"), Mapping) else {}
     from_meta = _probe_from_meta(meta)
     audio_count = _to_int(from_meta.get("audio_count"))
     effects = from_meta.get("effects") or ""
@@ -414,13 +419,15 @@ def _filename_comparison_values(item: Mapping[str, Any]) -> Dict[str, str]:
     }
 
 
-def _annotate_field_comparisons(item: Mapping[str, Any]) -> None:
+def _annotate_field_comparisons(
+    item: Mapping[str, Any], raw_provenance: Optional[Mapping[str, Any]] = None
+) -> None:
     """Attach the ffprobe and original-filename candidate columns to each field."""
     fields = item.get("fields")
     if not isinstance(fields, list) or not fields:
         return
     probe_values = _ffprobe_comparison_values(item.get("probe"))
-    filename_values = _filename_comparison_values(item)
+    filename_values = _filename_comparison_values(item, raw_provenance)
     for field in fields:
         if not isinstance(field, dict):
             continue
@@ -512,11 +519,18 @@ def _candidate_dict(candidate: Any) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 _RECOGNITION_TEXT_KEYS = ("title", "original_title", "en_title", "original_language", "year")
+_PROVENANCE_TEXT_KEYS = ("edition", "web_source", "resource_type", "revision", "release_group")
 _MANUAL_SOURCE_FIELD_KEYS = {
     "main_title": {"title", "original_title", "en_title", "original_language"},
     "second_title": {"title", "original_title", "en_title", "original_language"},
     "year": {"year"},
     "episode": {"season", "episode", "type"},
+    "edition": {"edition"},
+    "platform": {"web_source", "platform"},
+    "source": {"resource_type", "source"},
+    "remux": {"remux", "resource_type"},
+    "revision": {"revision"},
+    "release_group": {"release_group"},
 }
 
 
@@ -560,6 +574,26 @@ def _normalise_recognition_overrides(raw: Any) -> Dict[str, Any]:
     for key in _RECOGNITION_TEXT_KEYS:
         if key in raw:
             out[key] = _as_text(raw.get(key))
+    # 原文件名推断字段：全部允许人工修改，包括清空（清空后由默认规则处理，如制作组 NoGroup）。
+    for key in _PROVENANCE_TEXT_KEYS:
+        if key in raw:
+            out[key] = _as_text(raw.get(key))
+    if "platform" in raw and "web_source" not in raw:
+        out["web_source"] = _as_text(raw.get("platform"))
+    if "source" in raw and "resource_type" not in raw:
+        out["resource_type"] = _as_text(raw.get("source"))
+    if "remux" in raw:
+        remux_raw = raw.get("remux")
+        if isinstance(remux_raw, str):
+            low = remux_raw.strip().lower()
+            if low in ("", "0", "false", "no", "off", "否"):
+                out["remux"] = False
+            elif low in ("1", "true", "yes", "on", "remux", "是"):
+                out["remux"] = True
+            else:
+                raise ValueError("REMUX 只能是是/否或 true/false")
+        else:
+            out["remux"] = bool(remux_raw)
     if "type" in raw:
         type_raw = raw.get("type")
         if type_raw in (None, "") or not _as_text(type_raw):
@@ -642,6 +676,17 @@ def _apply_recognition_overrides(
         ) or ""
 
 
+def _apply_provenance_overrides(
+    provenance: Dict[str, Any], overrides: Mapping[str, Any]
+) -> None:
+    """把人工编辑的原文件名推断字段覆盖到 provenance 视图。"""
+    for key in _PROVENANCE_TEXT_KEYS:
+        if key in overrides:
+            provenance[key] = overrides[key]
+    if "remux" in overrides:
+        provenance["remux"] = bool(overrides["remux"])
+
+
 def _apply_manual_field_sources(
     fields: Any, overrides: Mapping[str, Any]
 ) -> None:
@@ -672,7 +717,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "0.5.2"
+    plugin_version = "0.5.4"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1420,6 +1465,8 @@ class VideoNormalizer(_PluginBase):
                 provenance["resource_type"] = meta_values["resource_type"]
             if not provenance.get("web_source") and meta_values.get("web_source"):
                 provenance["web_source"] = meta_values["web_source"]
+            filename_provenance = dict(provenance)
+            _apply_provenance_overrides(provenance, overrides_spec)
             item["provenance"] = provenance
             if not probe_enabled:
                 fallback_probe = _probe_from_meta(meta)
@@ -1458,7 +1505,7 @@ class VideoNormalizer(_PluginBase):
             item["fields"] = list(built.get("fields") or [])
             item["warnings"] = list(built.get("warnings") or [])
             _apply_manual_field_sources(item["fields"], overrides_spec)
-            _annotate_field_comparisons(item)
+            _annotate_field_comparisons(item, filename_provenance)
             if not probe_enabled and probe_result.get("_from_filename"):
                 for field in item["fields"]:
                     if field.get("key") in _FILENAME_PROBE_KEYS:
