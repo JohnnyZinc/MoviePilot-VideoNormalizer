@@ -631,3 +631,29 @@ def test_movie_ignores_season_episode_parsed_from_filename():
     tv_preview = naming.build_preview(tv, probe, prov, "x.mp4", file_ext=".mp4")
     assert ".S01E01." in tv_preview["filename"]
     assert next(field for field in tv_preview["fields"] if field["key"] == "episode")["value"] == "S01E01"
+
+
+def test_build_folder_name_uses_identity_only():
+    movie = {
+        "title": "爱情万岁",
+        "original_title": "爱情万岁",
+        "en_title": "Vive L'Amour",
+        "original_language": "zh",
+        "year": "1994",
+        "type": "电影",
+    }
+    assert naming.build_folder_name(movie) == "爱情万岁.Vive.L'Amour.1994"
+    tv = {
+        "title": "庆余年",
+        "en_title": "Joy of Life",
+        "original_language": "zh",
+        "year": "2019",
+        "type": "电视剧",
+        "season": 1,
+        "episode": 1,
+    }
+    # 文件夹只保留标题/年份，不带季集或发布技术信息。
+    assert naming.build_folder_name(tv) == "庆余年.Joy.of.Life.2019"
+    assert naming.build_folder_name({"title": "Unknown"}) == "Unknown"
+    assert naming.build_folder_name(None) == ""
+    assert naming.build_folder_name({"year": "2024"}) == ""

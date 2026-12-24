@@ -628,6 +628,28 @@ def _compose(
 # 对外入口
 
 
+def build_folder_name(media: Any) -> str:
+    """生成规范文件夹名：``{主标题}[.{第二标题}].{年份}``。
+
+    文件夹只保留作品身份，不带季集、分辨率、来源、制作组等发布信息，
+    这样电影目录和剧集根目录都可以使用同一套标题/年份规则；缺少主标题返回空串。
+    """
+    if not isinstance(media, Mapping):
+        return ""
+    titles = pick_titles(media)
+    main = clean_segment(titles["main"])
+    if not main:
+        return ""
+    segments = [main]
+    second = clean_segment(titles["second"])
+    if second and second.casefold() != main.casefold():
+        segments.append(second)
+    year = clean_segment(_first(media, "year", "release_year", "releaseYear"))
+    if year:
+        segments.append(year)
+    return ".".join(segments)
+
+
 def build_filename(media: Any, probe: Any = None, provenance: Any = None, file_ext: str = "") -> str:
     """生成规范文件名（仅文件名，不含目录）。
 

@@ -764,7 +764,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "0.7.3"
+    plugin_version = "0.8.2"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1054,6 +1054,7 @@ class VideoNormalizer(_PluginBase):
             "applied_candidate": item.get("applied_candidate"),
             "applied_overrides": dict(item.get("applied_overrides") or {}),
             "correction_touched": bool(item.get("correction_touched")),
+            "is_folder": bool(item.get("is_folder")),
         }
         self._prune_preview_cache()
         return token
@@ -1107,6 +1108,11 @@ class VideoNormalizer(_PluginBase):
             "directory": job.get("directory"),
             "directory_recognition": job.get("directory_recognition"),
             "items": items,
+            "folders": [
+                folder
+                for folder in (job.get("folders") or [])
+                if isinstance(folder, dict)
+            ],
             "summary": _summarize(items),
             "total": int(job.get("total") or 0),
             "processed": int(job.get("processed") or 0),
@@ -1129,6 +1135,7 @@ class VideoNormalizer(_PluginBase):
             "total": len(files),
             "processed": 0,
             "items": [],
+            "folders": [],
             "directory_recognition": None,
             "batch_limit": DIRECTORY_MAX_FILES,
             "error": None,
@@ -1145,8 +1152,10 @@ class VideoNormalizer(_PluginBase):
             job["finished_at"] = time.time()
         return self._job_public(job)
 
-    def _start_selection_job(self, files: List[Path]) -> Dict[str, Any]:
-        """Start a background preview for an explicit set of selected files."""
+    def _start_selection_job(
+        self, files: List[Path], folder_paths: Optional[List[Path]] = None
+    ) -> Dict[str, Any]:
+        """Start a background preview for selected files and selected folders."""
         self._prune_jobs()
         job_id = uuid.uuid4().hex
         parents = {str(path.parent) for path in files}
@@ -1158,6 +1167,8 @@ class VideoNormalizer(_PluginBase):
             "total": len(files),
             "processed": 0,
             "items": [],
+            "folders": [],
+            "_folder_targets": [str(path) for path in (folder_paths or [])],
             "directory_recognition": None,
             "batch_limit": DIRECTORY_MAX_FILES,
             "error": None,
@@ -1180,6 +1191,17 @@ class VideoNormalizer(_PluginBase):
         if not isinstance(job, dict):
             return
         try:
+            folder_items: List[Dict[str, Any]] = []
+            for raw_folder in job.get("_folder_targets") or []:
+                try:
+                    folder_items.append(await self._preview_folder(Path(raw_folder)))
+                except Exception as exc:
+                    logger.warning(
+                        "VideoNormalizer 文件夹预览失败 %s: %s", raw_folder, exc
+                    )
+                    folder_items.append(self._folder_error_item(Path(raw_folder), exc))
+            job["folders"] = folder_items
+
             parents: List[str] = []
             for file_path in files:
                 parent_text = str(file_path.parent)
@@ -1276,6 +1298,8 @@ class VideoNormalizer(_PluginBase):
             return
         try:
             directory_media = None
+            dmeta = None
+            folder_item: Optional[Dict[str, Any]] = None
             try:
                 dctx = await MediaChain().async_recognize_by_path(
                     str(directory), obtain_images=False
@@ -1286,6 +1310,10 @@ class VideoNormalizer(_PluginBase):
                     dmeta = self._metainfo_for(directory)
                 if directory_media is not None:
                     job["directory_recognition"] = _recognized_dict(directory_media, dmeta)
+                    folder_item = await self._preview_folder(
+                        directory, media=directory_media, meta=dmeta
+                    )
+                    job["folders"] = [folder_item]
             except Exception as exc:
                 logger.warning("VideoNormalizer 目录识别失败 %s: %s", directory, exc)
 
@@ -1337,6 +1365,12 @@ class VideoNormalizer(_PluginBase):
                     if isinstance(item, dict) and item.get("recognized"):
                         job["directory_recognition"] = item["recognized"]
                         break
+            if not job.get("folders"):
+                fallback_rec = job.get("directory_recognition")
+                if isinstance(fallback_rec, dict):
+                    job["folders"] = [
+                        await self._preview_folder(directory, recognized=fallback_rec)
+                    ]
             job["_base_items"] = copy.deepcopy(job.get("items") or [])
             job["batch_analysis"] = batch_mod.analyze_batch(job["_base_items"])
             job["state"] = "done"
@@ -1611,6 +1645,84 @@ class VideoNormalizer(_PluginBase):
             item["error"] = "预览失败：%s" % exc
             return item
 
+    def _folder_error_item(self, folder: Path, exc: Exception) -> Dict[str, Any]:
+        return {
+            "kind": "folder",
+            "is_folder": True,
+            "path": str(folder),
+            "directory": str(folder.parent),
+            "old_name": folder.name,
+            "new_name": "",
+            "new_path": "",
+            "ext": "",
+            "status": "error",
+            "error": "预览失败：%s" % exc,
+            "warnings": [],
+            "recognized": None,
+            "meta": {},
+            "probe": {},
+            "provenance": {},
+            "fields": [],
+            "preview_token": "",
+            "candidates": [],
+            "origin_path": str(folder),
+            "origin_name": folder.name,
+            "origin_directory": str(folder.parent),
+            "applied_candidate": None,
+            "applied_overrides": {},
+            "correction_touched": False,
+        }
+
+    async def _preview_folder(
+        self,
+        folder: Path,
+        *,
+        media: Any = None,
+        meta: Any = None,
+        recognized: Optional[Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Build the preview item for the folder itself (title + second title + year)."""
+        item = self._folder_error_item(folder, RuntimeError(""))
+        item["status"] = "error"
+        item["error"] = None
+        try:
+            rec: Optional[Dict[str, Any]] = dict(recognized) if isinstance(recognized, Mapping) else None
+            if rec is None:
+                if media is None:
+                    ctx = await MediaChain().async_recognize_by_path(
+                        str(folder), obtain_images=False
+                    )
+                    media = _get(ctx, "media_info")
+                    meta = _get(ctx, "meta_info")
+                    if meta is None:
+                        meta = self._metainfo_for(folder)
+                if media is not None:
+                    rec = _recognized_dict(media, meta)
+            if not isinstance(rec, dict) or not rec:
+                item["status"] = "unrecognized"
+                item["warnings"] = ["未识别到文件夹信息"]
+                return item
+            item["recognized"] = rec
+            new_name = naming_mod.build_folder_name(rec)
+            if not new_name:
+                item["status"] = "error"
+                item["error"] = "未能生成规范文件夹名"
+                return item
+            if "/" in new_name or "\\" in new_name or new_name in (".", ".."):
+                item["status"] = "error"
+                item["error"] = "生成的文件夹名包含非法路径字符"
+                return item
+            item["new_name"] = new_name
+            item["new_path"] = str(folder.with_name(new_name))
+            item["status"] = "same" if new_name == folder.name else "ready"
+            item["preview_token"] = self._issue_preview_token(item, rec)
+            return item
+        except Exception as exc:
+            logger.exception("VideoNormalizer 文件夹预览失败 %s: %s", folder, exc)
+            item["status"] = "error"
+            item["error"] = "预览失败：%s" % exc
+            return item
+
     def _collect_media_files(self, directory: Path, limit: int = DIRECTORY_MAX_FILES) -> List[Path]:
         out: List[Path] = []
         try:
@@ -1678,14 +1790,28 @@ class VideoNormalizer(_PluginBase):
                 overrides_provided=overrides_provided,
                 reset_correction=reset_correction,
             )
-            data = {
+            self._prune_jobs()
+            job_id = uuid.uuid4().hex
+            now = time.time()
+            job: Dict[str, Any] = {
+                "id": job_id,
                 "mode": "file",
                 "directory": str(target.parent),
-                "directory_recognition": None,
+                "state": "done",
+                "total": 1,
+                "processed": 1,
                 "items": [item],
-                "summary": _summarize([item]),
+                "folders": [],
+                "directory_recognition": None,
+                "batch_limit": DIRECTORY_MAX_FILES,
+                "error": None,
+                "created_at": now,
+                "finished_at": now,
+                "_base_items": copy.deepcopy([item]),
+                "batch_analysis": batch_mod.analyze_batch([item]),
             }
-            return _ok(data)
+            self._jobs()[job_id] = job
+            return _ok(self._job_public(job))
 
         except ValueError as exc:
             return _fail(str(exc))
@@ -1712,11 +1838,16 @@ class VideoNormalizer(_PluginBase):
 
             files: List[Path] = []
             seen: set = set()
+            folder_paths: List[Path] = []
+            seen_folders: set = set()
             for raw_path in raw_paths:
                 target = self._resolve_allowed(raw_path)
                 if not target.exists():
                     return _fail("路径不存在：%s" % target)
                 if target.is_dir():
+                    if str(target) not in seen_folders:
+                        seen_folders.add(str(target))
+                        folder_paths.append(target)
                     found = self._collect_media_files(target, DIRECTORY_MAX_FILES + 1)
                     if len(files) + len(found) > DIRECTORY_MAX_FILES:
                         return _fail(
@@ -1736,14 +1867,14 @@ class VideoNormalizer(_PluginBase):
                     continue
                 seen.add(str(target))
                 files.append(target)
-            if not files:
+            if not files and not folder_paths:
                 return _fail("所选目录或文件中没有可处理的媒体文件")
-            return _ok(self._start_selection_job(files))
+            return _ok(self._start_selection_job(files, folder_paths))
         except ValueError as exc:
             return _fail(str(exc))
         except Exception as exc:
             logger.exception("VideoNormalizer /preview_selected 失败: %s", exc)
-            return _fail("预览选中文件失败：%s" % exc)
+            return _fail("预览选中项失败：%s" % exc)
 
     async def api_tv_options(self, request: Request) -> Dict[str, Any]:
         """读取 TMDB 电视剧详情：季列表、剧集组列表，以及所选剧集组内各季。"""
@@ -2004,6 +2135,11 @@ class VideoNormalizer(_PluginBase):
                     old_token = _as_text(current_item.get("preview_token"))
                     if old_token:
                         old_tokens.add(old_token)
+            for current_folder in job.get("folders") or []:
+                if isinstance(current_folder, Mapping):
+                    old_token = _as_text(current_folder.get("preview_token"))
+                    if old_token:
+                        old_tokens.add(old_token)
             for base in base_items:
                 if not isinstance(base, Mapping):
                     continue
@@ -2124,10 +2260,43 @@ class VideoNormalizer(_PluginBase):
                     )
                 new_items.append(item)
 
+            new_folders: List[Dict[str, Any]] = []
+            for current_folder in job.get("folders") or []:
+                if not isinstance(current_folder, Mapping):
+                    continue
+                folder_item = copy.deepcopy(dict(current_folder))
+                folder_rec = copy.deepcopy(series_rec)
+                folder_rec["season"] = None
+                folder_rec["episode"] = None
+                folder_rec["season_episode"] = ""
+                folder_item["recognized"] = folder_rec
+                folder_item["batch_applied"] = True
+                folder_item["warnings"] = []
+                folder_new_name = naming_mod.build_folder_name(folder_rec)
+                folder_path = Path(_as_text(folder_item.get("path")))
+                if not folder_new_name or "/" in folder_new_name or "\\" in folder_new_name:
+                    folder_item["status"] = "error"
+                    folder_item["error"] = "未能生成规范文件夹名"
+                    folder_item["new_name"] = ""
+                    folder_item["new_path"] = ""
+                    folder_item["preview_token"] = ""
+                else:
+                    folder_item["error"] = None
+                    folder_item["new_name"] = folder_new_name
+                    folder_item["new_path"] = str(folder_path.with_name(folder_new_name))
+                    folder_item["status"] = (
+                        "same" if folder_new_name == _as_text(folder_item.get("old_name")) else "ready"
+                    )
+                    folder_item["preview_token"] = self._issue_preview_token(
+                        folder_item, folder_rec
+                    )
+                new_folders.append(folder_item)
+
             cache = self._cache()
             for token in old_tokens:
                 cache.pop(token, None)
             job["items"] = new_items
+            job["folders"] = new_folders
             job["processed"] = len(new_items)
             job["state"] = "done"
             job["batch_analysis"] = analysis
@@ -2322,6 +2491,7 @@ class VideoNormalizer(_PluginBase):
             if time.time() - float(record.get("created_at") or 0) > PREVIEW_TTL_SECONDS:
                 cache.pop(token, None)
                 return _fail("预览已过期，请重新预览")
+            is_folder = bool(record.get("is_folder"))
 
             try:
                 current = self._resolve_allowed(raw_path)
@@ -2337,22 +2507,22 @@ class VideoNormalizer(_PluginBase):
 
             old_name = current.name
             if old_name != record.get("old_name"):
-                return _fail("文件名已发生变化，与预览记录不一致，请重新预览")
+                return _fail("名称已发生变化，与预览记录不一致，请重新预览")
 
             manual_name = "new_name" in body and body.get("new_name") is not None
             if manual_name:
                 raw_new_name = body.get("new_name")
                 if not isinstance(raw_new_name, str):
-                    return _fail("手动新文件名必须是字符串")
+                    return _fail("手动新名称必须是字符串")
                 new_name = raw_new_name.strip()
                 if not new_name or "/" in new_name or "\\" in new_name or "\x00" in new_name or new_name in (".", ".."):
-                    return _fail("手动新文件名非法")
-                if current.suffix and not new_name.lower().endswith(current.suffix.lower()):
+                    return _fail("手动新文件夹名非法" if is_folder else "手动新文件名非法")
+                if not is_folder and current.suffix and not new_name.lower().endswith(current.suffix.lower()):
                     return _fail("手动新文件名必须保留原扩展名：%s" % current.suffix)
             else:
                 new_name = _as_text(record.get("new_name"))
                 if not new_name or "/" in new_name or "\\" in new_name or new_name in (".", ".."):
-                    return _fail("预览记录中的新文件名非法")
+                    return _fail("预览记录中的新文件夹名非法" if is_folder else "预览记录中的新文件名非法")
 
             try:
                 new_target = self._resolve_allowed(str(current.with_name(new_name)))
@@ -2361,21 +2531,25 @@ class VideoNormalizer(_PluginBase):
             if new_target.parent != current.parent:
                 return _fail("只允许在同一目录内改名")
             if new_target.name != new_name:
-                return _fail("新文件名非法")
+                return _fail("新名称非法")
 
             if not current.exists():
-                return _fail("源文件不存在：%s" % current)
-            if not current.is_file():
+                return _fail(("源目录不存在：%s" if is_folder else "源文件不存在：%s") % current)
+            if is_folder and not current.is_dir():
+                return _fail("源路径不是目录：%s" % current)
+            if not is_folder and not current.is_file():
                 return _fail("源路径不是普通文件：%s" % current)
             if new_target.exists():
-                return _fail("目标文件已存在，拒绝覆盖：%s" % new_target)
+                return _fail(("目标目录已存在，拒绝覆盖：%s" if is_folder else "目标文件已存在，拒绝覆盖：%s") % new_target)
             if new_target == current:
-                return _fail("新文件名与旧文件名相同，无需改名")
+                return _fail("新名称与旧名称相同，无需改名")
 
-            try:
-                file_size: Optional[int] = current.stat().st_size
-            except OSError:
-                file_size = None
+            file_size: Optional[int] = None
+            if not is_folder:
+                try:
+                    file_size = current.stat().st_size
+                except OSError:
+                    file_size = None
 
             try:
                 current.rename(new_target)
@@ -2385,6 +2559,99 @@ class VideoNormalizer(_PluginBase):
             records = self._load_history()
             now = _now_iso()
             lineages = self._load_lineages()
+            if is_folder:
+                old_prefix = str(current).rstrip("/") + "/"
+                new_prefix = str(new_target).rstrip("/") + "/"
+
+                def _move_path(value: Any) -> Any:
+                    text = _as_text(value)
+                    if text.startswith(old_prefix):
+                        return new_prefix + text[len(old_prefix):]
+                    return value
+
+                # 已改名的子文件仍在文件夹内；父目录改名后同步历史与谱系中的当前路径。
+                for idx, existing in enumerate(records):
+                    if not isinstance(existing, Mapping):
+                        continue
+                    updated = dict(existing)
+                    moved = _move_path(updated.get("new_path"))
+                    if moved != updated.get("new_path"):
+                        updated["new_path"] = moved
+                        records[idx] = updated
+                for idx, lineage_value in enumerate(lineages):
+                    if not isinstance(lineage_value, Mapping):
+                        continue
+                    updated_lineage = dict(lineage_value)
+                    moved = _move_path(updated_lineage.get("current_path"))
+                    if moved != updated_lineage.get("current_path"):
+                        updated_lineage["current_path"] = moved
+                        lineages[idx] = updated_lineage
+                # 尚未确认的子文件 token 还可用：更新其真实路径。
+                for other_token, cached in cache.items():
+                    if other_token == token or not isinstance(cached, Mapping):
+                        continue
+                    moved = _move_path(cached.get("path"))
+                    if moved != cached.get("path"):
+                        cached["path"] = moved
+                        cached_new = _move_path(cached.get("new_path"))
+                        if cached_new != cached.get("new_path"):
+                            cached["new_path"] = cached_new
+
+                entry_id = uuid.uuid4().hex
+                new_record: Dict[str, Any] = {
+                    "id": entry_id,
+                    "ts": now,
+                    "original_path": str(current),
+                    "new_path": str(new_target),
+                    "original_name": old_name,
+                    "old_name": old_name,
+                    "new_name": new_name,
+                    "title": record.get("title") or "",
+                    "tmdb_id": record.get("tmdb_id"),
+                    "media_source": record.get("media_source"),
+                    "media_id": record.get("media_id"),
+                    "year": record.get("year") or "",
+                    "media_type": "文件夹",
+                    "size": None,
+                    "status": "completed",
+                    "undone_at": None,
+                    "warnings": [],
+                    "kind": "folder",
+                    "lineage_id": None,
+                    "origin_path": str(current),
+                    "origin_name": old_name,
+                    "origin_directory": str(current.parent),
+                    "lineage_step": 1,
+                }
+                records.insert(0, new_record)
+                try:
+                    self._save_history(records)
+                    try:
+                        self._save_lineages(lineages)
+                    except Exception:
+                        raise
+                except Exception as exc:
+                    try:
+                        new_target.rename(current)
+                    except Exception:
+                        pass
+                    logger.exception("VideoNormalizer 写文件夹历史失败，已尝试回退: %s", exc)
+                    return _fail("写入历史或文件谱系失败，已尝试回退改名：%s" % exc)
+
+                cache.pop(token, None)
+                return _ok(
+                    {
+                        "id": new_record["id"],
+                        "original_path": new_record["original_path"],
+                        "new_path": new_record["new_path"],
+                        "new_name": new_record["new_name"],
+                        "kind": "folder",
+                        "lineage_id": None,
+                        "origin_path": new_record["origin_path"],
+                        "origin_name": new_record["origin_name"],
+                        "updated": False,
+                    }
+                )
             matches = [
                 i
                 for i, lineage in enumerate(lineages)
@@ -2547,12 +2814,75 @@ class VideoNormalizer(_PluginBase):
             record = dict(records[index])
             if record.get("status") != "completed":
                 return _fail("该记录当前状态不可回滚（可能已回滚）")
+            is_folder_record = _as_text(record.get("kind")) == "folder"
 
             try:
                 original_path = self._resolve_allowed(record.get("original_path"))
                 new_path = self._resolve_allowed(record.get("new_path"))
             except ValueError as exc:
                 return _fail(str(exc))
+
+            if is_folder_record:
+                if original_path.exists():
+                    return _fail("原始目录已存在，无法回滚：%s" % original_path)
+                if not new_path.exists():
+                    return _fail("改名后的目录不存在，无法回滚：%s" % new_path)
+                if not new_path.is_dir():
+                    return _fail("改名后的路径不是目录：%s" % new_path)
+                try:
+                    new_path.rename(original_path)
+                except OSError as exc:
+                    return _fail("回滚失败：%s" % exc)
+
+                history_before = [dict(item) for item in records]
+                lineages = self._load_lineages()
+                new_prefix = str(new_path).rstrip("/") + "/"
+                old_prefix = str(original_path).rstrip("/") + "/"
+
+                def _restore_path(value: Any) -> Any:
+                    text = _as_text(value)
+                    if text.startswith(new_prefix):
+                        return old_prefix + text[len(new_prefix):]
+                    return value
+
+                for idx, existing in enumerate(records):
+                    if not isinstance(existing, Mapping):
+                        continue
+                    updated = dict(existing)
+                    moved = _restore_path(updated.get("new_path"))
+                    if moved != updated.get("new_path"):
+                        updated["new_path"] = moved
+                        records[idx] = updated
+                for idx, lineage_value in enumerate(lineages):
+                    if not isinstance(lineage_value, Mapping):
+                        continue
+                    updated_lineage = dict(lineage_value)
+                    moved = _restore_path(updated_lineage.get("current_path"))
+                    if moved != updated_lineage.get("current_path"):
+                        updated_lineage["current_path"] = moved
+                        lineages[idx] = updated_lineage
+
+                record["status"] = "undone"
+                record["undone_at"] = _now_iso()
+                records[index] = record
+                try:
+                    self._save_history(records)
+                    try:
+                        self._save_lineages(lineages)
+                    except Exception:
+                        try:
+                            self._save_history(history_before)
+                        except Exception:
+                            logger.exception("VideoNormalizer 回滚恢复历史失败")
+                        raise
+                except Exception as exc:
+                    try:
+                        original_path.rename(new_path)
+                    except Exception:
+                        pass
+                    logger.exception("VideoNormalizer 文件夹回滚写历史失败: %s", exc)
+                    return _fail("回滚后写历史或谱系失败，已尝试恢复：%s" % exc)
+                return _ok(record)
 
             if original_path.exists():
                 return _fail("原始路径已存在，无法回滚：%s" % original_path)
@@ -2568,6 +2898,8 @@ class VideoNormalizer(_PluginBase):
             expected_new_name = _as_text(record.get("new_name"))
             if expected_new_name and new_path.name != expected_new_name:
                 return _fail("历史记录中的新文件名不一致")
+            if not original_path.parent.exists():
+                return _fail("原始目录不存在（可能已被重命名）；请先回滚父文件夹")
 
             try:
                 new_path.rename(original_path)
