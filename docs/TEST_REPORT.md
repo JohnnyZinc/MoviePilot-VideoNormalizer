@@ -1,6 +1,6 @@
 # VideoNormalizer 验证报告
 
-日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.4.4（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3/v0.4.4 见文末）
+日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.5.2（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3–v0.4.4 与 v0.5 见文末）
 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
@@ -192,3 +192,57 @@
   截图 `screenshots/17-v044-all-fields.png`。
 - 测试更新：固定键测试断言 `STANDARD_FIELDS`；`video_bit` 已含在 codec 时仍保留行且 value/source 为空；电影 `episode` 行保留但为空；全套 **211 passed**。
 - 部署后插件 v0.4.4 `state=true, runtime_status=active`；临时验证账号已删除、历史为空、真实媒体文件未改动。
+
+## v0.5 最初文件名基准 + 人工纠错（当前版本 v0.5.2）
+
+### 1. 规则落地
+
+- `_preview_one` 对插件改过名的当前文件（内部记录 `lineage`）使用最初 `origin_path / origin_name` 做：
+  `provenance.parse_provenance`、`MediaChain.async_recognize_by_path`/`MetaInfoPath`、原文件名推断列与 `naming.build_preview(original_filename=origin_name)`；
+  当前物理 `path` 只用于存在性、ffprobe 和实际 rename。界面不出现“谱系”术语，只显示「最初文件名：A」。
+- 记录更新语义：首次插件改名 A→B 新建一条记录；同一文件再次规范时（例如 B→C）**更新原记录**为 A→C，原 `id` 不变、`lineage_step=1`、不新增也不保留 B 的记录。
+- 外部改名不关联：插件只跟踪自己改名后的最新 `new_path`；外部 C→D 不写记录；旧记录 A→C 指向 C 不存在时提示
+  「路径不存在（可能已被外部移动、删除或重命名）」；D 按全新文件处理（`origin_is_current=true, lineage_id=null`）。
+- 人工纠错：`/preview` 增加 `candidate`、`overrides`、`reset_correction`；字段来源标「手动修正」；确认改名后保存到该文件，下次无参预览自动沿用；可清除恢复自动。
+  `/rename` 增加可选 `new_name`（手动改名，必须保留扩展名），后端校验同目录/不覆盖/不穿越。
+- 记录页新增「重新规范」按钮：找到该文件最新记录路径，切到改名页打开预览；使用最初文件名基准与已保存修正。
+
+### 2. 真实 API 顺序验证（临时目录复制真实 STRM，未碰正式影视库）
+
+1. 预览最初 A：`status=ready, origin_is_current=true, lineage_id=""`。
+2. 手动 `new_name` 把 A 改成故意错误的 `错误中间名.strm`：`updated=false`；历史 `total=1`，record id `573b682e…`，origin=A，new=错误中间名。
+3. 重新预览错误名 B：`old_name=错误中间名.strm`，`origin_name=A`，`origin_is_current=false`，使用 A 识别出正确的规范名 Bcanonical；`main_title.filename_value=宝贝计划`（来自最初 A）。
+4. 确认改名为规范 Bcanonical：`updated=true`，record id 仍 `573b682e…`，历史 `total=1`，记录变为 origin=A → 规范 Bcanonical；磁盘仅该文件。
+5. 再次预览规范名：`status=same`，`origin_name=A`，仍签发 token（支持手动改名）。
+6. 手动字段覆盖 `title/original_title=宝贝计划手动版`、`en_title=Manual Cut`、`original_language=zh`、`year=2007`、`type=电影`：
+   先得到 `宝贝计划手动版.Manual.Cut.2007…`；`main_title/second_title/year.source=手动修正`，旧候选 `filename_value` 保留为最初 A 的宝贝计划/2006。
+   改名后 `updated=true`、同 id；history 仍 `total=1`，A→手动规范名。
+7. 对改名后的文件无参再次预览：自动沿用已保存 `applied_overrides`（`correction_touched=false`），识别标题/年份仍为手动值，`status=same`。
+8. `reset_correction:true`：忽略保存修正，重新按最初 A 自动识别（标题宝贝计划/2006）并给出规范新名；改名后同 id 更新回 A→规范名，保存修正被清除。
+9. TMDB ID：真实 `[瘦身十律]...S01E01...mp4` 以 `candidate={themoviedb,226145,电影}, overrides:{}` 预览，`status=ready`，
+   `recognized.title=瘦身十律, tmdb_id=226145, type=电影`，新名无 S01E01，`applied_candidate` 记录正确。
+10. 外部改名：把插件最终输出 C 用 SSH `mv` 成 `外部改名D.strm`；再按旧记录路径 C 预览，返回 `success=false` 和外部移动/删除/重命名提示；
+    对 D 预览得到 `origin_is_current=true, lineage_id="", origin_name=D`（全新文件）；旧 history 仍为 A→C 未改。
+11. TMDB 候选持久化与回滚：用 `candidate=25676/电影` 预览 A → 改名 Bcanonical → 无参预览 Bcanonical 自动沿用该 candidate（`correction_touched=false`）；
+    调 `/rollback` 成功 `status=undone`，文件回到 A；再预览 A：`origin_is_current=true, lineage_id="", applied_candidate=null`（关联与修正已随回滚清除）。
+
+### 3. 真机浏览器验证（临时全权账号，仅测临时目录）
+
+- 文件预览弹窗新增「人工纠错」按钮、可编辑新文件名输入框；用该 UI 把 A 手动改成错误 B：确认按钮可用，成功后显示已改名、关闭后目录自动刷新为错误 B。
+- 重新点错误 B：弹窗显示「最初文件名」条与 A；默认新名已按 A 重新生成为正确规范名；打开人工纠错面板，TMDB ID 自动回填 25676。
+- 点「按 TMDB ID 重新识别」：出现 `TMDB 人工指定` 标签、TMDB 链接正确。修改字段并点「应用字段并重算」：新名为 `宝贝计划手动版.Manual.Cut.2007…`，
+  出现 `字段已手动修正` 标签，主标题/第二标题/年份来源均为「手动修正」。
+- 点确认改名后切到「改名记录」：**页面只有 1 条记录**，id 未变，规范前是 A，规范后是最终手动规范名；页面完全不包含中间错误名 `错误中间名B`。
+- 记录卡片有「重新规范」与「回滚」按钮；点「重新规范」自动切回文件重命名页并打开当前最终路径的预览，仍显示最初文件名 A，人工修正标签/字段值仍在（已随文件保存）。
+- 再次用 SSH 外部改名最终 C→D，再点记录「重新规范」：改名页预览弹窗显示
+  「路径不存在（可能已被外部移动、删除或重命名）：…/C」，不会自动找回或改记录。
+- 截图：`screenshots/18-v05-original-basis-correction.png`、`19-v05-correction-panel.png`、`20-v05-history-replaced.png`、`21-v05-external-missing.png`。
+- 期间修复：人工纠错表单输入框被旧 `.vn-input { flex: 1 1 320px }` 在纵向布局下拉伸（v0.5.1 固定高度/禁止 flex 拉伸）；
+  从记录页重新规范时同步刷新文件列表（v0.5.2）。
+
+### 4. 自动化、部署与清理
+
+- `test_naming.py + test_probe.py + test_provenance.py + test_subtitles.py + test_corrections.py`：**216 passed**；`python -m py_compile` 通过；Vue 联邦前端 `npm run build` 通过。`test_corrections.py` 用最小 MoviePilot 桩测试 candidate 规整、字段覆盖/电影清季集、TV 季集重算与来源标记。
+- 部署 v0.5.2：MoviePilot `state=true, runtime_status=active, plugin_version=0.5.2`；remotes URL `?v=0.5.2`。
+- 测试临时目录 `/mnt/user/media/_vn_ui_fixcase` 已删除；临时账号 `vn_ui_verifier` 已删除；插件 reset 后恢复 `enabled=true`；
+  当前 `/history` items=[] total=0；MoviePilot 用户列表只剩 Johnny；真实影视库未改动。

@@ -33,7 +33,23 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 ### POST `/preview`
 
-请求 JSON：`{"path": "/abs/path/to/file.strm" 或 "/abs/dir", "candidate": null | {"media_source": "themoviedb", "media_id": "25676"}}`
+请求 JSON（单文件）：
+
+```json
+{
+  "path": "/abs/path/to/file.strm",
+  "candidate": null,
+  "overrides": {"title": "…", "original_title": "…", "en_title": "…", "original_language": "zh", "year": "2006", "type": "电影", "season": "", "episode": ""},
+  "reset_correction": false
+}
+```
+
+- `candidate`：`{"media_source":"themoviedb","media_id":"25676","type":"电影"|"电视剧"}`（type 可省略，省略按电影后剧集尝试）。
+- `overrides`：人工编辑识别字段；只接受 `title, original_title, en_title, original_language, year, type, season, episode`。
+  `type` 只接受电影/电视剧；季/集为空或非负整数；人工字段来源为「手动修正」；电影忽略季/集。
+- `reset_correction:true`：忽略该文件已保存的人工修正，重新按最初文件名自动识别。`overrides:{}` 表示清除已保存的人工字段；
+  没有 `candidate/overrides` 时沿用该文件上次确认改名时保存的修正。
+- 传候选、字段覆盖或 reset 只对单文件有效；目录/多选任务自动沿用谱系保存的修正。
 
 - 单文件：**同步**返回 `data`：
 
@@ -112,16 +128,29 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
   "fields": [{"key": "...", "label": "中文标签", "value": "...", "source": "TMDB|ffprobe|原文件名|默认值",
               "probe_value": "ffprobe 这一列的值（可为空）", "filename_value": "原文件名推断这一列的值（可为空）"}],
   "preview_token": "uuid-hex",
-  "candidates": []
+  "candidates": [],
+  "origin_path": "/abs/最初的原始文件.strm",
+  "origin_name": "最初的原始文件.strm",
+  "origin_directory": "/abs",
+  "lineage_id": "内部关联 id 或 null",
+  "lineage_rename_count": 1,
+  "origin_is_current": false,
+  "applied_candidate": null,
+  "applied_overrides": {},
+  "correction_touched": false
 }
 ```
 
-- `status=ready` 才可 `rename`；`same` 表示新名与旧名相同；`unrecognized` 时 `new_name` 为空。
+- 插件改名过的文件再次预览时，`recognized / provenance / filename_value / new_name` 都按 `origin_path/origin_name`（最初文件名）计算；
+  `path` 是当前物理文件，用于 ffprobe 和实际 rename。`old_name` 仍是当前实际文件名。
+- `status=ready` 可 `rename`；`same` 表示自动生成新名与当前名相同（仍签发 token，支持手动改名）；`unrecognized` 时 `new_name` 为空。
+- `applied_candidate/applied_overrides` 是本次生效的人工修正（显式传入或沿用已保存）；`correction_touched` 表示本次是否显式覆盖，
+  确认改名时把生效修正保存到该文件。
 - `recognized.type == "电影"` 时，`recognized.season / episode / season_episode` 一律为 `null/null/""`（即使 `meta.season_episode` 从文件名解析到了 SxxEyy），`fields` 也不会出现季集。
 - `provenance.release_group` 等为空时，可用 `MetaInfoPath.resource_team / resource_type / web_source` 兜底。
 - `probe.audio_tracks` 列出全部音轨；`probe.subtitle_count` / `probe.subtitle_tracks` 列出内嵌字幕
   （`index, codec, codec_name, language, title, default, forced, hearing_impaired`）。外挂 `.srt/.ass` 不属于视频流。
-- `fields` 五列对比：`value` + `source` 是最终采用的值/来源；`probe_value` 是 ffprobe 候选；`filename_value` 是原文件名/目录名推断候选；没有就是空字符串。
+- `fields` 五列对比：`value` + `source` 是最终采用的值/来源（人工编辑字段 `source` 为「手动修正」）；`probe_value` 是 ffprobe 候选；`filename_value` 是原文件名/目录名推断候选；没有就是空字符串。
 - 字段明细固定返回 20 行，顺序为：`main_title, second_title, year, edition, episode, resolution, platform, source, remux, video_codec, video_bit, effect, fps, audio_codec, audio_channels, atmos, audio_count, revision, release_group, file_ext`。没有值或未进入最终文件名的字段 `value` / `source` 为空字符串（`probe_value` / `filename_value` 可仍有候选值）。
 - 传 `candidate` 时：用该 `(media_source, media_id)` 锁定候选，重新做媒体详情；只对单文件。
 - 分辨率：同时求宽度档和高度档取较高档（1440x1080 → `1080p`，3840x1600 → `2160p`）。
@@ -134,28 +163,35 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 ### POST `/rename`
 
-请求：`{"path": "/abs/old.strm", "preview_token": "<上次 preview 的 token>"}`
-`data`: `{"id": "记录id", "original_path": "...", "new_path": "...", "new_name": "..."}`
+请求：`{"path": "/abs/old.strm", "preview_token": "<上次 preview 的 token>", "new_name": "可选，手动新文件名"}`
+`data`: `{"id": "记录id", "original_path": "...", "new_path": "...", "new_name": "...", "origin_path": "...", "origin_name": "...", "updated": false}`
 
 - 必须先有匹配的 preview_token（只能成功使用一次，TTL 30 分钟），且重新校验：存在、旧名==预览 old_name、目标不存在、new_name 合法且不跨目录。
+- `new_name` 可选：用于手动文件名覆盖（必须保留原扩展名，不得含 `/ \ NUL`、不得为 `.`/`..`）；不传则使用预览生成的新名。
 - **取消根目录白名单校验**；只要求绝对路径 resolved 且仍在同一父目录内。
-- 执行 `Path.rename`；成功后写历史（内容不截断）。
+- 执行 `Path.rename`。第一次由插件改名某文件：新建一条记录（最初 A→新名），保存其人工修正。
+- 同一文件（插件自己改过名的当前路径）再次规范命名：**更新原记录**为「最初 A→最新名」，`updated=true`、记录 `id` 不变；
+  不保留中间错误名的记录。接口返回的 `original_path/original_name` 仍是最初基准 A，`origin_path/origin_name` 同值。
 
 ### GET `/history`（可带 `?limit=N`，省略即全部）
 
 `data`: `{"items": [...全部记录...], "total": 总记录数}`（按 `ts` 新在前）。
-记录字段：`id, ts, original_path, new_path, original_name, old_name, new_name, title, tmdb_id, media_source, media_id, year, media_type, size, status:"completed"|"undone", undone_at, warnings`。
+记录字段：`id, ts, original_path, new_path, original_name, old_name, new_name, title, tmdb_id, media_source, media_id, year, media_type, size, status:"completed"|"undone", undone_at, warnings, lineage_id, origin_path, origin_name, origin_directory, lineage_step`。
 
 - v0.4 起不再把存储截断到 200 条，`/history` 默认返回全部记录（`limit` 可选，仅用于 API 调用方自行限制）。
 - `size` 为改名时源文件字节数（旧记录可能没有）。
+- v0.5 起一条记录代表某个插件管理文件的**最新状态**：`original_path/original_name` 永远是插件第一次接手时的 A，
+  `new_path/new_name` 是当前最新名；多次重新规范只更新这一条（`lineage_step` 为 1），不保留中间名。
+- 插件不记录外部改名：若外部把输出文件改名/移动/删除，旧记录仍指向原 `new_path`；再次按旧路径预览会返回路径不存在提示，
+  不会自动关联新名字文件。外部改名后的新文件按全新文件首次处理。
 
 ### POST `/rollback`
 
 请求：`{"id": "记录id"}`
-`data`: 同一条 history item；把 `new_path` 改回 `original_path`，状态 `undone`，补 `undone_at`。
-校验 original 不存在、new 存在。
+`data`: 同一条 history item；把当前最新 `new_path` 改回最初的 `original_path`（A），状态 `undone`，补 `undone_at`；
+同时移除该文件的最初文件名关联与保存的人工修正（下次再规范 A 视为全新首次）。校验 original 不存在、new 存在。
 
-## 前端组件（v0.4）
+## 前端组件（v0.5）
 
 - `VideoNormalizerPanel.vue`：外壳 → 页标题 + 两个标签「文件重命名」「改名记录」；
   `RenameWorkspace` 用 `v-show` 保留浏览状态，`HistoryWorkspace` 每次进入重新拉取 `/history`。
@@ -164,9 +200,12 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
   另有「递归预览当前目录」。弹窗内显示进度、五列字段表、音轨/字幕、候选选择、单条确认与「确认改名全部」。
   关闭有改名发生的弹窗后自动刷新当前目录。
   识别成功的预览项（以及目录级识别）会显示「在 TMDB 查看 ↗」链接：`target="_blank"`，电影用 `/movie/{tmdb_id}`、剧集用 `/tv/{tmdb_id}`。
+  v0.5 预览弹窗增加「人工纠错」面板（TMDB ID + 类型 → 重新识别；手动编辑识别字段 → 应用并重算；恢复自动识别）
+  与可编辑的新文件名输入框；保存过修正后显示 `TMDB 人工指定` / `字段已手动修正` 标签。
 - `HistoryWorkspace.vue`：**像 MP 媒体整理**：顶部统计 + 搜索 + 分组（按日期/按作品/按状态/不分组，可折叠）；
-  每条记录卡片展示作品名、类别/年份、状态、修改前路径 → 修改后路径、文件大小、时间与「回滚」；
-  每页 20/50/100 条，底部分页。回滚后切回改名页会刷新当前目录。
+  每条记录卡片展示作品名、类别/年份、状态、修改前路径 → 修改后路径、文件大小、时间、「重新规范」与「回滚」；
+  每页 20/50/100 条，底部分页。「重新规范」切到改名页并预览该记录当前最新文件路径，仍以最初文件名 A 为识别基准；
+  文件已被外部改名时提示路径不存在。回滚后切回改名页会刷新当前目录。
 - `Config.vue`：只有启用开关；不再编辑根目录。
 - `Page.vue` / `AppPage.vue`：复用上述面板，分别用于插件详情弹窗与侧栏全页。
 
