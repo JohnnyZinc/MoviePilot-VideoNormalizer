@@ -65,7 +65,9 @@ MoviePilot V3（本机 v3.3.8）的独立第三方插件 **VideoNormalizer**（�
 16. 人工纠错（v0.5）：单文件预览弹窗内可：
     - 输入 TMDB ID（可选类型 自动/电影/电视剧）重新拉取 TMDB 识别；
     - 手动编辑识别字段 `title / original_title / en_title / original_language / year / type / season / episode`
-      并重算字段与新文件名；人工字段来源标为「手动修正」；电影忽略季/集；
+      以及原文件名推断字段 `edition / web_source / resource_type / remux / revision / release_group`
+      并重算字段与新文件名；人工字段来源标为「手动修正」；电影忽略季/集；ffprobe 技术参数保持只读；
+      字段明细的“原文件名推断获得的值”列保留修改前的真实候选（v0.5.4）；
     - 直接手动编辑新文件名（必须保留原扩展名，不允许路径分隔符，不覆盖已有目标）；
     - 确认改名后保存本次人工修正；下次预览同一文件自动沿用；「恢复自动识别」可清除保存的修正。
 

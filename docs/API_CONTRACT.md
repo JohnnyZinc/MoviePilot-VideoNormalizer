@@ -45,8 +45,8 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 ```
 
 - `candidate`：`{"media_source":"themoviedb","media_id":"25676","type":"电影"|"电视剧"}`（type 可省略，省略按电影后剧集尝试）。
-- `overrides`：人工编辑识别字段；只接受 `title, original_title, en_title, original_language, year, type, season, episode`。
-  `type` 只接受电影/电视剧；季/集为空或非负整数；人工字段来源为「手动修正」；电影忽略季/集。
+- `overrides`：人工编辑字段；接受识别字段 `title, original_title, en_title, original_language, year, type, season, episode` 与原文件名推断字段 `edition, web_source, resource_type, remux, revision, release_group`（`platform`→`web_source`、`source`→`resource_type` 为兼容别名）；`remux` 布尔或 `是/否、true/false、1/0`。
+  `type` 只接受电影/电视剧；季/集为空或非负整数；人工字段来源为「手动修正」；电影忽略季/集；清空字段是有效修正（例如制作组清空→NoGroup）。
 - `reset_correction:true`：忽略该文件已保存的人工修正，重新按最初文件名自动识别。`overrides:{}` 表示清除已保存的人工字段；
   没有 `candidate/overrides` 时沿用该文件上次确认改名时保存的修正。
 - 传候选、字段覆盖或 reset 只对单文件有效；目录/多选任务自动沿用谱系保存的修正。
@@ -150,7 +150,7 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 - `provenance.release_group` 等为空时，可用 `MetaInfoPath.resource_team / resource_type / web_source` 兜底。
 - `probe.audio_tracks` 列出全部音轨；`probe.subtitle_count` / `probe.subtitle_tracks` 列出内嵌字幕
   （`index, codec, codec_name, language, title, default, forced, hearing_impaired`）。外挂 `.srt/.ass` 不属于视频流。
-- `fields` 五列对比：`value` + `source` 是最终采用的值/来源（人工编辑字段 `source` 为「手动修正」）；`probe_value` 是 ffprobe 候选；`filename_value` 是原文件名/目录名推断候选；没有就是空字符串。
+- `fields` 五列对比：`value` + `source` 是最终采用的值/来源（人工编辑字段 `source` 为「手动修正」）；`probe_value` 是 ffprobe 候选；`filename_value` 是原文件名/目录名推断候选；没有就是空字符串。人工覆盖识别字段或原文件名推断字段时，`filename_value` 仍保留修改前从原文件名/宿主 meta 得到的真实候选，不会变成人工值（v0.5.4）。
 - 字段明细固定返回 20 行，顺序为：`main_title, second_title, year, edition, episode, resolution, platform, source, remux, video_codec, video_bit, effect, fps, audio_codec, audio_channels, atmos, audio_count, revision, release_group, file_ext`。没有值或未进入最终文件名的字段 `value` / `source` 为空字符串（`probe_value` / `filename_value` 可仍有候选值）。
 - 传 `candidate` 时：用该 `(media_source, media_id)` 锁定候选，重新做媒体详情；只对单文件。
 - 分辨率：同时求宽度档和高度档取较高档（1440x1080 → `1080p`，3840x1600 → `2160p`）。

@@ -1,6 +1,6 @@
 # VideoNormalizer 验证报告
 
-日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.5.2（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3–v0.4.4 与 v0.5 见文末）
+日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.5.4（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3–v0.4.4 与 v0.5 见文末）
 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
@@ -246,3 +246,43 @@
 - 部署 v0.5.2：MoviePilot `state=true, runtime_status=active, plugin_version=0.5.2`；remotes URL `?v=0.5.2`。
 - 测试临时目录 `/mnt/user/media/_vn_ui_fixcase` 已删除；临时账号 `vn_ui_verifier` 已删除；插件 reset 后恢复 `enabled=true`；
   当前 `/history` items=[] total=0；MoviePilot 用户列表只剩 Johnny；真实影视库未改动。
+
+## v0.5.3 / v0.5.4 人工纠错补全原文件名推断字段
+
+### 1. 可编辑字段
+
+- 识别字段（已有）：`title / original_title / en_title / original_language / year / type / season / episode` + TMDB ID 重新识别。
+- 原文件名推断字段（v0.5.3 新增，全部人工可改）：
+  - 剪辑版本 `edition`
+  - 平台 `web_source`（API 兼容别名 `platform`）
+  - 来源 `resource_type`（API 兼容别名 `source`）
+  - REMUX `remux`（布尔；UI 为勾选框）
+  - 发布修订 `revision`
+  - 制作组 `release_group`
+- ffprobe 技术参数保持只读：分辨率、视频编码、位深、HDR 特效、帧率、音频编码、声道、Atmos、音轨数。
+- 人工字段 `source` 显示「手动修正」；清空字段也作为有效修正（制作组清空回退 `NoGroup`）。
+- UI 提交时只发送实际改动的字段，并保留该文件之前已保存的人工字段覆盖，避免改一个字段把旧覆盖丢掉。
+
+### 2. API 实测（真实《宝贝计划》副本）
+
+- 仅传原文件名覆盖 `edition=Director's Cut, web_source=NF, resource_type=WEB-DL, remux=true, revision=PROPER, release_group=MYGROUP`：
+  新名 `寶貝計劃.Rob-B-Hood.2006.Director's.Cut.1080p.NF.WEB-DL.REMUX.H265.10bit.24fps.AC3.5.1.3Audio.PROPER-MYGROUP.strm`；
+  6 个字段 `value` 正确、`source=手动修正`；`resolution/video_codec/fps` 仍为 `source=ffprobe`。
+- 修改前原文件名真实候选仍保留：`source.filename_value=BluRay`、`release_group.filename_value=CMCT`（不会显示成人工的 WEB-DL/MYGROUP）；v0.5.4 修复前会误显示人工值，现已修复。
+- 改名确认后 `history total=1`；对改名结果无参再预览自动沿用 6 个覆盖（`correction_touched=false`），新名/字段值一致，候选列仍是原始值。
+
+### 3. 浏览器实测（临时账号，临时目录）
+
+- 打开已保存 provenance 覆盖的文件 → 人工纠错面板出现 6 个新控件（剪辑版本、平台 web_source、来源 resource_type、发布修订、制作组、REMUX checkbox）；
+  回填值 `Director's Cut / NF / WEB-DL / PROPER / MYGROUP / 已勾选`。
+- 在 UI 改为 `Extended / DSNP / REPACK / NEWGROUP` 并取消 REMUX，点「应用字段并重算」：
+  新名变为 `寶貝計劃.Rob-B-Hood.2006.Extended.1080p.DSNP.WEB-DL.H265.10bit.24fps.AC3.5.1.3Audio.REPACK-NEWGROUP.strm`（REMUX 段消失）；
+  字段明细 6 行来源均「手动修正」，`filename_value` 仍保留 `BluRay / CMCT` 等真实旧候选；点确认改名成功。
+- 截图：`screenshots/22-v054-provenance-fields.png`。
+
+### 4. 自动化、部署与清理
+
+- 新增 `test_corrections.py` 的 provenance 覆盖测试：`platform/source` 别名、`remux` 是/否解析、清空、来源标记、候选列使用 raw provenance；
+  全套 **218 passed**，`py_compile` 通过，Vue 联邦前端 build 通过。
+- v0.5.4 已部署：MoviePilot `state=true, runtime_status=active, plugin_version=0.5.4`，remotes URL `?v=0.5.4`。
+- 临时目录 `/mnt/user/media/_vn_ui_fixcase` 已删除、临时账号已删除、插件 reset 并恢复 `enabled=true`、`/history` 为空；真实影视库未改动。
