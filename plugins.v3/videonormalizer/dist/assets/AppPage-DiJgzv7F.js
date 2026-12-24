@@ -1,5 +1,5 @@
 import { H as __mf_83, K as __mf_91, c as __mf_132 } from "./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__loadShare__shared-DT4SVqDe.js";
-import { t as VideoNormalizerPanel_default } from "./VideoNormalizerPanel-CztZepaP.js";
+import { t as VideoNormalizerPanel_default } from "./VideoNormalizerPanel-CG5ys4yc.js";
 import { t as _plugin_vue_export_helper_default } from "./_plugin-vue_export-helper-DjkACiAr.js";
 // src/components/AppPage.vue
 var _hoisted_1 = { class: "vn-apppage" };

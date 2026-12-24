@@ -765,7 +765,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "1.0.0"
+    plugin_version = "1.1.0"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1780,6 +1780,36 @@ class VideoNormalizer(_PluginBase):
         return out
 
     # ------------------------------------------------------------------
+    async def _revise_in_job(self, job: Dict[str, Any], item: Dict[str, Any]) -> Dict[str, Any]:
+        """Recompute only previously previewed ancestors, never infer a parent from a loose file."""
+        path = Path(item["path"])
+        items = list(job["items"])
+        index = next((i for i, old in enumerate(items) if old["path"] == str(path)), None)
+        if index is None:
+            return _fail("该文件不在原预览中，请重新预览")
+        previous = [items[index]]
+        items[index] = item
+        folders = list(job.get("folders") or [])
+        for i, old in enumerate(folders):
+            folder = Path(old["path"])
+            if folder not in path.parents:
+                continue
+            children = [x for x in items if folder in Path(x["path"]).parents]
+            previous.append(old)
+            updated = await self._preview_folder(folder, children=children)
+            # A correction can split a previously uniform directory into different works.
+            identities = {
+                (r.get("type"), r.get("tmdb_id") or r.get("title"))
+                for child in children if (r := child.get("recognized"))
+            }
+            if len(identities) > 1 and updated.get("preview_token"):
+                updated.update(status="collection", new_name=folder.name, new_path=str(folder))
+            folders[i] = updated
+        job.update(items=items, folders=folders)
+        for old in previous:
+            self._cache().pop(old.get("preview_token"), None)
+        return _ok(self._job_public(job))
+
     # POST /preview
     # ------------------------------------------------------------------
 
@@ -1830,6 +1860,12 @@ class VideoNormalizer(_PluginBase):
                 overrides_provided=overrides_provided,
                 reset_correction=reset_correction,
             )
+            parent_id = _as_text(body.get("parent_job_id"))
+            if parent_id:
+                parent = self._jobs().get(parent_id)
+                if not parent or parent.get("state") != "done":
+                    return _fail("原预览已失效，请重新预览目录")
+                return await self._revise_in_job(parent, item)
             self._prune_jobs()
             job_id = uuid.uuid4().hex
             now = time.time()
@@ -2056,6 +2092,13 @@ class VideoNormalizer(_PluginBase):
             episode_group_id = _as_text(body.get("episode_group_id"))
             group_season = _to_int(body.get("group_season"))
 
+            episode = body.get("episode")
+            if episode is not None:
+                if len(base_items) != 1 or episode_group_id:
+                    return _fail("仅单文件的默认季顺序支持指定集号")
+                if type(episode) is not int or episode < 1:
+                    return _fail("目标集号必须为正整数")
+
             raw_shared = body.get("shared_provenance")
             if raw_shared is None:
                 raw_shared = {}
@@ -2146,6 +2189,7 @@ class VideoNormalizer(_PluginBase):
             series_rec["media_source"] = "themoviedb"
             series_rec["media_id"] = str(tmdb_id)
 
+            series_rec["season"] = season
             raw_group: Optional[Mapping[str, Any]] = None
             if episode_group_id:
                 try:
@@ -2190,7 +2234,7 @@ class VideoNormalizer(_PluginBase):
 
                 source_season, source_episode = batch_mod.source_episode(base)
                 map_error = ""
-                target_episode = source_episode
+                target_episode = episode if episode is not None else source_episode
                 if raw_group is not None:
                     target_episode, map_error = batch_mod.map_episode_to_group(
                         raw_group, source_season, source_episode, season
@@ -2396,7 +2440,7 @@ class VideoNormalizer(_PluginBase):
             if not query:
                 return _fail("无法得到搜索关键词，请传入 query")
 
-            result = await MediaChain().async_search(title=query, mtype=None)
+            result = await MediaChain().async_search(title=query, mtype=MediaType.TV if body.get("tv_only") else None)
             candidates: Any = []
             if isinstance(result, tuple) and len(result) == 2:
                 candidates = result[1]

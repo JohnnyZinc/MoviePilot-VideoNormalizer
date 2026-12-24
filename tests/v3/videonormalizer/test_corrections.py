@@ -321,3 +321,56 @@ def test_operation_history_undo_folder_before_file(tmp_path):
         response = asyncio.run(api.api_rollback(request))
         assert response["success"], response
     assert video.read_bytes() == b"test"
+
+
+@pytest.mark.parametrize("count,season,kind", [(6, 4, "音乐"), (1, 5, "电影")])
+def test_series_assignment_from_other_types(tmp_path, monkeypatch, count, season, kind):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    api = plugin.VideoNormalizer()
+    show = dict(title="万万没想到", type="电视剧", year="2013", tmdb_id=123)
+    monkeypatch.setattr(api, "_recognize_candidate", AsyncMock(return_value=show))
+    monkeypatch.setitem(sys.modules, "app.modules.themoviedb.tmdbapi",
+                        types.SimpleNamespace(TmdbApi=lambda: types.SimpleNamespace(tv=object())))
+    items = []
+    for number in range(1, count + 1):
+        name = f"clip.E{number:02}.mp4" if count > 1 else "movie.mp4"
+        items.append(dict(path=str(tmp_path / name), old_name=name, status="ready",
+                          recognized=dict(type=kind, episode=number if count > 1 else None)))
+    job = dict(id="test", state="done", items=items, _base_items=items,
+               folders=[dict(path=str(tmp_path))])
+    api._jobs()["test"] = job
+
+    class Request:
+        async def json(self):
+            return dict(job_id="test", tmdb_id=123, season=season, episode=1 if count == 1 else None)
+
+    response = asyncio.run(api.api_batch_apply(Request()))
+    assert response["success"], response
+    for number, item in enumerate(job["items"], 1):
+        assert f"S{season:02}E{number:02}" in item["new_name"]
+        assert item["preview_token"]
+    folder = job["folders"][0]
+    assert f"S{season:02}" in folder["new_name"] and f"S{season:02}E" not in folder["new_name"]
+    assert folder["preview_token"]
+
+
+def test_correction_refreshes_only_selected_folder(tmp_path):
+    import asyncio
+
+    api = plugin.VideoNormalizer()
+    old = dict(path=str(tmp_path / "clip.mp4"), preview_token="file")
+    folder = dict(path=str(tmp_path), preview_token="old")
+    sibling = dict(path=str(tmp_path.parent / "other"), preview_token="other")
+    job = dict(id="test", state="done", items=[old], folders=[folder, sibling])
+    revised = dict(path=old["path"], recognized=dict(title="万万没想到", type="电视剧", season=5),
+                   new_name="万万没想到.2013.S05E01.2160p.mp4", status="ready")
+    result = asyncio.run(api._revise_in_job(job, revised))
+    assert result["success"]
+    assert job["folders"][0]["new_name"] == "万万没想到.2013.S05.2160p"
+    assert job["folders"][0]["preview_token"] != "old"
+    assert job["folders"][1] == sibling
+    job["folders"] = []
+    asyncio.run(api._revise_in_job(job, revised))
+    assert job["folders"] == []

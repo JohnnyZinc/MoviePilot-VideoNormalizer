@@ -513,6 +513,7 @@ const batch = reactive({
   episodeGroupId: '',
   groupSeason: null,
   season: null,
+  episode: 1,
   baselinePath: '',
   shared: { edition: '', web_source: '', resource_type: '', remux: false, release_group: '' },
   busy: false,
@@ -594,6 +595,7 @@ async function beginPreview(requestFactory, label, fresh = true) {
   preview.value = null
   previewLabel.value = label || ''
   if (fresh) {
+    Object.assign(seriesSearch, { query: '', matches: [], busy: false, message: '' })
     fullNames.value = false
     excluded.clear()
     batchOpen.value = false
@@ -629,6 +631,7 @@ async function previewSinglePath(path, candidate = null, fresh = true) {
 
 async function reviseItem(item, options = {}) {
   const body = { path: item.path }
+  if (folderItems.value.length && !renamedAny.value) body.parent_job_id = preview.value.job_id
   if (options.candidate) body.candidate = { ...options.candidate }
   if (Object.prototype.hasOwnProperty.call(options, 'overrides')) {
     body.overrides = { ...options.overrides }
@@ -648,12 +651,26 @@ async function reviseItem(item, options = {}) {
     } else {
       mediaItems.value.splice(index, 1, revised)
     }
+    if (mediaItems.value.length === 1 && folderItems.value.length) {
+      batchJobId = ''
+      syncBatchDefaults()
+    }
     result.value = '已更新识别结果。'
     delete editState[item.path]
     delete candState[item.path]
-    if (folderItems.value.length) {
-      for (const folder of folderItems.value) excluded.add(folder.path)
-      result.value = '已更新文件。文件夹名称未重新识别，如需同步请核对后勾选。'
+    for (const folder of folderItems.value) {
+      if (folder._renamed || !item.path.startsWith(folder.path + '/')) continue
+      const updated = data.folders?.find(x => x.path === folder.path)
+      if (!updated) {
+        excluded.add(folder.path)
+        result.value = '文件夹需重新预览，本次已取消勾选。'
+        continue
+      }
+      Object.assign(folder, updated)
+      delete folder._renameError
+      result.value = folder._manual_name !== undefined
+        ? '已保留手填的文件夹名。点「恢复自动」可使用新的识别结果。'
+        : '已同步更新文件夹预览。'
     }
   } catch (error) {
     result.value = errText(error)
@@ -830,15 +847,42 @@ const primaryPreviewRecognition = computed(() => {
   const first = (p.items || [])[0]
   return (first && first.recognized) || null
 })
-// 面板只由内容类型/任务能力决定，与用户从文件夹还是文件入口触发无关：
-// 电影不显示电视剧套用；电视剧（含单集）与无法判定类型的多项任务显示。
-const showBatchPanel = computed(() => {
-  if (renamedAny.value) return false
-  const p = preview.value
-  if (!p || p.state !== 'done' || !p.job_id || !mediaItems.value.length) return false
-  const type = (primaryPreviewRecognition.value && primaryPreviewRecognition.value.type) || ''
-  return type === '电视剧' || (!type && mediaItems.value.length > 1)
-})
+// A wrong media type must never hide the user's way to correct it.
+const showBatchPanel = computed(() => !renamedAny.value && preview.value?.state === 'done' &&
+  !!preview.value.job_id && mediaItems.value.length > 0)
+const seriesSearch = reactive({ query: '', matches: [], busy: false, message: '' })
+function clearSeriesOptions() {
+  batch.options = null
+  batch.optionsError = ''
+  batch.episodeGroupId = ''
+  batch.groupSeason = null
+  onBatchInput()
+}
+async function findSeries() {
+  const query = seriesSearch.query.trim()
+  if (!query || seriesSearch.busy) return
+  const version = requestVersion
+  seriesSearch.busy = true
+  seriesSearch.message = ''
+  seriesSearch.matches = []
+  try {
+    const data = await client.value.post('candidates', { query, tv_only: true })
+    if (version !== requestVersion) return
+    seriesSearch.matches = (data.candidates || []).filter(c => c.type === '电视剧' && c.tmdb_id)
+    if (!seriesSearch.matches.length) seriesSearch.message = '没有找到电视剧，请换个片名或直接填写 TMDB ID。'
+  } catch (error) {
+    if (version === requestVersion) seriesSearch.message = errText(error)
+  } finally {
+    if (version === requestVersion) seriesSearch.busy = false
+  }
+}
+function selectSeries(candidate) {
+  clearSeriesOptions()
+  seriesSearch.matches = []
+  seriesSearch.query = candidate.title
+  batch.tmdbId = String(candidate.tmdb_id)
+  loadTvOptions({ selectDefaultSeason: true })
+}
 const batchConflictText = computed(() => {
   const analysis = batchAnalysis.value
   if (!analysis || !analysis.group_conflict) return ''
@@ -893,8 +937,8 @@ function syncBatchDefaults() {
   batch.baselinePath = baseline.path || ''
   fillBatchSharedFromItem(baseline)
   const rec = baseline.recognized || {}
-  batch.tmdbId =
-    rec.tmdb_id !== null && rec.tmdb_id !== undefined ? String(rec.tmdb_id) : ''
+  batch.episode = rec.type === '电视剧' && rec.episode != null ? rec.episode : 1
+  batch.tmdbId = rec.type === '电视剧' && rec.tmdb_id ? String(rec.tmdb_id) : ''
   if (rec.season !== null && rec.season !== undefined) {
     batch.season = Number(rec.season)
   } else {
@@ -908,14 +952,6 @@ function onBaselineChange() {
   )
   if (!item) return
   fillBatchSharedFromItem(item)
-  const rec = item.recognized || {}
-  if (rec.tmdb_id !== null && rec.tmdb_id !== undefined) {
-    batch.tmdbId = String(rec.tmdb_id)
-    batch.options = null
-    batch.optionsError = ''
-    batch.episodeGroupId = ''
-    batch.groupSeason = null
-  }
   batch.applied = false
   batch.showConflict = false
   batch.error = ''
@@ -934,6 +970,7 @@ async function loadTvOptions(options = {}) {
     batch.optionsError = '请输入纯数字的 TMDB 电视剧 ID'
     return
   }
+  const version = requestVersion
   batch.loadingOptions = true
   batch.optionsError = ''
   batch.error = ''
@@ -941,6 +978,7 @@ async function loadTvOptions(options = {}) {
     const body = { tmdb_id: id }
     if (batch.episodeGroupId) body.episode_group_id = batch.episodeGroupId
     const data = await client.value.post('tv_options', body)
+    if (version !== requestVersion) return
     batch.options = data || {}
     const groups = Array.isArray(data && data.episode_groups) ? data.episode_groups : []
     if (
@@ -986,10 +1024,11 @@ async function loadTvOptions(options = {}) {
     batch.applied = false
     batch.showConflict = false
   } catch (e) {
+    if (version !== requestVersion) return
     batch.optionsError = errText(e)
     batch.error = batch.optionsError
   } finally {
-    batch.loadingOptions = false
+    if (version === requestVersion) batch.loadingOptions = false
   }
 }
 
@@ -1037,7 +1076,7 @@ async function applyBatch(confirm = false) {
     batch.season === null ||
     batch.season === undefined ||
     batch.season === '' ||
-    Number.isNaN(Number(batch.season)) ||
+    !Number.isInteger(Number(batch.season)) ||
     Number(batch.season) < 0
   ) {
     batch.error = '请选择或填写非负整数目标季号'
@@ -1058,14 +1097,30 @@ async function applyBatch(confirm = false) {
     String(batch.options.tmdb_id) !== id ||
     (batch.episodeGroupId && !Array.isArray(batch.options.group_seasons))
   ) {
-    await loadTvOptions({ selectDefaultSeason: true })
-    if (batch.optionsError) return
+    const requestedSeason = Number(batch.season)
+    await loadTvOptions()
+    if (preview.value !== p || batch.optionsError) return
+    if (Number(batch.season) !== requestedSeason) {
+      batch.error = '该作品没有指定的季，请重新选择目标季。'
+      return
+    }
+  }
+  const episode = mediaItems.value.length === 1 && !batch.episodeGroupId ? Number(batch.episode) : null
+  if (episode !== null && (!Number.isInteger(episode) || episode < 1)) {
+    batch.error = '目标集号必须为正整数'
+    return
+  }
+  const seasonInfo = batch.options?.seasons?.find(s => Number(s.season_number) === Number(batch.season))
+  if (episode && seasonInfo?.episode_count > 0 && episode > seasonInfo.episode_count) {
+    batch.error = '目标集号超过该季集数，请核对。'
+    return
   }
   batch.busy = true
   batch.error = ''
   try {
     const data = await client.value.post('batch_apply', {
       job_id: p.job_id,
+      episode,
       tmdb_id: Number(id),
       season: Number(batch.season),
       episode_group_id: batch.episodeGroupId || null,
@@ -1088,9 +1143,14 @@ async function applyBatch(confirm = false) {
     }
     clearCandidateStates()
     clearEditStates()
+    for (const folder of data.folders || []) {
+      const old = folderItems.value.find(f => f.path === folder.path)
+      if (old?._manual_name !== undefined) folder._manual_name = old._manual_name
+    }
     preview.value = data || {}
+    onDirSearch()
     batchOpen.value = false
-    result.value = '已更新整批预览，文件尚未改名。'
+    result.value = '已更新预览，文件尚未改名。'
     batch.applied = true
     batch.appliedInfo = data && data.batch_applied ? data.batch_applied : null
     batch.showConflict = false
@@ -1712,7 +1772,7 @@ onBeforeUnmount(() => {
     <!-- 预览弹窗：移到 body 下，position:fixed 才是相对浏览器窗口而不是被页面滚动/transform 的祖先影响 -->
     <Teleport to=".v-application">
     <div v-if="modalOpen" class="vn-modal-mask" role="presentation" @click.self="closeModal">
-      <section ref="dialog" @keydown.tab="trapFocus" class="vn-modal" :class="{ compact: !isMultiMode }" role="dialog" aria-modal="true" aria-label="规范命名预览">
+      <section ref="dialog" @keydown.tab="trapFocus" class="vn-modal" role="dialog" aria-modal="true" aria-label="规范命名预览">
         <header class="vn-modal-head">
           <div class="vn-modal-title">
             <h3>改名预览</h3>
@@ -1738,12 +1798,21 @@ onBeforeUnmount(() => {
             <div v-if="preview.state === 'error'" class="vn-error">{{ preview.error || '预览任务失败' }}</div>
 
             <PreviewHeading v-if="!isJobRunning && mediaItems.length" :items="mediaItems" :fallback="primaryPreviewRecognition">
-              <button v-if="showBatchPanel" type="button" class="vn-btn vn-btn-sm" :aria-expanded="batchOpen" @click="batchOpen = !batchOpen">{{ batchOpen ? '收起编辑' : '批量编辑' }}</button>
+              <button v-if="showBatchPanel" type="button" class="vn-btn vn-btn-sm" :aria-expanded="batchOpen" @click="batchOpen = !batchOpen">{{ batchOpen ? '收起编辑' : mediaItems.length > 1 ? '整批指定剧集 / TMDB' : '指定剧集 / TMDB' }}</button>
             </PreviewHeading>
             <p v-if="batchConflictText && !batchOpen && !batch.applied" class="vn-batch-warning">{{ batchConflictText }}</p>
             <section v-if="showBatchPanel && batchOpen" class="vn-batch-panel vn-batch-compact" aria-label="批量编辑">
 
-              <p class="vn-small">更新会重新生成整批预览，包含未勾选的文件，并替换单项编辑。</p>
+              <div class="vn-cand-search">
+                <input v-model="seriesSearch.query" class="vn-input" type="search" aria-label="搜索电视剧" placeholder="输入剧名搜索，或在下方直接填写 TMDB 电视剧 ID" :disabled="seriesSearch.busy || batch.loadingOptions" @keydown.enter.prevent="!$event.isComposing && findSeries()" />
+                <button type="button" class="vn-btn vn-btn-sm" :disabled="seriesSearch.busy || !seriesSearch.query.trim() || batch.loadingOptions" @click="findSeries">{{ seriesSearch.busy ? '搜索中…' : '搜索电视剧' }}</button>
+              </div>
+              <p v-if="seriesSearch.message" role="status">{{ seriesSearch.message }}</p>
+              <div v-if="seriesSearch.matches.length" class="vn-series-results">
+                <button v-for="match in seriesSearch.matches" :key="match.tmdb_id" type="button" class="vn-btn vn-btn-sm" @click="selectSeries(match)">{{ match.title }} {{ match.year }} · TMDB {{ match.tmdb_id }}</button>
+              </div>
+              <p v-if="mediaItems.length > 1" class="vn-small">更新整批预览会覆盖单项编辑，包含未勾选文件。默认保留各集原集号。</p>
+              <p v-else-if="!folderItems.length" class="vn-small">只预览当前文件。需要同步目录名时，请从作品文件夹进入预览。</p>
               <div class="vn-batch-grid">
                 <label v-if="mediaItems.length > 1" class="vn-edit-field vn-batch-baseline">
                   <span>参考剧集</span>
@@ -1760,7 +1829,7 @@ onBeforeUnmount(() => {
                     inputmode="numeric"
                     autocomplete="off"
                     :disabled="batch.busy || batch.loadingOptions"
-                    @input="onBatchInput"
+                    @input="clearSeriesOptions"
                     @keydown.enter.prevent="loadTvOptions({ selectDefaultSeason: true })"
                   />
                 </label>
@@ -1803,6 +1872,10 @@ onBeforeUnmount(() => {
                   <span>目标季</span>
                   <input v-model.number="batch.season" class="vn-input" type="number" min="0" step="1" :disabled="batch.loadingOptions || batch.busy" @input="onBatchInput" />
                 </label>
+                <label v-if="mediaItems.length === 1 && !batch.episodeGroupId" class="vn-edit-field vn-batch-season-output">
+                  <span>目标集</span>
+                  <input v-model.number="batch.episode" class="vn-input" type="number" min="1" step="1" @input="onBatchInput" />
+                </label>
               </div>
 
               <p v-if="batch.options" class="vn-batch-series">
@@ -1812,6 +1885,7 @@ onBeforeUnmount(() => {
               </p>
               <p v-if="batch.optionsError" class="vn-banner vn-banner-error">{{ batch.optionsError }}</p>
 
+              <details><summary>高级设置 · 来源与制作组</summary>
               <fieldset class="vn-batch-shared" :disabled="batch.busy || batch.loadingOptions">
                 <div class="vn-batch-shared-grid">
                   <label class="vn-edit-field">
@@ -1836,6 +1910,7 @@ onBeforeUnmount(() => {
                   </label>
                 </div>
               </fieldset>
+              </details>
 
               <div class="vn-batch-actions">
                 <button
@@ -1843,7 +1918,7 @@ onBeforeUnmount(() => {
                   class="vn-btn vn-btn-sm vn-btn-primary"
                   :disabled="batch.busy || batch.loadingOptions || !mediaItems.length"
                   @click="applyBatch(false)"
-                >{{ batch.busy ? '处理中…' : '更新整批预览' }}</button>
+                >{{ batch.busy ? '处理中…' : mediaItems.length > 1 ? '更新整批预览' : '更新预览' }}</button>
               </div>
               <p v-if="batch.error" class="vn-banner vn-banner-error">{{ batch.error }}</p>
               <p
@@ -1910,7 +1985,7 @@ onBeforeUnmount(() => {
                   <button type="button" class="vn-btn vn-btn-sm vn-btn-ghost" @click="resetManualName(folder)">恢复自动</button>
                 </div>
                 <p v-if="folder.status === 'unrecognized'" class="vn-folder-note">{{ (folder.warnings && folder.warnings[0]) || '未识别到文件夹信息' }}</p>
-                <p v-else-if="folder.status === 'collection' && !canRenameNow(folder)" class="vn-folder-note">多部电影合集，默认保留目录名；可手动填写新名。</p>
+                <p v-else-if="folder.status === 'collection' && !canRenameNow(folder)" class="vn-folder-note">多部作品合集，默认保留目录名；可手动填写新名。</p>
                 <p v-if="folder.error || folder._renameError || manualNameError(folder) && folder._manual_name !== undefined" class="vn-banner vn-banner-error">{{ folder.error || folder._renameError || manualNameError(folder) }}</p>
               </div>
             </div>
@@ -2176,12 +2251,12 @@ onBeforeUnmount(() => {
                   <div class="vn-table-scroll">
                     <table v-if="item.fields && item.fields.length" class="vn-field-table vn-field-table-five">
                       <thead>
-                        <tr><th>字段</th><th>值</th><th>来源</th><th>ffprobe 获得的值</th><th>原文件名推断获得的值</th></tr>
+                        <tr><th>字段</th><th>值</th><th>来源</th><th>ffprobe 实测</th><th>原文件名推断</th></tr>
                       </thead>
                       <tbody>
                         <tr v-for="(field, fi) in item.fields" :key="field.key || fi">
                           <td class="vn-field-label">{{ field.label || field.key }}</td>
-                          <td class="vn-field-value vn-mono">{{ showValue(field.value) }}</td>
+                          <td class="vn-field-value vn-mono">{{ showValue(field.value) }}<small v-if="field.key === 'audio_codec' && field.value === 'EAC3'" class="vn-codec-note">Dolby Digital Plus（DDP）</small></td>
                           <td><span class="vn-source">{{ field.source || '' }}</span></td>
                           <td class="vn-field-candidate vn-mono">{{ field.probe_value || '' }}</td>
                           <td class="vn-field-candidate vn-mono">{{ field.filename_value || '' }}</td>
@@ -2829,9 +2904,20 @@ onBeforeUnmount(() => {
 .vn-field-value { word-break: break-word; }
 .vn-source { font-size: 11.5px; opacity: 0.75; white-space: nowrap; }
 .vn-table-scroll { overflow-x: auto; }
-.vn-field-table-five { min-width: 720px; }
+.vn-field-table-five { table-layout: fixed }
+.vn-field-table-five th { overflow-wrap:anywhere }
+.vn-field-table-five th:first-child { width:14% }
+.vn-field-table-five th:nth-child(3) { width:13% }
+.vn-field-table-five .vn-source { white-space:normal }
+.vn-series-results { display:flex; flex-wrap:wrap; gap:6px; max-height:170px; overflow:auto }
+.vn-batch-panel summary { font-size:13px; cursor:pointer }
+.vn-batch-panel .vn-small { margin:8px 0 }
+.vn-codec-note { display:block; font:12px system-ui; opacity:.75 }
+@media(max-width: 680px) {
+  .vn-field-table-five th,.vn-field-table-five td { padding:4px 2px; font-size:11px }
+}
 .vn-field-table-five th, .vn-field-table-five td { white-space: normal; }
-.vn-field-table-five th:nth-child(4), .vn-field-table-five th:nth-child(5) { min-width: 145px; }
+
 .vn-field-candidate { opacity: 0.88; word-break: break-word; }
 
 .vn-chip-grid {
@@ -4034,7 +4120,7 @@ onBeforeUnmount(() => {
 }
 
 /* --- v0.8：精简预览与文件夹改名 --- */
-.vn-modal { width: min(1040px, calc(100vw - 24px)); }
+.vn-modal { width: min(1280px, max(1040px, 74vw), calc(100vw - 32px)); }
 .vn-modal-head { padding-bottom: 12px; }
 .vn-modal-body { padding-top: 10px; }
 .vn-modal-title h3 { margin: 0; }
@@ -4172,7 +4258,7 @@ onBeforeUnmount(() => {
 .vn-list-header { padding-inline-start:2px }
 .vn-fm-row .vn-fm-menu-btn { color:var(--vn-fm-primary); border-radius:8px; font-size:14px }
 .vn-fm-selection-actions .vn-fm-batch-btn:not(:disabled) { color:white; background:var(--vn-fm-primary) }
-.vn-modal.compact { width:min(760px, 97vw) }
+
 .vn-modal .vn-preview-tools { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:0; background:none; border:none; margin-bottom:14px }
 .vn-preview-tools .vn-filter-row { margin:0 }
 .vn-preview-tools-row { min-width:0 }
