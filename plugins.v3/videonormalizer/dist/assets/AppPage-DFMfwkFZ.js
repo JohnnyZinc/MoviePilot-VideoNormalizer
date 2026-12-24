@@ -1,10 +1,10 @@
 import { B as __mf_83, U as __mf_91, c as __mf_132 } from "./_virtual_mf___mfe_internal__VideoNormalizer__mf_owner__242459378639305__loadShare__shared-C8Hf3Xoj.js";
-import { t as VideoNormalizerPanel_default } from "./VideoNormalizerPanel-BdDVUDYe.js";
+import { t as VideoNormalizerPanel_default } from "./VideoNormalizerPanel-D4s5yMUA.js";
 import { t as _plugin_vue_export_helper_default } from "./_plugin-vue_export-helper-DjkACiAr.js";
-// src/components/Page.vue
-var _hoisted_1 = { class: "vn-page-shell" };
-var Page_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
-	__name: "Page",
+// src/components/AppPage.vue
+var _hoisted_1 = { class: "vn-apppage" };
+var AppPage_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
+	__name: "AppPage",
 	props: {
 		api: {
 			type: Object,
@@ -14,16 +14,12 @@ var Page_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			type: String,
 			default: "VideoNormalizer"
 		},
-		sourcePluginId: {
+		navKey: {
 			type: String,
-			default: ""
+			default: "main"
 		}
 	},
-	emits: [
-		"action",
-		"switch",
-		"close"
-	],
+	emits: ["action"],
 	setup(__props, { emit: __emit }) {
 		const props = __props;
 		const emit = __emit;
@@ -31,15 +27,11 @@ var Page_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			return __mf_132(), __mf_83("div", _hoisted_1, [__mf_91(VideoNormalizerPanel_default, {
 				api: props.api,
 				"plugin-id": props.pluginId,
-				"source-plugin-id": props.sourcePluginId,
-				view: "page",
+				view: "app",
+				"show-settings": true,
 				onAction: _cache[0] || (_cache[0] = ($event) => emit("action"))
-			}, null, 8, [
-				"api",
-				"plugin-id",
-				"source-plugin-id"
-			])]);
+			}, null, 8, ["api", "plugin-id"])]);
 		};
 	}
-}, [["__scopeId", "data-v-f0a9de6a"]]);
-export { Page_default as t };
+}, [["__scopeId", "data-v-26e79741"]]);
+export { AppPage_default as default };

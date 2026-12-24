@@ -187,18 +187,20 @@ function formatTime(value) {
   return String(value).replace('T', ' ').slice(0, 16)
 }
 
-const STATUS_LABELS = { ready: '可改名', unrecognized: '未识别', same: '名称已规范', error: '错误' }
+const STATUS_LABELS = { ready: '可改名', unrecognized: '未识别', same: '名称已规范', collection: '合集目录', error: '错误' }
 function statusLabel(status) {
   return STATUS_LABELS[status] || status || '未知'
 }
 function itemStatusKey(item) {
   if (item && item.needs_review && canRenameNow(item)) return 'unrecognized'
+  if (item && item.status === 'collection') return canRenameNow(item) ? 'ready' : 'same'
   if (item && item.status === 'same' && canRenameNow(item)) return 'ready'
   return (item && item.status) || 'error'
 }
 function itemStatusText(item) {
   if (item && item._renamed) return '已改名'
   if (item && item.needs_review && canRenameNow(item)) return '需确认差异'
+  if (item && item.status === 'collection') return canRenameNow(item) ? '可改名' : '合集目录'
   if (item && item.status === 'same' && canRenameNow(item)) return '手动改名'
   return statusLabel(item && item.status)
 }
@@ -1872,6 +1874,7 @@ onBeforeUnmount(() => {
                   <button type="button" class="vn-btn vn-btn-sm vn-btn-ghost" @click="resetManualName(folder)">恢复自动</button>
                 </div>
                 <p v-if="folder.status === 'unrecognized'" class="vn-folder-note">{{ (folder.warnings && folder.warnings[0]) || '未识别到文件夹信息' }}</p>
+                <p v-else-if="folder.status === 'collection' && !canRenameNow(folder)" class="vn-folder-note">多部电影合集，默认保留目录名；可手动填写新名。</p>
                 <p v-if="folder.error || folder._renameError || manualNameError(folder) && folder._manual_name !== undefined" class="vn-banner vn-banner-error">{{ folder.error || folder._renameError || manualNameError(folder) }}</p>
               </div>
             </div>
@@ -4022,6 +4025,7 @@ onBeforeUnmount(() => {
   background: rgba(124, 77, 255, 0.065);
 }
 .vn-folder-card.vn-folder-same { border-left-color: rgba(127, 127, 127, 0.5); background: transparent; }
+.vn-folder-card.vn-folder-collection { border-left-color: var(--vn-warn); background: rgba(178, 106, 0, 0.06); }
 .vn-folder-card.vn-folder-unrecognized { border-left-color: var(--vn-warn); background: rgba(178, 106, 0, 0.07); }
 .vn-folder-card.vn-folder-error { border-left-color: var(--vn-red); background: rgba(198, 40, 40, 0.06); }
 .vn-folder-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
