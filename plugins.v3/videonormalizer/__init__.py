@@ -764,7 +764,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "0.8.2"
+    plugin_version = "0.9.0"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1191,17 +1191,6 @@ class VideoNormalizer(_PluginBase):
         if not isinstance(job, dict):
             return
         try:
-            folder_items: List[Dict[str, Any]] = []
-            for raw_folder in job.get("_folder_targets") or []:
-                try:
-                    folder_items.append(await self._preview_folder(Path(raw_folder)))
-                except Exception as exc:
-                    logger.warning(
-                        "VideoNormalizer 文件夹预览失败 %s: %s", raw_folder, exc
-                    )
-                    folder_items.append(self._folder_error_item(Path(raw_folder), exc))
-            job["folders"] = folder_items
-
             parents: List[str] = []
             for file_path in files:
                 parent_text = str(file_path.parent)
@@ -1272,6 +1261,26 @@ class VideoNormalizer(_PluginBase):
                 await asyncio.gather(
                     *(_worker(index, file_path) for index, file_path in enumerate(files))
                 )
+            all_items = [slot for slot in slots if isinstance(slot, dict)]
+            folder_items: List[Dict[str, Any]] = []
+            for raw_folder in job.get("_folder_targets") or []:
+                try:
+                    folder_path = Path(raw_folder)
+                    prefix = str(folder_path).rstrip("/") + "/"
+                    child_items = [
+                        it
+                        for it in all_items
+                        if _as_text(it.get("path")).startswith(prefix)
+                    ]
+                    folder_items.append(
+                        await self._preview_folder(folder_path, children=child_items)
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "VideoNormalizer 文件夹预览失败 %s: %s", raw_folder, exc
+                    )
+                    folder_items.append(self._folder_error_item(Path(raw_folder), exc))
+            job["folders"] = folder_items
             job["_base_items"] = copy.deepcopy(job.get("items") or [])
             job["batch_analysis"] = batch_mod.analyze_batch(job["_base_items"])
             job["state"] = "done"
@@ -1299,7 +1308,6 @@ class VideoNormalizer(_PluginBase):
         try:
             directory_media = None
             dmeta = None
-            folder_item: Optional[Dict[str, Any]] = None
             try:
                 dctx = await MediaChain().async_recognize_by_path(
                     str(directory), obtain_images=False
@@ -1310,10 +1318,6 @@ class VideoNormalizer(_PluginBase):
                     dmeta = self._metainfo_for(directory)
                 if directory_media is not None:
                     job["directory_recognition"] = _recognized_dict(directory_media, dmeta)
-                    folder_item = await self._preview_folder(
-                        directory, media=directory_media, meta=dmeta
-                    )
-                    job["folders"] = [folder_item]
             except Exception as exc:
                 logger.warning("VideoNormalizer 目录识别失败 %s: %s", directory, exc)
 
@@ -1365,12 +1369,14 @@ class VideoNormalizer(_PluginBase):
                     if isinstance(item, dict) and item.get("recognized"):
                         job["directory_recognition"] = item["recognized"]
                         break
-            if not job.get("folders"):
-                fallback_rec = job.get("directory_recognition")
-                if isinstance(fallback_rec, dict):
-                    job["folders"] = [
-                        await self._preview_folder(directory, recognized=fallback_rec)
-                    ]
+            job["folders"] = [
+                await self._preview_folder(
+                    directory,
+                    media=directory_media,
+                    meta=dmeta,
+                    children=job.get("items") or [],
+                )
+            ]
             job["_base_items"] = copy.deepcopy(job.get("items") or [])
             job["batch_analysis"] = batch_mod.analyze_batch(job["_base_items"])
             job["state"] = "done"
@@ -1680,13 +1686,22 @@ class VideoNormalizer(_PluginBase):
         media: Any = None,
         meta: Any = None,
         recognized: Optional[Mapping[str, Any]] = None,
+        children: Optional[List[Mapping[str, Any]]] = None,
     ) -> Dict[str, Any]:
-        """Build the preview item for the folder itself (title + second title + year)."""
+        """Build the folder item; its name follows normalized child filenames."""
         item = self._folder_error_item(folder, RuntimeError(""))
         item["status"] = "error"
         item["error"] = None
         try:
+            children = [c for c in (children or []) if isinstance(c, Mapping)]
+            usable_children = [
+                c
+                for c in children
+                if isinstance(c.get("recognized"), Mapping) and _as_text(c.get("new_name"))
+            ]
             rec: Optional[Dict[str, Any]] = dict(recognized) if isinstance(recognized, Mapping) else None
+            if rec is None and usable_children:
+                rec = copy.deepcopy(dict(usable_children[0]["recognized"]))
             if rec is None:
                 if media is None:
                     ctx = await MediaChain().async_recognize_by_path(
@@ -1702,8 +1717,29 @@ class VideoNormalizer(_PluginBase):
                 item["status"] = "unrecognized"
                 item["warnings"] = ["未识别到文件夹信息"]
                 return item
+
+            computed = naming_mod.build_folder_name_for_items(
+                children, fallback_media=rec
+            )
+            if usable_children:
+                primary_type = _as_text(computed.get("media_type"))
+                if not _as_text(rec.get("type")) and primary_type:
+                    rec["type"] = primary_type
+                if _as_text(rec.get("type")) == "电视剧":
+                    rec = dict(rec)
+                    rec["episode"] = None
+                    rec["season_episode"] = ""
+                    if computed.get("cross_season"):
+                        rec["season"] = None
+                    elif rec.get("season") is None:
+                        rec["season"] = (usable_children[0].get("recognized") or {}).get("season")
+                if computed.get("collection"):
+                    new_name = folder.name
+                else:
+                    new_name = _as_text(computed.get("name")) or naming_mod.build_folder_name(rec)
+            else:
+                new_name = naming_mod.build_folder_name(rec)
             item["recognized"] = rec
-            new_name = naming_mod.build_folder_name(rec)
             if not new_name:
                 item["status"] = "error"
                 item["error"] = "未能生成规范文件夹名"
@@ -1714,7 +1750,10 @@ class VideoNormalizer(_PluginBase):
                 return item
             item["new_name"] = new_name
             item["new_path"] = str(folder.with_name(new_name))
-            item["status"] = "same" if new_name == folder.name else "ready"
+            if computed.get("collection"):
+                item["status"] = "collection"
+            else:
+                item["status"] = "same" if new_name == folder.name else "ready"
             item["preview_token"] = self._issue_preview_token(item, rec)
             return item
         except Exception as exc:
@@ -2264,32 +2303,18 @@ class VideoNormalizer(_PluginBase):
             for current_folder in job.get("folders") or []:
                 if not isinstance(current_folder, Mapping):
                     continue
-                folder_item = copy.deepcopy(dict(current_folder))
-                folder_rec = copy.deepcopy(series_rec)
-                folder_rec["season"] = None
-                folder_rec["episode"] = None
-                folder_rec["season_episode"] = ""
-                folder_item["recognized"] = folder_rec
+                folder_path = Path(_as_text(current_folder.get("path")))
+                prefix = str(folder_path).rstrip("/") + "/"
+                child_items = [
+                    it
+                    for it in new_items
+                    if _as_text(it.get("path")).startswith(prefix)
+                ]
+                folder_item = await self._preview_folder(
+                    folder_path, children=child_items, recognized=series_rec
+                )
                 folder_item["batch_applied"] = True
                 folder_item["warnings"] = []
-                folder_new_name = naming_mod.build_folder_name(folder_rec)
-                folder_path = Path(_as_text(folder_item.get("path")))
-                if not folder_new_name or "/" in folder_new_name or "\\" in folder_new_name:
-                    folder_item["status"] = "error"
-                    folder_item["error"] = "未能生成规范文件夹名"
-                    folder_item["new_name"] = ""
-                    folder_item["new_path"] = ""
-                    folder_item["preview_token"] = ""
-                else:
-                    folder_item["error"] = None
-                    folder_item["new_name"] = folder_new_name
-                    folder_item["new_path"] = str(folder_path.with_name(folder_new_name))
-                    folder_item["status"] = (
-                        "same" if folder_new_name == _as_text(folder_item.get("old_name")) else "ready"
-                    )
-                    folder_item["preview_token"] = self._issue_preview_token(
-                        folder_item, folder_rec
-                    )
                 new_folders.append(folder_item)
 
             cache = self._cache()

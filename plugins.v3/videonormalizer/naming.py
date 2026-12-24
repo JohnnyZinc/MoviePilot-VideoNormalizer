@@ -629,11 +629,7 @@ def _compose(
 
 
 def build_folder_name(media: Any) -> str:
-    """生成规范文件夹名：``{主标题}[.{第二标题}].{年份}``。
-
-    文件夹只保留作品身份，不带季集、分辨率、来源、制作组等发布信息，
-    这样电影目录和剧集根目录都可以使用同一套标题/年份规则；缺少主标题返回空串。
-    """
+    """无子项时的文件夹名回退：``{主标题}[.{第二标题}].{年份}``；缺少主标题返回空串。"""
     if not isinstance(media, Mapping):
         return ""
     titles = pick_titles(media)
@@ -648,6 +644,99 @@ def build_folder_name(media: Any) -> str:
     if year:
         segments.append(year)
     return ".".join(segments)
+
+
+def build_folder_name_from_file(
+    filename: Any, media_type: Any = "", *, cross_season: bool = False
+) -> str:
+    """从规范文件名生成文件夹名（去掉扩展名）。
+
+    电影/电影文件夹：与规范文件名一致，仅去掉扩展名。
+    电视剧：与规范文件名一致但去掉集号；单季保留 ``Sxx``，跨季同时去掉 ``Sxx``。
+    """
+    text = _text(filename)
+    if not text:
+        return ""
+    stem = PurePosixPath(text).stem or text
+    raw_type = getattr(media_type, "value", media_type)
+    type_text = _text(raw_type)
+    is_tv = "电视剧" in type_text or type_text.upper() in {"TV", "SERIES"}
+    if not is_tv:
+        return stem
+    match = re.search(r"\.S(\d{2,})E\d{2,}(?:-E\d{2,})?", stem)
+    if not match:
+        return stem
+    if cross_season:
+        return stem[: match.start()] + stem[match.end() :]
+    return stem[: match.start()] + f".S{match.group(1)}" + stem[match.end() :]
+
+
+def build_folder_name_for_items(
+    items: Sequence[Mapping[str, Any]], fallback_media: Any = None
+) -> dict[str, Any]:
+    """根据内部规范后的媒体项推导文件夹名与类型。
+
+    - 电影：与主电影规范文件名（去扩展名）一致；若含多部不同电影，视为合集，
+      ``collection=True`` 且不自动生成名字（由调用方保留原目录名，仅允许手动修改）。
+    - 电视剧：与主剧集规范文件名一致去掉集号；单季保留季号，跨季去掉季号。
+    """
+    usable = [
+        it
+        for it in (items or [])
+        if isinstance(it, Mapping)
+        and isinstance(it.get("recognized"), Mapping)
+        and _text(it.get("new_name"))
+    ]
+    result: dict[str, Any] = {
+        "name": "",
+        "media_type": "",
+        "cross_season": False,
+        "collection": False,
+    }
+    if not usable:
+        result["name"] = build_folder_name(fallback_media)
+        result["media_type"] = _text(
+            _first(fallback_media or {}, "type", "media_type")
+        )
+        return result
+
+    first = usable[0]
+    first_rec = first["recognized"]
+    type_text = _text(_first(first_rec, "type", "media_type"))
+    result["media_type"] = type_text
+    if _is_movie_media(first_rec) or type_text == "电影":
+        movie_keys: set[str] = set()
+        for it in usable:
+            rec = it.get("recognized") or {}
+            if not (_is_movie_media(rec) or _text(rec.get("type")) == "电影"):
+                continue
+            key = (
+                _text(_first(rec, "tmdb_id", "media_id"))
+                or _text(_first(rec, "title", "original_title"))
+                or _text(it.get("old_name"))
+            )
+            if key:
+                movie_keys.add(key)
+        result["media_type"] = "电影"
+        if len(movie_keys) > 1:
+            result["collection"] = True
+            return result
+        result["name"] = build_folder_name_from_file(first.get("new_name"), "电影")
+        return result
+
+    seasons: set[int] = set()
+    for it in usable:
+        rec = it.get("recognized") or {}
+        season = _to_int(_first(rec, "season", "season_number", "seasonNumber"))
+        if season is not None:
+            seasons.add(season)
+    cross_season = len(seasons) > 1
+    result["cross_season"] = cross_season
+    result["media_type"] = type_text or "电视剧"
+    result["name"] = build_folder_name_from_file(
+        first.get("new_name"), "电视剧", cross_season=cross_season
+    )
+    return result
 
 
 def build_filename(media: Any, probe: Any = None, provenance: Any = None, file_ext: str = "") -> str:

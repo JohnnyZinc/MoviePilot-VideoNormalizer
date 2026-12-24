@@ -657,3 +657,77 @@ def test_build_folder_name_uses_identity_only():
     assert naming.build_folder_name({"title": "Unknown"}) == "Unknown"
     assert naming.build_folder_name(None) == ""
     assert naming.build_folder_name({"year": "2024"}) == ""
+
+
+def test_folder_name_follows_normalized_filenames():
+    movie_file = "爱情万岁.Vive.L'Amour.1994.1080p.BluRay.H264.8bit.24fps.AC3.2.0-CMCT.mkv"
+    assert naming.build_folder_name_from_file(movie_file, "电影") == movie_file[:-4]
+    tv_file = "爱情公寓.iPartment.2009.S01E01.2160p.WEB-DL.H265.AAC-LeagueWEB.mkv"
+    single = naming.build_folder_name_from_file(tv_file, "电视剧")
+    assert single == "爱情公寓.iPartment.2009.S01.2160p.WEB-DL.H265.AAC-LeagueWEB"
+    cross = naming.build_folder_name_from_file(tv_file, "电视剧", cross_season=True)
+    assert cross == "爱情公寓.iPartment.2009.2160p.WEB-DL.H265.AAC-LeagueWEB"
+    multi_file = "Show.2020.S02E01-E02.1080p.WEB-DL.H264-Grp.mkv"
+    assert naming.build_folder_name_from_file(multi_file, "电视剧") == "Show.2020.S02.1080p.WEB-DL.H264-Grp"
+    assert naming.build_folder_name_from_file(multi_file, "电视剧", cross_season=True) == "Show.2020.1080p.WEB-DL.H264-Grp"
+
+
+def _preview_item(name, media):
+    return {"new_name": name, "recognized": media, "old_name": name}
+
+
+def test_folder_name_for_items_by_type_and_seasons():
+    movie = {
+        "title": "爱情万岁",
+        "original_title": "爱情万岁",
+        "en_title": "Vive L'Amour",
+        "original_language": "zh",
+        "year": "1994",
+        "type": "电影",
+        "tmdb_id": 11985,
+    }
+    movie_item = _preview_item(
+        "爱情万岁.Vive.L'Amour.1994.1080p.BluRay.H264.AC3-CMCT.mkv", movie
+    )
+    result = naming.build_folder_name_for_items([movie_item])
+    assert result == {
+        "name": "爱情万岁.Vive.L'Amour.1994.1080p.BluRay.H264.AC3-CMCT",
+        "media_type": "电影",
+        "cross_season": False,
+        "collection": False,
+    }
+    # 多个不同 TMDB 电影：识别为合集，不擅自猜文件夹名。
+    other = dict(movie, tmdb_id=999, title="另一部电影")
+    collection = naming.build_folder_name_for_items(
+        [movie_item, _preview_item("另一部.2000.1080p.mkv", other)]
+    )
+    assert collection["collection"] is True
+    assert collection["name"] == ""
+
+    tv_base = {
+        "title": "爱情公寓",
+        "en_title": "iPartment",
+        "original_language": "zh",
+        "year": "2009",
+        "type": "电视剧",
+        "tmdb_id": 30985,
+    }
+    ep1 = _preview_item(
+        "爱情公寓.iPartment.2009.S01E01.2160p.WEB-DL.H265.AAC-LeagueWEB.mkv",
+        dict(tv_base, season=1, episode=1),
+    )
+    ep2 = _preview_item(
+        "爱情公寓.iPartment.2009.S01E02.2160p.WEB-DL.H265.AAC-LeagueWEB.mkv",
+        dict(tv_base, season=1, episode=2),
+    )
+    single = naming.build_folder_name_for_items([ep1, ep2])
+    assert single["name"] == "爱情公寓.iPartment.2009.S01.2160p.WEB-DL.H265.AAC-LeagueWEB"
+    assert single["cross_season"] is False and single["collection"] is False
+
+    s02e01 = _preview_item(
+        "爱情公寓.iPartment.2009.S02E01.2160p.WEB-DL.H265.AAC-LeagueWEB.mkv",
+        dict(tv_base, season=2, episode=1),
+    )
+    cross = naming.build_folder_name_for_items([ep1, s02e01])
+    assert cross["name"] == "爱情公寓.iPartment.2009.2160p.WEB-DL.H265.AAC-LeagueWEB"
+    assert cross["cross_season"] is True
