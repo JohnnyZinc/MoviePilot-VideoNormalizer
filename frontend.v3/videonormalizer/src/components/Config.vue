@@ -1,6 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
-import { rootsToText, textToRoots } from '../api.js'
+import { ref, watch } from 'vue'
 
 const props = defineProps({
   initialConfig: { type: Object, default: () => ({}) },
@@ -12,37 +11,27 @@ const props = defineProps({
 const emit = defineEmits(['save', 'close', 'switch'])
 
 const enabled = ref(false)
-const rootsText = ref('')
 const submitted = ref('')
 
 watch(
   () => props.initialConfig,
   (cfg) => {
-    const c = cfg || {}
-    enabled.value = c.enabled === true
-    rootsText.value = rootsToText(c.allowed_roots)
+    enabled.value = !!(cfg && cfg.enabled === true)
     submitted.value = ''
   },
   { immediate: true, deep: true },
 )
 
-const rootList = computed(() => textToRoots(rootsText.value))
-const invalidRoots = computed(() => rootList.value.filter((p) => !p.startsWith('/')))
-
 function doSave() {
-  const allowed_roots = textToRoots(rootsText.value)
-  emit('save', {
-    ...(props.initialConfig || {}),
-    enabled: enabled.value,
-    allowed_roots,
-  })
-  submitted.value = `已提交 ${allowed_roots.length} 个允许根目录，等待宿主保存…`
+  const next = { ...(props.initialConfig || {}), enabled: enabled.value }
+  // v0.4 起取消根目录白名单：所有 MoviePilot 容器可达的绝对路径都可操作。
+  delete next.allowed_roots
+  emit('save', next)
+  submitted.value = '已提交，等待宿主保存…'
 }
 
 function reset() {
-  const c = props.initialConfig || {}
-  enabled.value = c.enabled === true
-  rootsText.value = rootsToText(c.allowed_roots)
+  enabled.value = !!(props.initialConfig && props.initialConfig.enabled === true)
   submitted.value = ''
 }
 </script>
@@ -53,7 +42,7 @@ function reset() {
       <div class="vn-config-mark" aria-hidden="true">VN</div>
       <div>
         <h2>视频规范命名 · 插件配置</h2>
-        <p>设置是否启用，以及允许预览与重命名的根目录。</p>
+        <p>只需决定是否启用；不再设置根目录白名单。</p>
       </div>
     </header>
 
@@ -61,27 +50,14 @@ function reset() {
       <input v-model="enabled" type="checkbox" />
       <span class="vn-check-text">
         <strong>启用 VideoNormalizer</strong>
-        <small>关闭后仍可查看页面，但不会执行改名。</small>
+        <small>关闭后插件不会出现在侧栏，也不会执行浏览、预览或改名。</small>
       </span>
     </label>
 
-    <div class="vn-config-field">
-      <label class="vn-config-label" for="vn-config-roots">
-        允许操作的根目录 <span class="vn-config-count">{{ rootList.length }} 个</span>
-      </label>
-      <textarea
-        id="vn-config-roots"
-        v-model="rootsText"
-        class="vn-config-textarea vn-config-mono"
-        rows="7"
-        spellcheck="false"
-        placeholder="/mnt/user/media/影视库&#10;/mnt/user/media/downloads/pending_scrape"
-      ></textarea>
-      <p class="vn-config-hint">每行一个绝对路径。只有这些目录及其子目录下的文件可以被预览和改名。留空时无法预览或改名。</p>
-      <p v-if="invalidRoots.length" class="vn-config-warn">
-        以下路径不是以 / 开头的绝对路径，请确认：{{ invalidRoots.join('、') }}
-      </p>
-    </div>
+    <p class="vn-config-note vn-config-info">
+      默认允许访问 MoviePilot 容器内所有可达路径：以 <code>/</code> 为根的绝对路径都可以在「文件重命名」页中直接输入或通过面包屑浏览。
+      网页端调用接口仍需 MoviePilot 登录权限；插件不会绕过容器的文件系统权限。
+    </p>
 
     <div v-if="submitted" class="vn-config-note">{{ submitted }}</div>
 
@@ -106,50 +82,34 @@ function reset() {
   font-size: 14px;
   color: inherit;
   box-sizing: border-box;
+  --vn-accent: #7c4dff;
+  --vn-accent-soft: rgba(124, 77, 255, 0.13);
 }
-
 .vn-config-root * { box-sizing: border-box; }
-
 .vn-config-head { display: flex; align-items: center; gap: 12px; }
 .vn-config-mark {
-  flex: 0 0 40px;
-  width: 40px; height: 40px; border-radius: 10px;
+  flex: 0 0 40px; width: 40px; height: 40px; border-radius: 10px;
   display: flex; align-items: center; justify-content: center;
   color: #fff; font-weight: 800;
-  background: linear-gradient(135deg, #1976d2, #00897b);
+  background: linear-gradient(135deg, #7c4dff, #4a90d9);
 }
 .vn-config-head h2 { margin: 0; font-size: 18px; font-weight: 700; }
 .vn-config-head p { margin: 2px 0 0; font-size: 12.5px; opacity: 0.68; }
-
 .vn-check {
   display: flex; align-items: flex-start; gap: 9px;
   padding: 12px 14px; border: 1px solid rgba(127, 127, 127, 0.28);
   border-radius: 10px; background: rgba(127, 127, 127, 0.05); cursor: pointer;
 }
-.vn-check input { margin-top: 3px; width: 17px; height: 17px; accent-color: #1976d2; }
+.vn-check input { margin-top: 3px; width: 17px; height: 17px; accent-color: var(--vn-accent); }
 .vn-check-text strong { display: block; font-size: 14px; }
 .vn-check-text small { display: block; margin-top: 2px; font-size: 12px; opacity: 0.62; }
-
-.vn-config-field { display: flex; flex-direction: column; gap: 5px; }
-.vn-config-label { font-size: 13px; font-weight: 600; }
-.vn-config-count { margin-left: 4px; font-weight: 400; font-size: 12px; opacity: 0.65; }
-.vn-config-textarea {
-  width: 100%; min-height: 155px; padding: 9px 10px;
-  border: 1px solid rgba(127, 127, 127, 0.4); border-radius: 8px;
-  background: rgba(127, 127, 127, 0.06); color: inherit;
-  font: inherit; font-size: 12.5px; line-height: 1.65; resize: vertical; outline: none;
+.vn-config-note {
+  padding: 9px 11px; border: 1px solid rgba(46, 125, 50, 0.35);
+  border-radius: 8px; background: rgba(46, 125, 50, 0.1); font-size: 12.5px;
 }
-.vn-config-textarea:focus { border-color: #1976d2; box-shadow: 0 0 0 2px rgba(25, 118, 210, 0.12); }
-.vn-config-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
-.vn-config-hint { margin: 0; font-size: 12px; opacity: 0.64; }
-.vn-config-warn {
-  margin: 0; padding: 6px 9px; font-size: 12px;
-  border-left: 3px solid rgba(178, 106, 0, 0.7); border-radius: 4px;
-  background: rgba(178, 106, 0, 0.1); overflow-wrap: anywhere;
-}
-.vn-config-note { padding: 7px 10px; border: 1px solid rgba(46, 125, 50, 0.4); border-radius: 7px; background: rgba(46, 125, 50, 0.1); font-size: 12.5px; }
+.vn-config-info { border-color: rgba(127, 127, 127, 0.28); background: rgba(127, 127, 127, 0.05); line-height: 1.7; }
+.vn-config-info code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 .vn-config-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-
 .vn-btn {
   display: inline-flex; align-items: center; justify-content: center;
   padding: 8px 16px; border: 1px solid rgba(127, 127, 127, 0.42);
@@ -157,8 +117,8 @@ function reset() {
   cursor: pointer; white-space: nowrap;
 }
 .vn-btn:hover { background: rgba(127, 127, 127, 0.08); }
-.vn-btn-primary { background: #1976d2; border-color: #1976d2; color: #fff; }
-.vn-btn-primary:hover { background: #1565c0; border-color: #1565c0; }
+.vn-btn-primary { background: var(--vn-accent); border-color: var(--vn-accent); color: #fff; }
+.vn-btn-primary:hover { background: #6a3ff0; border-color: #6a3ff0; }
 .vn-btn-ghost { border-color: transparent; opacity: 0.72; }
 .vn-btn-ghost:hover { border-color: rgba(127, 127, 127, 0.28); }
 </style>

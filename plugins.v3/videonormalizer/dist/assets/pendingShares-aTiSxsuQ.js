@@ -42,7 +42,7 @@ async function preloadPendingShares() {
 	const __mfRendererShare = "react-dom/client";
 	const __mfRendererParent = "react-dom";
 	const { usedShared } = await __vitePreload(async () => {
-		const { usedShared } = await import("./_virtual_mf-localSharedImportMap___mfe_internal__VideoNormalizer__mf_owner__1-Bp97gZMa.js");
+		const { usedShared } = await import("./_virtual_mf-localSharedImportMap___mfe_internal__VideoNormalizer__mf_owner__1-B4v8-4Lu.js");
 		return { usedShared };
 	}, __vite__mapDeps([0]));
 	await Promise.all(__mfPendingShareImports.map(async ([pkg, load]) => {

@@ -1,0 +1,1900 @@
+<script setup>
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { createClient, errText, formatSize } from '../api.js'
+
+const props = defineProps({
+  api: { type: Object, default: () => ({}) },
+  pluginId: { type: String, default: 'VideoNormalizer' },
+})
+const emit = defineEmits(['changed'])
+const toast = inject('moviepilot:toast', null)
+const client = computed(() => createClient(props.api, props.pluginId))
+
+/* ----------------------------- notifications ----------------------------- */
+const flash = ref(null)
+let flashSeq = 0
+let flashTimer = null
+function notify(kind, text) {
+  flash.value = { kind, text }
+  const seq = ++flashSeq
+  if (flashTimer) clearTimeout(flashTimer)
+  flashTimer = setTimeout(() => {
+    if (seq === flashSeq) flash.value = null
+  }, kind === 'error' ? 12000 : 8000)
+  try {
+    const fn = toast && toast[kind]
+    if (typeof fn === 'function') fn(text)
+  } catch (e) { /* optional host toast */ }
+}
+
+/* ----------------------------- directory browser ----------------------------- */
+const currentPath = ref('')
+const parentPath = ref(null)
+const entries = ref([])
+const totalEntries = ref(0)
+const truncated = ref(false)
+const browsing = ref(false)
+const browseError = ref('')
+const search = ref('')
+const jumpPath = ref('')
+const selected = ref([])
+
+const breadcrumbs = computed(() => {
+  const s = currentPath.value || '/'
+  if (s === '/') return [{ label: '根目录', path: '/' }]
+  const parts = s.split('/').filter(Boolean)
+  const out = [{ label: '根目录', path: '/' }]
+  let acc = ''
+  for (const part of parts) {
+    acc += '/' + part
+    out.push({ label: part, path: acc })
+  }
+  return out
+})
+
+const filteredEntries = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  if (!q) return entries.value
+  return entries.value.filter((e) => String(e.name || '').toLowerCase().includes(q))
+})
+
+const mediaEntries = computed(() => filteredEntries.value.filter((e) => e.type === 'file' && e.is_media))
+const allVisibleSelected = computed(() => {
+  if (!mediaEntries.value.length) return false
+  return mediaEntries.value.every((e) => selected.value.includes(e.path))
+})
+const selectionCount = computed(() => selected.value.length)
+
+function formatTime(value) {
+  if (!value) return '—'
+  return String(value).replace('T', ' ').slice(0, 16)
+}
+
+const STATUS_LABELS = { ready: '可改名', unrecognized: '未识别', same: '名称已规范', error: '错误' }
+function statusLabel(status) {
+  return STATUS_LABELS[status] || status || '未知'
+}
+function showValue(value) {
+  if (value === null || value === undefined || value === '') return '—'
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  if (Array.isArray(value)) return value.length ? value.join(' / ') : '—'
+  return String(value)
+}
+function recognitionLine(r) {
+  if (!r) return '未识别'
+  const parts = []
+  if (r.title) parts.push(r.title)
+  if (r.year) parts.push(`(${r.year})`)
+  if (r.type) parts.push(r.type)
+  if (r.season_episode) parts.push(r.season_episode)
+  else {
+    if (r.season !== null && r.season !== undefined) parts.push(`S${String(r.season).padStart(2, '0')}`)
+    if (r.episode !== null && r.episode !== undefined) parts.push(`E${String(r.episode).padStart(2, '0')}`)
+  }
+  if (r.tmdb_id) parts.push(`TMDB ${r.tmdb_id}`)
+  return parts.length ? parts.join(' · ') : '未识别'
+}
+function recognitionAlt(r) {
+  if (!r) return ''
+  const list = [r.en_title, r.original_title].filter(Boolean)
+  return Array.from(new Set(list)).filter((x) => x !== r.title).join(' / ')
+}
+
+async function loadDirectory(target) {
+  if (browsing.value) return
+  browsing.value = true
+  browseError.value = ''
+  try {
+    const data = await client.value.get('browse', target ? { path: target } : undefined)
+    currentPath.value = (data && data.path) || target || '/'
+    parentPath.value = data && data.parent ? data.parent : null
+    entries.value = data && Array.isArray(data.entries) ? data.entries : []
+    totalEntries.value = data && data.total !== undefined ? data.total : entries.value.length
+    truncated.value = !!(data && data.truncated)
+    search.value = ''
+    jumpPath.value = currentPath.value
+    const validPaths = new Set(entries.value.filter((e) => e.type === 'file' && e.is_media).map((e) => e.path))
+    selected.value = selected.value.filter((p) => validPaths.has(p))
+  } catch (e) {
+    browseError.value = errText(e)
+    notify('error', '读取目录失败：' + browseError.value)
+  } finally {
+    browsing.value = false
+  }
+}
+
+function goParent() {
+  if (parentPath.value) loadDirectory(parentPath.value)
+}
+
+function submitJump() {
+  const p = jumpPath.value.trim()
+  if (!p) {
+    notify('warning', '请输入服务器上的绝对路径')
+    return
+  }
+  loadDirectory(p)
+}
+
+function openDirectory(entry) {
+  if (entry && entry.type === 'dir') loadDirectory(entry.path)
+}
+
+function toggleSelect(entry) {
+  if (!entry || entry.type !== 'file' || !entry.is_media) return
+  if (selected.value.includes(entry.path)) selected.value = selected.value.filter((p) => p !== entry.path)
+  else selected.value = [...selected.value, entry.path]
+}
+
+function toggleSelectAll() {
+  const visible = mediaEntries.value.map((e) => e.path)
+  if (!visible.length) return
+  if (allVisibleSelected.value) {
+    const remove = new Set(visible)
+    selected.value = selected.value.filter((p) => !remove.has(p))
+  } else {
+    const merged = new Set([...selected.value, ...visible])
+    selected.value = Array.from(merged)
+  }
+}
+
+function clearSelection() {
+  selected.value = []
+}
+
+onMounted(async () => {
+  await loadDirectory()
+})
+
+/* ----------------------------- preview / modal ----------------------------- */
+const modalOpen = ref(false)
+const preview = ref(null)
+const previewLoading = ref(false)
+const previewError = ref('')
+const previewLabel = ref('')
+const renamedAny = ref(false)
+const renamingPath = ref('')
+const batchRenaming = ref(false)
+const batchState = reactive({ done: 0, total: 0 })
+const candState = reactive({})
+const dirView = reactive({ page: 1, pageSize: 20, query: '', status: 'all', expanded: '' })
+let jobTimer = null
+let currentJobId = ''
+
+function clearCandidateStates() {
+  for (const key of Object.keys(candState)) delete candState[key]
+}
+function resetDirView() {
+  dirView.page = 1
+  dirView.query = ''
+  dirView.status = 'all'
+  dirView.expanded = ''
+}
+function stopJobPolling() {
+  if (jobTimer) {
+    clearTimeout(jobTimer)
+    jobTimer = null
+  }
+  currentJobId = ''
+}
+function scheduleJobPoll(jobId, delay = 800) {
+  if (jobId !== currentJobId) return
+  jobTimer = setTimeout(async () => {
+    jobTimer = null
+    if (jobId !== currentJobId) return
+    try {
+      const snap = await client.value.get('preview_job', { id: jobId })
+      if (jobId !== currentJobId) return
+      preview.value = snap || {}
+      if (snap && snap.state === 'running') {
+        scheduleJobPoll(jobId)
+      } else if (snap && snap.state === 'error') {
+        previewError.value = snap.error || '预览任务失败'
+        notify('error', previewError.value)
+      }
+    } catch (e) {
+      if (jobId !== currentJobId) return
+      previewError.value = '读取预览进度失败：' + errText(e)
+      notify('error', previewError.value)
+    }
+  }, delay)
+}
+
+async function beginPreview(requestFactory, label, fresh = true) {
+  stopJobPolling()
+  modalOpen.value = true
+  previewLoading.value = true
+  previewError.value = ''
+  preview.value = null
+  previewLabel.value = label || ''
+  if (fresh) {
+    renamedAny.value = false
+    clearCandidateStates()
+  }
+  resetDirView()
+  try {
+    const data = await requestFactory()
+    preview.value = data || {}
+    if (data && data.job_id && data.state === 'running') {
+      currentJobId = data.job_id
+      scheduleJobPoll(data.job_id)
+    }
+  } catch (e) {
+    previewError.value = errText(e)
+    notify('error', '预览失败：' + previewError.value)
+  } finally {
+    previewLoading.value = false
+  }
+}
+
+async function previewSinglePath(path, candidate = null, fresh = true) {
+  const body = { path }
+  if (candidate) body.candidate = candidate
+  return beginPreview(() => client.value.post('preview', body), path, fresh)
+}
+
+function openFile(entry) {
+  if (!entry || entry.type !== 'file') return
+  if (!entry.is_media) {
+    notify('warning', '不是受支持的媒体文件')
+    return
+  }
+  previewSinglePath(entry.path)
+}
+
+function previewSelected() {
+  const paths = selected.value.slice()
+  if (!paths.length) return
+  beginPreview(
+    () => client.value.post('preview_selected', { paths }),
+    `已选择 ${paths.length} 个文件`,
+    true,
+  )
+}
+
+function previewCurrentDir() {
+  if (!currentPath.value) return
+  beginPreview(
+    () => client.value.post('preview', { path: currentPath.value }),
+    currentPath.value,
+    true,
+  )
+}
+
+function closeModal() {
+  stopJobPolling()
+  modalOpen.value = false
+  preview.value = null
+  previewError.value = ''
+  if (renamedAny.value) {
+    selected.value = []
+    renamedAny.value = false
+    if (currentPath.value) loadDirectory(currentPath.value)
+  }
+}
+
+const isJobRunning = computed(() => !!(preview.value && preview.value.state === 'running'))
+const isMultiMode = computed(() => !!(preview.value && preview.value.mode !== 'file'))
+const previewModeLabel = computed(() => {
+  const mode = preview.value && preview.value.mode
+  if (mode === 'file') return '单文件'
+  if (mode === 'selection') return '多选'
+  if (mode === 'directory') return '整目录递归'
+  return ''
+})
+const jobPercent = computed(() => {
+  const p = preview.value || {}
+  const total = Number(p.total || 0)
+  const done = Number(p.processed || 0)
+  if (!total) return 0
+  return Math.max(0, Math.min(100, Math.round((done * 100) / total)))
+})
+const previewSummary = computed(() => {
+  const p = preview.value || {}
+  const items = p && Array.isArray(p.items) ? p.items : []
+  return {
+    total: p.total !== undefined && p.total !== null ? p.total : items.length,
+    ready: items.filter((x) => x.status === 'ready' && !x._renamed).length,
+    unrecognized: items.filter((x) => x.status === 'unrecognized').length,
+    same: items.filter((x) => x.status === 'same').length,
+    error: items.filter((x) => x.status === 'error').length,
+    renamed: items.filter((x) => x._renamed).length,
+    warning_count: items.reduce((n, x) => n + ((x.warnings && x.warnings.length) || 0), 0),
+  }
+})
+const dirStatusCounts = computed(() => {
+  const counts = { all: 0, ready: 0, unrecognized: 0, same: 0, error: 0 }
+  for (const item of (preview.value && preview.value.items) || []) {
+    counts.all += 1
+    if (item.status === 'ready' && item._renamed) continue
+    if (item && Object.prototype.hasOwnProperty.call(counts, item.status)) counts[item.status] += 1
+  }
+  return counts
+})
+const filteredItems = computed(() => {
+  const items = preview.value && Array.isArray(preview.value.items) ? preview.value.items : []
+  if (!isMultiMode.value) return items
+  const q = dirView.query.trim().toLowerCase()
+  return items.filter((it) => {
+    if (dirView.status === 'ready' && (it.status !== 'ready' || it._renamed)) return false
+    if (dirView.status !== 'all' && dirView.status !== 'ready' && it.status !== dirView.status) return false
+    if (!q) return true
+    return [it.old_name, it.new_name, it.path].some((v) => String(v || '').toLowerCase().includes(q))
+  })
+})
+const pageCount = computed(() => {
+  if (!isMultiMode.value) return 1
+  return Math.max(1, Math.ceil(filteredItems.value.length / dirView.pageSize))
+})
+const currentPage = computed(() => Math.min(Math.max(1, dirView.page), pageCount.value))
+const displayedItems = computed(() => {
+  if (!isMultiMode.value) return (preview.value && preview.value.items) || []
+  const start = (currentPage.value - 1) * dirView.pageSize
+  return filteredItems.value.slice(start, start + dirView.pageSize)
+})
+const readyItems = computed(() => {
+  const items = preview.value && Array.isArray(preview.value.items) ? preview.value.items : []
+  return items.filter((x) => x.status === 'ready' && !x._renamed)
+})
+
+function itemNumber(item) {
+  const arr = (preview.value && preview.value.items) || []
+  const idx = arr.indexOf(item)
+  return idx >= 0 ? idx + 1 : '?'
+}
+function setDirFilter(status) {
+  dirView.status = status
+  dirView.page = 1
+  dirView.expanded = ''
+}
+function onDirSearch() {
+  dirView.page = 1
+  dirView.expanded = ''
+}
+function onDirPageSize() {
+  dirView.page = 1
+  dirView.expanded = ''
+}
+function goDirPage(delta) {
+  dirView.page = Math.min(Math.max(1, currentPage.value + delta), pageCount.value)
+  dirView.expanded = ''
+}
+function isDetailOpen(item) {
+  return dirView.expanded === item.path
+}
+function onItemToggle(item, event) {
+  if (event.target.open) dirView.expanded = item.path
+  else if (dirView.expanded === item.path) dirView.expanded = ''
+}
+
+/* ----------------------------- candidates ----------------------------- */
+function ensureCand(path) {
+  if (!candState[path]) {
+    candState[path] = { open: false, query: '', loading: false, searched: false, error: '', list: [] }
+  }
+  return candState[path]
+}
+async function searchCandidates(item) {
+  const st = ensureCand(item.path)
+  st.loading = true
+  st.error = ''
+  try {
+    const data = await client.value.post('candidates', { path: item.path, query: st.query || '' })
+    st.list = data && Array.isArray(data.candidates) ? data.candidates : []
+    if (data && data.query !== undefined) st.query = data.query || st.query
+    st.searched = true
+  } catch (e) {
+    st.error = errText(e)
+    notify('error', '搜索候选失败：' + st.error)
+  } finally {
+    st.loading = false
+  }
+}
+async function toggleCandidates(item) {
+  const st = ensureCand(item.path)
+  if (st.open) {
+    st.open = false
+    return
+  }
+  st.open = true
+  await searchCandidates(item)
+}
+function candidateAlt(c) {
+  if (!c) return ''
+  return Array.from(new Set([c.en_title, c.original_title].filter(Boolean))).join(' / ')
+}
+function candidateKey(c, i) {
+  return `${c.media_source || ''}-${c.media_id || ''}-${c.tmdb_id || ''}-${i}`
+}
+async function useCandidate(item, candidate) {
+  const source = candidate.media_source || candidate.mediaSource || 'themoviedb'
+  const id = candidate.media_id !== undefined && candidate.media_id !== null
+    ? candidate.media_id
+    : (candidate.tmdb_id !== undefined && candidate.tmdb_id !== null ? candidate.tmdb_id : '')
+  const st = ensureCand(item.path)
+  st.open = false
+  const candidateBody = { media_source: String(source), media_id: String(id) }
+  if (candidate.type) candidateBody.type = candidate.type
+  await previewSinglePath(item.path, candidateBody, false)
+}
+
+/* ----------------------------- rename ----------------------------- */
+async function confirmRename(item, opts = {}) {
+  const silent = !!opts.silent
+  if (!item || item.status !== 'ready' || item._renamed) return false
+  if (renamingPath.value || (batchRenaming.value && !silent)) return false
+  renamingPath.value = item.path
+  try {
+    const data = await client.value.post('rename', { path: item.path, preview_token: item.preview_token })
+    item._renamed = true
+    item.preview_token = ''
+    delete item._renameError
+    renamedAny.value = true
+    if (!silent) {
+      notify('success', `已改名：${(data && data.new_name) || item.new_name}`)
+      emit('changed')
+    }
+    return true
+  } catch (e) {
+    const message = errText(e)
+    item._renameError = message
+    if (!silent) notify('error', '改名失败：' + message)
+    return false
+  } finally {
+    if (renamingPath.value === item.path) renamingPath.value = ''
+  }
+}
+
+async function confirmAllReady() {
+  if (batchRenaming.value || isJobRunning.value) return
+  const items = readyItems.value.slice()
+  if (!items.length) return
+  batchRenaming.value = true
+  batchState.done = 0
+  batchState.total = items.length
+  let success = 0
+  let failed = 0
+  try {
+    for (const item of items) {
+      const ok = await confirmRename(item, { silent: true })
+      if (ok) success += 1
+      else failed += 1
+      batchState.done += 1
+    }
+    if (success) {
+      notify(failed ? 'warning' : 'success', failed
+        ? `改名完成：成功 ${success} 项，失败 ${failed} 项`
+        : `已改名 ${success} 项`)
+      emit('changed')
+    } else if (failed) {
+      const firstError = items.find((x) => x._renameError && x._renameError) || {}
+      notify('error', `改名失败 ${failed} 项：${firstError._renameError || '请重试'}`)
+    }
+  } finally {
+    batchRenaming.value = false
+  }
+}
+
+/* ----------------------------- cleanup ----------------------------- */
+defineExpose({
+  refresh: () => {
+    if (currentPath.value) return loadDirectory(currentPath.value)
+  },
+})
+
+onBeforeUnmount(() => {
+  stopJobPolling()
+  if (flashTimer) clearTimeout(flashTimer)
+})
+</script>
+
+<template>
+  <div class="vn-rename">
+    <div v-if="flash" class="vn-flash" :class="'vn-flash-' + flash.kind" role="status">
+      <span>{{ flash.text }}</span>
+      <button type="button" class="vn-flash-close" aria-label="关闭提示" @click="flash = null">×</button>
+    </div>
+
+    <!-- 改名页：复用 MP 文件管理的工作方式 -->
+    <section class="vn-card vn-browser-card">
+      <div class="vn-path-bar">
+        <nav class="vn-crumbs" aria-label="当前目录">
+          <template v-for="(crumb, ci) in breadcrumbs" :key="crumb.path">
+            <span v-if="ci > 0" class="vn-crumb-sep" aria-hidden="true">›</span>
+            <button
+              type="button"
+              class="vn-crumb"
+              :class="{ 'is-current': ci === breadcrumbs.length - 1 }"
+              @click="loadDirectory(crumb.path)"
+            >{{ crumb.label }}</button>
+          </template>
+        </nav>
+        <div class="vn-path-actions">
+          <button type="button" class="vn-icon-btn" :disabled="!parentPath || browsing" title="上一级目录" aria-label="上一级目录" @click="goParent">↑</button>
+          <button type="button" class="vn-icon-btn" :disabled="browsing || !currentPath" title="刷新当前目录" aria-label="刷新当前目录" @click="loadDirectory(currentPath)">↻</button>
+        </div>
+      </div>
+
+      <div class="vn-path-jump">
+        <input
+          v-model="jumpPath"
+          class="vn-input vn-mono vn-jump-input"
+          type="text"
+          placeholder="输入 MoviePilot 容器可达的绝对路径，例如 /mnt/user/media"
+          aria-label="前往路径"
+          spellcheck="false"
+          @keyup.enter="submitJump"
+        />
+        <button type="button" class="vn-btn" :disabled="browsing" @click="submitJump">前往</button>
+      </div>
+
+      <div class="vn-browser-toolbar">
+        <div class="vn-selection-tools">
+          <button type="button" class="vn-btn vn-btn-sm" :disabled="!mediaEntries.length" @click="toggleSelectAll">
+            {{ allVisibleSelected ? '取消全选' : '全选当前媒体' }}
+          </button>
+          <button v-if="selected.length" type="button" class="vn-btn vn-btn-sm vn-btn-ghost" @click="clearSelection">清空选择</button>
+          <button
+            type="button"
+            class="vn-btn vn-btn-sm vn-btn-primary"
+            :disabled="!selected.length || !selected.length"
+            @click="previewSelected"
+          >规范重命名选中<span v-if="selected.length">（{{ selected.length }}）</span></button>
+          <button type="button" class="vn-btn vn-btn-sm" :disabled="!currentPath || browsing" title="递归扫描此目录及其子目录下的全部媒体文件" @click="previewCurrentDir">递归预览当前目录</button>
+        </div>
+        <label class="vn-search-box">
+          <span class="vn-search-icon" aria-hidden="true">⌕</span>
+          <input v-model="search" class="vn-input vn-search-input" type="search" placeholder="筛选当前目录文件名" aria-label="筛选当前目录" />
+        </label>
+      </div>
+
+      <p class="vn-hint vn-browser-hint">点击媒体文件名打开预览；勾选多个文件可批量预览并确认改名。目录只作为浏览导航，本轮不会改名目录。所有插件进程可达的绝对路径均可浏览，不再需要根目录白名单。</p>
+
+      <div v-if="browseError" class="vn-error">{{ browseError }}</div>
+      <div v-if="browsing" class="vn-empty">读取目录中…</div>
+      <template v-else>
+        <div v-if="!entries.length" class="vn-empty">此目录为空。</div>
+        <template v-else>
+          <div class="vn-table-wrap">
+            <table class="vn-file-table">
+              <thead>
+                <tr>
+                  <th class="vn-col-check">
+                    <input
+                      type="checkbox"
+                      :checked="allVisibleSelected"
+                      :disabled="!mediaEntries.length"
+                      aria-label="全选当前可见媒体文件"
+                      @change="toggleSelectAll"
+                    />
+                  </th>
+                  <th>文件名</th>
+                  <th class="vn-col-size">大小</th>
+                  <th class="vn-col-time">修改时间</th>
+                  <th class="vn-col-action"></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="entry in filteredEntries" :key="entry.path" :class="{ 'is-selected': selected.includes(entry.path), 'is-dir': entry.type === 'dir' }">
+                  <td class="vn-col-check">
+                    <input
+                      v-if="entry.type === 'file' && entry.is_media"
+                      type="checkbox"
+                      :checked="selected.includes(entry.path)"
+                      :aria-label="'选择 ' + entry.name"
+                      @change="toggleSelect(entry)"
+                    />
+                  </td>
+                  <td class="vn-col-name">
+                    <button v-if="entry.type === 'dir'" type="button" class="vn-file-link" :title="entry.path" @click="openDirectory(entry)">
+                      <span class="vn-file-icon vn-folder-icon" aria-hidden="true">▸</span>
+                      <span class="vn-file-name">{{ entry.name }}</span>
+                    </button>
+                    <button v-else-if="entry.is_media" type="button" class="vn-file-link" :title="entry.path" @click="openFile(entry)">
+                      <span class="vn-file-icon vn-video-icon" aria-hidden="true">▶</span>
+                      <span class="vn-file-name">{{ entry.name }}</span>
+                    </button>
+                    <span v-else class="vn-file-link is-static">
+                      <span class="vn-file-icon vn-other-icon" aria-hidden="true">·</span>
+                      <span class="vn-file-name">{{ entry.name }}</span>
+                    </span>
+                  </td>
+                  <td class="vn-col-size">{{ entry.type === 'file' ? (formatSize(entry.size) || '—') : '—' }}</td>
+                  <td class="vn-col-time">{{ formatTime(entry.mtime) }}</td>
+                  <td class="vn-col-action">
+                    <button v-if="entry.type === 'file' && entry.is_media" type="button" class="vn-link-btn" @click="openFile(entry)">预览</button>
+                    <button v-else-if="entry.type === 'dir'" type="button" class="vn-link-btn" @click="openDirectory(entry)">打开</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-if="filteredEntries.length === 0 && search" class="vn-empty">没有匹配“{{ search }}”的目录项。</p>
+          <p v-if="truncated" class="vn-warn-line">此目录共有 {{ totalEntries }} 项，只显示前 {{ entries.length }} 项；可用文件名筛选，或进入子目录处理。</p>
+        </template>
+      </template>
+    </section>
+
+    <!-- 预览弹窗 -->
+    <div v-if="modalOpen" class="vn-modal-mask" role="presentation" @click.self="closeModal">
+      <section class="vn-modal" role="dialog" aria-modal="true" aria-label="规范命名预览">
+        <header class="vn-modal-head">
+          <div class="vn-modal-title">
+            <h3>规范命名预览</h3>
+            <span v-if="previewModeLabel" class="vn-pill">{{ previewModeLabel }}</span>
+            <span v-if="previewLabel" class="vn-modal-source vn-mono" :title="previewLabel">{{ previewLabel }}</span>
+          </div>
+          <button type="button" class="vn-icon-btn vn-modal-close" aria-label="关闭预览" @click="closeModal">✕</button>
+        </header>
+
+        <div class="vn-modal-body">
+          <div v-if="previewLoading" class="vn-empty">正在识别并调用 ffprobe…</div>
+          <div v-if="previewError" class="vn-error">{{ previewError }}</div>
+
+          <template v-if="preview">
+            <div class="vn-modal-summary">
+              <span class="vn-stat">共 <strong>{{ previewSummary.total }}</strong> 项</span>
+              <span class="vn-stat vn-stat-ready">可改名 <strong>{{ previewSummary.ready }}</strong></span>
+              <span v-if="previewSummary.renamed" class="vn-stat vn-stat-done">已改名 <strong>{{ previewSummary.renamed }}</strong></span>
+              <span class="vn-stat vn-stat-unrec">未识别 <strong>{{ previewSummary.unrecognized }}</strong></span>
+              <span class="vn-stat vn-stat-same">已规范 <strong>{{ previewSummary.same }}</strong></span>
+              <span class="vn-stat vn-stat-error">错误 <strong>{{ previewSummary.error }}</strong></span>
+              <span v-if="previewSummary.warning_count" class="vn-stat vn-stat-warn">警告 <strong>{{ previewSummary.warning_count }}</strong></span>
+              <span v-if="isMultiMode" class="vn-modal-hint">每个文件都会真实运行 ffprobe</span>
+            </div>
+
+            <div v-if="isJobRunning" class="vn-jobbar">
+              <div class="vn-job-head">
+                <span><strong>正在逐个运行 ffprobe</strong> <span class="vn-muted vn-small">已完成 {{ preview.processed || 0 }} / {{ preview.total || 0 }} 项</span></span>
+                <span class="vn-job-pct">{{ jobPercent }}%</span>
+              </div>
+              <div class="vn-progress" role="progressbar" :aria-valuenow="jobPercent" aria-valuemin="0" aria-valuemax="100">
+                <span :style="{ width: jobPercent + '%' }"></span>
+              </div>
+              <p class="vn-hint">结果随进度逐步出现，不必等全部完成；已完成的项可以先确认改名。</p>
+            </div>
+            <div v-if="preview.state === 'error'" class="vn-error">{{ preview.error || '预览任务失败' }}</div>
+
+            <section v-if="preview.directory_recognition" class="vn-dirrec">
+              <span class="vn-tag vn-tag-accent">目录级识别</span>
+              <strong>{{ recognitionLine(preview.directory_recognition) }}</strong>
+              <span v-if="recognitionAlt(preview.directory_recognition)" class="vn-muted vn-small">{{ recognitionAlt(preview.directory_recognition) }}</span>
+            </section>
+
+            <div v-if="isMultiMode && (preview.items || []).length" class="vn-preview-tools">
+              <div class="vn-preview-tools-row">
+                <input v-model="dirView.query" class="vn-input vn-preview-search" type="search" placeholder="搜索旧名或新名…" aria-label="搜索预览项" @input="onDirSearch" />
+                <select v-model.number="dirView.pageSize" class="vn-input vn-page-size" aria-label="每页条数" @change="onDirPageSize">
+                  <option :value="20">20 条/页</option>
+                  <option :value="50">50 条/页</option>
+                  <option :value="100">100 条/页</option>
+                </select>
+              </div>
+              <div class="vn-filter-row">
+                <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'all' }" @click="setDirFilter('all')">全部 {{ dirStatusCounts.all }}</button>
+                <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'ready' }" @click="setDirFilter('ready')">可改名 {{ dirStatusCounts.ready }}</button>
+                <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'unrecognized' }" @click="setDirFilter('unrecognized')">未识别 {{ dirStatusCounts.unrecognized }}</button>
+                <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'same' }" @click="setDirFilter('same')">已规范 {{ dirStatusCounts.same }}</button>
+                <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'error' }" @click="setDirFilter('error')">错误 {{ dirStatusCounts.error }}</button>
+              </div>
+            </div>
+
+            <div v-if="!isJobRunning && (!preview.items || !preview.items.length)" class="vn-empty">这个路径下没有可预览的媒体文件。</div>
+            <div v-else-if="!isJobRunning && isMultiMode && !filteredItems.length" class="vn-empty">没有符合当前搜索或筛选条件的项目。</div>
+
+            <div class="vn-item-list">
+              <details
+                v-for="(item, idx) in displayedItems"
+                :key="item.path || idx"
+                class="vn-item"
+                :class="['vn-item-' + (item.status || 'error'), { 'vn-item-renamed': item._renamed, 'vn-dir-item': isMultiMode }]"
+                :open="isMultiMode ? isDetailOpen(item) : true"
+                @toggle="isMultiMode && onItemToggle(item, $event)"
+              >
+                <summary class="vn-item-summary">
+                  <span class="vn-status-badge" :class="'vn-st-' + (item.status || 'error')">{{ item._renamed ? '已改名' : statusLabel(item.status) }}</span>
+                  <span class="vn-num">#{{ itemNumber(item) }}</span>
+                  <span class="vn-sum-old vn-mono" :title="item.old_name">{{ item.old_name }}</span>
+                  <span class="vn-sum-arrow" aria-hidden="true">→</span>
+                  <span class="vn-sum-new vn-mono" :class="{ 'vn-filename-empty': !item.new_name }" :title="item.new_name">{{ item.new_name || '（未生成）' }}</span>
+                  <span class="vn-open-hint">{{ isMultiMode ? (isDetailOpen(item) ? '收起' : '详情') : '' }}</span>
+                </summary>
+
+                <div class="vn-item-head">
+                  <div class="vn-item-id">
+                    <span class="vn-status-badge" :class="'vn-st-' + (item.status || 'error')">{{ item._renamed ? '已改名' : statusLabel(item.status) }}</span>
+                    <span class="vn-item-dir vn-mono" :title="item.path">{{ item.directory || '' }}</span>
+                  </div>
+                  <div class="vn-item-actions">
+                    <button v-if="item.status === 'unrecognized' && !item._renamed" type="button" class="vn-btn vn-btn-sm" @click="toggleCandidates(item)">
+                      {{ candState[item.path] && candState[item.path].open ? '收起候选' : '搜候选' }}
+                    </button>
+                    <button
+                      v-if="item.status === 'ready' && !item._renamed"
+                      type="button"
+                      class="vn-btn vn-btn-sm vn-btn-primary"
+                      :disabled="renamingPath === item.path || isJobRunning || batchRenaming"
+                      @click="confirmRename(item)"
+                    >{{ renamingPath === item.path ? '改名中…' : '确认改名' }}</button>
+                    <span v-if="item._renamed" class="vn-done-mark">✓ 已改名</span>
+                  </div>
+                </div>
+
+                <div v-if="!isMultiMode" class="vn-name-block">
+                  <div class="vn-name-row">
+                    <span class="vn-name-tag">旧名</span>
+                    <span class="vn-filename vn-mono">{{ item.old_name || '' }}</span>
+                  </div>
+                  <div class="vn-name-arrow" aria-hidden="true">↓</div>
+                  <div class="vn-name-row vn-name-new">
+                    <span class="vn-name-tag">新名</span>
+                    <span class="vn-filename vn-mono" :class="{ 'vn-filename-empty': !item.new_name }">{{ item.new_name || '—（未生成）' }}</span>
+                  </div>
+                </div>
+
+                <p v-if="item.error || item._renameError" class="vn-banner vn-banner-error">{{ item.error || item._renameError }}</p>
+                <ul v-if="item.warnings && item.warnings.length" class="vn-warn-list">
+                  <li v-for="(w, wi) in item.warnings" :key="wi">⚠ {{ w }}</li>
+                </ul>
+
+                <div class="vn-tags">
+                  <span v-if="item.recognized" class="vn-tag vn-tag-accent">识别 · {{ recognitionLine(item.recognized) }}</span>
+                  <span v-else class="vn-tag">未识别</span>
+                  <span v-if="item.recognized && item.recognized.original_language" class="vn-tag">原语种 {{ item.recognized.original_language }}</span>
+                  <span v-if="item.probe && item.probe.ok === false" class="vn-tag vn-tag-amber">ffprobe 未成功</span>
+                </div>
+
+                <details class="vn-details" open>
+                  <summary>字段明细 <span class="vn-count">{{ item.fields ? item.fields.length : 0 }}</span></summary>
+                  <div class="vn-table-scroll">
+                    <table v-if="item.fields && item.fields.length" class="vn-field-table vn-field-table-five">
+                      <thead>
+                        <tr><th>字段</th><th>值</th><th>来源</th><th>ffprobe 获得的值</th><th>原文件名推断获得的值</th></tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="(field, fi) in item.fields" :key="field.key || fi">
+                          <td class="vn-field-label">{{ field.label || field.key }}</td>
+                          <td class="vn-field-value vn-mono">{{ showValue(field.value) }}</td>
+                          <td><span class="vn-source">{{ field.source || '—' }}</span></td>
+                          <td class="vn-field-candidate vn-mono">{{ field.probe_value || '' }}</td>
+                          <td class="vn-field-candidate vn-mono">{{ field.filename_value || '' }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p v-if="!item.fields || !item.fields.length" class="vn-muted vn-pad">没有字段明细。</p>
+                </details>
+
+                <div class="vn-streams">
+                  <template v-if="item.probe && item.probe.ok">
+                    <div class="vn-stream-title">音轨 <span class="vn-count">{{ item.probe.audio_count !== undefined && item.probe.audio_count !== null ? item.probe.audio_count : ((item.probe.audio_tracks || []).length) }}</span></div>
+                    <ul v-if="item.probe.audio_tracks && item.probe.audio_tracks.length" class="vn-audio-list">
+                      <li v-for="(t, ti) in item.probe.audio_tracks" :key="ti">
+                        <span class="vn-muted">音轨 {{ ti + 1 }}</span>
+                        {{ [t.codec, t.audio_channels, t.language, t.title].filter(Boolean).join(' · ') || '—' }}
+                        <span v-if="t.default" class="vn-tag">默认</span>
+                        <span v-if="t.atmos" class="vn-tag">Atmos</span>
+                      </li>
+                    </ul>
+                    <p v-else class="vn-muted vn-small">没有检测到音轨。</p>
+
+                    <div class="vn-stream-title">字幕 <span class="vn-count">{{ item.probe.subtitle_count || 0 }}</span></div>
+                    <ul v-if="item.probe.subtitle_tracks && item.probe.subtitle_tracks.length" class="vn-audio-list vn-subtitle-list">
+                      <li v-for="(t, ti) in item.probe.subtitle_tracks" :key="t.index !== undefined ? t.index : ti">
+                        <span class="vn-muted">字幕 {{ ti + 1 }}</span>
+                        {{ [t.codec, t.language, t.title].filter(Boolean).join(' · ') || '—' }}
+                        <span v-if="t.default" class="vn-tag">默认</span>
+                        <span v-if="t.forced" class="vn-tag">强制</span>
+                        <span v-if="t.hearing_impaired" class="vn-tag">SDH</span>
+                      </li>
+                    </ul>
+                    <p v-else class="vn-muted vn-small">没有内嵌字幕（外挂 .srt/.ass 文件不在视频流里，ffprobe 对视频看不出来）。</p>
+                    <p class="vn-hint">探测方式：{{ item.probe.source || '—' }}</p>
+                  </template>
+                  <p v-else class="vn-muted vn-pad">{{ (item.probe && item.probe.error) || 'ffprobe 未运行或没有返回结果。' }}</p>
+                </div>
+
+                <div v-if="candState[item.path] && candState[item.path].open" class="vn-candidates">
+                  <div class="vn-cand-head">
+                    <strong>搜索 TMDB 候选</strong>
+                    <span v-if="candState[item.path].query" class="vn-muted vn-small">查询词：{{ candState[item.path].query }}</span>
+                  </div>
+                  <div class="vn-cand-search">
+                    <input v-model="candState[item.path].query" class="vn-input" type="text" placeholder="可修改查询词后重新搜索" @keydown.enter.prevent="searchCandidates(item)" />
+                    <button type="button" class="vn-btn vn-btn-sm" :disabled="candState[item.path].loading" @click="searchCandidates(item)">
+                      {{ candState[item.path].loading ? '搜索中…' : '搜索候选' }}
+                    </button>
+                    <button type="button" class="vn-btn vn-btn-sm vn-btn-ghost" @click="candState[item.path].open = false">收起</button>
+                  </div>
+                  <p v-if="candState[item.path].error" class="vn-banner vn-banner-error">{{ candState[item.path].error }}</p>
+                  <p v-else-if="!candState[item.path].loading && candState[item.path].searched && !candState[item.path].list.length" class="vn-muted vn-pad">没有找到候选，可以换个查询词再试。</p>
+                  <ul v-if="candState[item.path].list.length" class="vn-cand-list">
+                    <li v-for="(c, ci) in candState[item.path].list" :key="candidateKey(c, ci)" class="vn-cand-item">
+                      <div class="vn-cand-main">
+                        <div><strong>{{ c.title || '（无标题）' }}</strong> <span v-if="c.year">({{ c.year }})</span></div>
+                        <div v-if="candidateAlt(c)" class="vn-muted vn-small">{{ candidateAlt(c) }}</div>
+                        <div class="vn-muted vn-small">{{ c.type || '未知类型' }} · {{ c.media_source }} · ID {{ c.media_id }}<template v-if="c.tmdb_id"> · TMDB {{ c.tmdb_id }}</template></div>
+                      </div>
+                      <button type="button" class="vn-btn vn-btn-sm vn-btn-primary" :disabled="previewLoading || isJobRunning || batchRenaming" @click="useCandidate(item, c)">用此候选重试</button>
+                    </li>
+                  </ul>
+                </div>
+              </details>
+            </div>
+
+            <nav v-if="isMultiMode && filteredItems.length" class="vn-pager" aria-label="预览分页">
+              <button type="button" class="vn-btn vn-btn-sm" :disabled="currentPage <= 1" @click="goDirPage(-1)">上一页</button>
+              <span class="vn-pager-info">第 <strong>{{ currentPage }}</strong> / {{ pageCount }} 页 <span class="vn-muted vn-small">· 匹配 {{ filteredItems.length }} 项，共 {{ previewSummary.total }} 项</span></span>
+              <button type="button" class="vn-btn vn-btn-sm" :disabled="currentPage >= pageCount" @click="goDirPage(1)">下一页</button>
+            </nav>
+          </template>
+        </div>
+
+        <footer v-if="preview && isMultiMode" class="vn-modal-foot">
+          <span class="vn-muted vn-small">已选择文件会逐项生成预览；确认后将依次改名。</span>
+          <span class="vn-grow"></span>
+          <button
+            type="button"
+            class="vn-btn vn-btn-primary"
+            :disabled="!readyItems.length || isJobRunning || batchRenaming"
+            @click="confirmAllReady"
+          >{{ batchRenaming ? `改名中 ${batchState.done}/${batchState.total}` : `确认改名全部（${readyItems.length}）` }}</button>
+          <button type="button" class="vn-btn" @click="closeModal">关闭</button>
+        </footer>
+      </section>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.vn-root {
+  --vn-line: rgba(127, 127, 127, 0.26);
+  --vn-soft: rgba(127, 127, 127, 0.08);
+  --vn-soft2: rgba(127, 127, 127, 0.05);
+  --vn-blue: #1976d2;
+  --vn-blue-soft: rgba(25, 118, 210, 0.12);
+  --vn-ok: #2e7d32;
+  --vn-warn: #b26a00;
+  --vn-red: #c62828;
+  --vn-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  line-height: 1.55;
+  font-size: 14px;
+  color: inherit;
+  box-sizing: border-box;
+}
+
+.vn-root *,
+.vn-root *::before,
+.vn-root *::after {
+  box-sizing: border-box;
+}
+
+.vn-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 16px 20px;
+  border: 1px solid rgba(25, 118, 210, 0.28);
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(25, 118, 210, 0.13), rgba(0, 150, 136, 0.09));
+}
+
+.vn-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.vn-mark {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: #fff;
+  background: linear-gradient(135deg, #1976d2, #00897b);
+  box-shadow: 0 4px 12px rgba(25, 118, 210, 0.28);
+}
+
+.vn-head-text {
+  min-width: 0;
+}
+
+.vn-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vn-title-row h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.vn-ver {
+  font-family: var(--vn-mono);
+  font-size: 12px;
+  opacity: 0.55;
+}
+
+.vn-head-text p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  opacity: 0.72;
+}
+
+.vn-status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--vn-line);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.vn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.8;
+}
+
+.vn-pill-ok { border-color: rgba(46, 125, 50, 0.45); background: rgba(46, 125, 50, 0.14); }
+.vn-pill-ok .vn-dot { background: #2e7d32; }
+.vn-pill-off { border-color: rgba(198, 40, 40, 0.35); background: rgba(198, 40, 40, 0.08); }
+.vn-pill-off .vn-dot { background: #c62828; }
+.vn-pill-unk { opacity: 0.7; }
+.vn-pill-file { background: var(--vn-blue-soft); border-color: rgba(25, 118, 210, 0.35); }
+
+.vn-grow { flex: 1 1 auto; }
+.vn-muted { opacity: 0.68; }
+.vn-small { font-size: 12px; }
+.vn-mono { font-family: var(--vn-mono); }
+.vn-hint { margin: 7px 0 0; font-size: 12px; opacity: 0.68; }
+.vn-hint-inline { font-size: 12px; opacity: 0.6; }
+
+.vn-card {
+  padding: 16px 18px;
+  border: 1px solid var(--vn-line);
+  border-radius: 12px;
+  background: var(--vn-soft2);
+}
+
+.vn-section-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.vn-section-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.vn-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff;
+  background: var(--vn-blue);
+}
+
+.vn-label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.vn-roots {
+  margin-bottom: 12px;
+}
+
+.vn-root-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vn-root-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 9px;
+  border: 1px dashed rgba(25, 118, 210, 0.45);
+  border-radius: 6px;
+  background: var(--vn-blue-soft);
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.vn-root-chip:hover { border-style: solid; }
+.vn-root-path { font-family: var(--vn-mono); }
+
+.vn-path-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: stretch;
+}
+
+.vn-input,
+.vn-textarea {
+  flex: 1 1 320px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(127, 127, 127, 0.4);
+  border-radius: 8px;
+  background: var(--vn-soft);
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+
+.vn-textarea { width: 100%; flex-basis: 100%; resize: vertical; }
+
+.vn-input:focus,
+.vn-textarea:focus {
+  border-color: var(--vn-blue);
+  box-shadow: 0 0 0 2px var(--vn-blue-soft);
+}
+
+.vn-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  border: 1px solid rgba(127, 127, 127, 0.42);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.vn-btn:hover:not(:disabled) { background: var(--vn-soft); border-color: rgba(127, 127, 127, 0.65); }
+.vn-btn:disabled { opacity: 0.48; cursor: not-allowed; }
+.vn-btn-sm { padding: 5px 9px; font-size: 12px; }
+.vn-btn-ghost { border-color: transparent; opacity: 0.8; }
+.vn-btn-ghost:hover:not(:disabled) { border-color: var(--vn-line); }
+.vn-btn-primary { background: var(--vn-blue); border-color: var(--vn-blue); color: #fff; }
+.vn-btn-primary:hover:not(:disabled) { background: #1565c0; border-color: #1565c0; }
+
+.vn-browser {
+  margin-top: 14px;
+  border: 1px solid var(--vn-line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--vn-soft2);
+}
+
+.vn-browser-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--vn-soft);
+  border-bottom: 1px solid var(--vn-line);
+}
+
+.vn-browser-path { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.vn-browser-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.55; }
+.vn-browser-current { font-size: 12.5px; overflow-wrap: anywhere; }
+.vn-browser-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.vn-entry-list,
+.vn-cand-list,
+.vn-audio-list,
+.vn-warn-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.vn-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 3px 12px;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.13);
+}
+.vn-entry:last-child { border-bottom: 0; }
+.vn-entry:hover { background: var(--vn-soft); }
+
+.vn-entry-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vn-entry-main:hover .vn-entry-name { text-decoration: underline; }
+.vn-entry-icon { flex: 0 0 12px; width: 12px; opacity: 0.55; }
+.vn-entry-name { overflow-wrap: anywhere; }
+.vn-entry-meta { flex: 0 0 auto; font-size: 12px; opacity: 0.55; white-space: nowrap; }
+
+.vn-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--vn-line);
+  border-radius: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.vn-banner-success { border-color: rgba(46, 125, 50, 0.45); background: rgba(46, 125, 50, 0.12); }
+.vn-banner-error { border-color: rgba(198, 40, 40, 0.45); background: rgba(198, 40, 40, 0.1); }
+.vn-banner-warning { border-color: rgba(178, 106, 0, 0.45); background: rgba(178, 106, 0, 0.12); }
+.vn-banner-info { border-color: rgba(25, 118, 210, 0.4); background: var(--vn-blue-soft); }
+.vn-banner-inline { margin: 8px 0 0; }
+.vn-banner-text { flex: 1 1 auto; }
+.vn-banner-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+}
+.vn-pad { padding: 7px 12px; margin: 0; }
+
+.vn-preview-path {
+  font-size: 12px;
+  opacity: 0.65;
+  overflow-wrap: anywhere;
+  margin: -2px 0 9px;
+}
+
+.vn-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.vn-sum-item {
+  padding: 4px 10px;
+  border: 1px solid var(--vn-line);
+  border-radius: 7px;
+  font-size: 12.5px;
+  background: var(--vn-soft);
+}
+.vn-sum-ready { border-color: rgba(46, 125, 50, 0.4); background: rgba(46, 125, 50, 0.12); }
+.vn-sum-unrec { border-color: rgba(178, 106, 0, 0.4); background: rgba(178, 106, 0, 0.12); }
+.vn-sum-same { opacity: 0.72; }
+.vn-sum-error { border-color: rgba(198, 40, 40, 0.4); background: rgba(198, 40, 40, 0.1); }
+.vn-sum-warn { border-color: rgba(178, 106, 0, 0.4); background: rgba(178, 106, 0, 0.08); }
+
+.vn-dirrec-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.vn-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
+.vn-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid var(--vn-line);
+  border-radius: 5px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.vn-tag-blue { border-color: rgba(25, 118, 210, 0.4); background: var(--vn-blue-soft); }
+.vn-tag-amber { border-color: rgba(178, 106, 0, 0.45); background: rgba(178, 106, 0, 0.13); }
+
+.vn-item { padding: 14px 16px; }
+.vn-item-ready { border-left: 3px solid rgba(46, 125, 50, 0.7); }
+.vn-item-unrecognized { border-left: 3px solid rgba(178, 106, 0, 0.75); }
+.vn-item-error { border-left: 3px solid rgba(198, 40, 40, 0.75); }
+.vn-item-renamed { opacity: 0.72; }
+
+.vn-jobbar { padding: 12px 16px; border-color: rgba(25, 118, 210, 0.35); }
+.vn-job-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.vn-job-pct { font-family: var(--vn-mono); font-size: 12px; opacity: 0.75; }
+.vn-progress { height: 7px; margin: 9px 0 2px; overflow: hidden; border-radius: 999px; background: var(--vn-soft); }
+.vn-progress > span { display: block; height: 100%; border-radius: inherit; background: var(--vn-blue); transition: width 0.3s ease; }
+
+.vn-dir-tools { padding: 12px 16px; }
+.vn-dir-tools-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.vn-dir-search { flex: 1 1 260px; }
+.vn-page-size { flex: 0 0 auto; width: auto; padding: 5px 8px; }
+.vn-filter-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.vn-filter-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--vn-line);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.vn-filter-btn:hover { background: var(--vn-soft); }
+.vn-filter-on { border-color: var(--vn-blue); background: var(--vn-blue-soft); color: var(--vn-blue); font-weight: 600; }
+
+.vn-item { overflow: hidden; contain: inline-size; }
+.vn-item > .vn-item-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.vn-item > .vn-item-summary::-webkit-details-marker { display: none; }
+.vn-item > .vn-item-summary::before {
+  content: "▸";
+  flex: 0 0 auto;
+  opacity: 0.5;
+  font-size: 12px;
+}
+.vn-item[open] > .vn-item-summary::before { content: "▾"; }
+.vn-item > .vn-item-summary::after { content: none; }
+.vn-item-summary .vn-status-badge { flex: 0 0 auto; }
+.vn-item-summary .vn-num { flex: 0 0 auto; }
+.vn-sum-old, .vn-sum-new {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+.vn-sum-old { opacity: 0.62; }
+.vn-sum-new { font-weight: 600; }
+.vn-sum-arrow { flex: 0 0 auto; opacity: 0.45; }
+.vn-open-hint { flex: 0 0 auto; margin-left: 4px; font-size: 11.5px; opacity: 0.55; white-space: nowrap; }
+.vn-item[open] > .vn-item-summary { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--vn-line); }
+
+.vn-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.vn-item-id { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.vn-item-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.vn-num { font-size: 12px; opacity: 0.45; }
+.vn-item-dir { font-size: 11.5px; opacity: 0.52; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 520px; }
+.vn-done-mark { font-size: 12.5px; font-weight: 600; color: #2e7d32; }
+
+.vn-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--vn-line);
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.vn-st-ready { border-color: rgba(46, 125, 50, 0.5); background: rgba(46, 125, 50, 0.16); }
+.vn-st-unrecognized { border-color: rgba(178, 106, 0, 0.5); background: rgba(178, 106, 0, 0.16); }
+.vn-st-error { border-color: rgba(198, 40, 40, 0.5); background: rgba(198, 40, 40, 0.13); }
+.vn-st-same { border-color: var(--vn-line); background: var(--vn-soft); opacity: 0.8; }
+
+.vn-name-block {
+  padding: 10px 0 2px;
+}
+.vn-name-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.vn-name-tag {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.55;
+  padding: 1px 5px;
+  border: 1px solid var(--vn-line);
+  border-radius: 4px;
+}
+.vn-filename { font-size: 13px; overflow-wrap: anywhere; }
+.vn-filename-empty { opacity: 0.45; }
+.vn-name-arrow { padding-left: 26px; margin: 3px 0; opacity: 0.4; font-size: 12px; line-height: 1.2; }
+.vn-name-new .vn-filename { font-weight: 600; }
+
+.vn-warn-list { margin: 8px 0 0; padding: 0; }
+.vn-warn-list li {
+  padding: 5px 9px;
+  margin-bottom: 4px;
+  border-left: 3px solid rgba(178, 106, 0, 0.7);
+  border-radius: 4px;
+  background: rgba(178, 106, 0, 0.1);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.vn-details {
+  margin-top: 9px;
+  padding: 7px 10px;
+  border: 1px solid var(--vn-line);
+  border-radius: 8px;
+  background: var(--vn-soft2);
+}
+.vn-details > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  opacity: 0.85;
+  user-select: none;
+}
+.vn-count {
+  display: inline-block;
+  margin-left: 2px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--vn-soft);
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.7;
+}
+
+.vn-field-table {
+  width: 100%;
+  margin-top: 8px;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.vn-field-table th {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--vn-line);
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.65;
+}
+.vn-field-table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.12);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.vn-field-table tr:last-child td { border-bottom: 0; }
+.vn-field-label { white-space: nowrap; font-weight: 600; }
+.vn-field-value { word-break: break-word; }
+.vn-source { font-size: 11.5px; opacity: 0.75; white-space: nowrap; }
+.vn-table-scroll { overflow-x: auto; }
+.vn-field-table-five { min-width: 720px; }
+.vn-field-table-five th, .vn-field-table-five td { white-space: normal; }
+.vn-field-table-five th:nth-child(4), .vn-field-table-five th:nth-child(5) { min-width: 145px; }
+.vn-field-candidate { opacity: 0.88; word-break: break-word; }
+
+.vn-chip-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 5px 12px;
+  margin-top: 8px;
+}
+.vn-kv-item { font-size: 12.5px; min-width: 0; }
+.vn-kv-key { display: block; font-size: 11px; opacity: 0.55; }
+.vn-kv-val { display: block; overflow-wrap: anywhere; }
+
+.vn-audio-list { margin-top: 8px; font-size: 12px; }
+.vn-audio-list li { padding: 3px 0; border-bottom: 1px solid rgba(127, 127, 127, 0.12); }
+.vn-audio-list li:last-child { border-bottom: 0; }
+.vn-streams { margin-top: 11px; padding: 9px 11px; border: 1px solid var(--vn-line); border-radius: 8px; background: var(--vn-soft2); }
+.vn-stream-title { margin-top: 7px; font-size: 12.5px; font-weight: 600; }
+.vn-stream-title:first-child { margin-top: 0; }
+.vn-subtitle-list { margin-top: 5px; }
+.vn-pager { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; }
+.vn-pager-info { font-size: 12.5px; }
+
+.vn-candidates {
+  margin-top: 11px;
+  padding: 11px 12px;
+  border: 1px solid rgba(25, 118, 210, 0.33);
+  border-radius: 9px;
+  background: var(--vn-blue-soft);
+}
+.vn-cand-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
+.vn-cand-search { display: flex; gap: 6px; flex-wrap: wrap; }
+.vn-cand-search .vn-input { flex: 1 1 220px; padding: 5px 8px; font-size: 12.5px; }
+.vn-cand-list { margin-top: 7px; }
+.vn-cand-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+  border-top: 1px solid rgba(127, 127, 127, 0.18);
+}
+.vn-cand-main { min-width: 0; }
+
+.vn-hist-list { display: flex; flex-direction: column; gap: 7px; }
+.vn-hist-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px;
+  border: 1px solid var(--vn-line);
+  border-radius: 8px;
+  background: var(--vn-soft2);
+}
+.vn-hist-undone { opacity: 0.62; }
+.vn-hist-main { min-width: 0; }
+.vn-hist-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vn-hist-path { font-size: 12.5px; overflow-wrap: anywhere; margin-top: 2px; }
+.vn-hist-new { opacity: 0.75; }
+
+.vn-check { display: inline-flex; align-items: center; gap: 7px; margin-bottom: 10px; font-size: 13px; cursor: pointer; }
+.vn-form-actions { display: flex; gap: 8px; margin-top: 10px; }
+
+.vn-empty { text-align: center; opacity: 0.65; }
+
+.vn-foot { font-size: 11.5px; opacity: 0.45; text-align: center; overflow-wrap: anywhere; padding: 2px 4px 8px; }
+
+@media (max-width: 640px) {
+  .vn-header { padding: 12px 14px; }
+  .vn-card { padding: 12px 12px; }
+  .vn-item-dir { max-width: 100%; }
+  .vn-hist-item { align-items: flex-start; flex-direction: column; }
+}
+
+/* ------------------------------------------------------------------ */
+/* v0.4：MP 文件管理式重命名工作区 + 预览弹窗                             */
+/* ------------------------------------------------------------------ */
+
+.vn-rename,
+.vn-rename *,
+.vn-rename *::before,
+.vn-rename *::after {
+  box-sizing: border-box;
+}
+.vn-rename {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+}
+.vn-rename button,
+.vn-rename input,
+.vn-rename select {
+  font-family: inherit;
+}
+
+.vn-flash {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--vn-line);
+  border-radius: 10px;
+  background: var(--vn-soft);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.vn-flash-success { border-color: rgba(46, 125, 50, 0.4); background: rgba(46, 125, 50, 0.11); }
+.vn-flash-error { border-color: rgba(198, 40, 40, 0.4); background: rgba(198, 40, 40, 0.11); }
+.vn-flash-warning { border-color: rgba(178, 106, 0, 0.4); background: rgba(178, 106, 0, 0.11); }
+.vn-flash-info { border-color: rgba(124, 77, 255, 0.35); background: var(--vn-accent-soft); }
+.vn-flash-close {
+  flex: 0 0 auto;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+  opacity: 0.6;
+}
+.vn-flash-close:hover { opacity: 1; }
+
+/* --- path bar + browser card --- */
+.vn-browser-card {
+  padding: 14px 18px 16px;
+  border-radius: 16px;
+}
+.vn-path-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.vn-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1px;
+  min-width: 0;
+  font-size: 14px;
+}
+.vn-crumb {
+  appearance: none;
+  border: 0;
+  background: none;
+  color: inherit;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  opacity: 0.82;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vn-crumb:hover { background: var(--vn-soft); opacity: 1; }
+.vn-crumb.is-current { font-weight: 700; opacity: 1; cursor: default; }
+.vn-crumbs > .vn-crumb:first-child { padding-left: 2px; }
+.vn-crumb-sep { opacity: 0.4; font-size: 13px; user-select: none; }
+.vn-path-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.vn-icon-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 19px;
+  line-height: 1;
+  opacity: 0.72;
+  cursor: pointer;
+}
+.vn-icon-btn:hover:not(:disabled) { background: var(--vn-soft); opacity: 1; }
+.vn-icon-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+.vn-modal-close { font-size: 17px; }
+
+.vn-path-jump {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 9px;
+}
+.vn-jump-input {
+  flex: 1 1 280px;
+  min-width: 0;
+  border-radius: 22px;
+  padding: 6px 13px;
+  font-size: 12.5px;
+}
+
+.vn-browser-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+}
+.vn-selection-tools { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+.vn-search-box {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 260px;
+  max-width: 380px;
+  min-width: 190px;
+}
+.vn-search-box .vn-search-icon { opacity: 0.55; font-size: 17px; }
+.vn-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-radius: 22px;
+  padding: 6px 12px 6px 4px;
+  font-size: 12.5px;
+}
+.vn-browser-hint { margin-top: 0; }
+.vn-error {
+  margin-top: 9px;
+  padding: 8px 10px;
+  border: 1px solid rgba(198, 40, 40, 0.4);
+  border-radius: 7px;
+  background: rgba(198, 40, 40, 0.1);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.vn-warn-line {
+  margin: 8px 0 0;
+  padding: 6px 9px;
+  border-left: 3px solid rgba(178, 106, 0, 0.7);
+  border-radius: 4px;
+  background: rgba(178, 106, 0, 0.1);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.vn-table-wrap { width: 100%; overflow-x: auto; margin-top: 3px; }
+.vn-file-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.vn-file-table th {
+  padding: 10px 6px;
+  border-bottom: 1px solid var(--vn-line);
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 600;
+  opacity: 0.68;
+  white-space: nowrap;
+}
+.vn-file-table td {
+  padding: 9px 6px;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.12);
+  vertical-align: middle;
+}
+.vn-file-table tbody tr:last-child td { border-bottom: 0; }
+.vn-file-table tbody tr:hover { background: var(--vn-soft); }
+.vn-file-table tbody tr.is-selected { background: var(--vn-accent-soft); }
+.vn-col-check { width: 30px; }
+.vn-col-check input { accent-color: var(--vn-accent); width: 16px; height: 16px; }
+.vn-col-name { min-width: 0; width: 100%; }
+.vn-col-size { width: 100px; white-space: nowrap; opacity: 0.72; }
+.vn-col-time { width: 150px; white-space: nowrap; opacity: 0.68; font-size: 12px; }
+.vn-col-action { width: 52px; text-align: right; white-space: nowrap; }
+
+.vn-file-link {
+  appearance: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vn-file-link:hover .vn-file-name { text-decoration: underline; }
+.vn-file-link.is-static { cursor: default; opacity: 0.58; }
+.vn-file-link.is-static:hover .vn-file-name { text-decoration: none; }
+.vn-file-icon { flex: 0 0 18px; width: 18px; text-align: center; line-height: 1.5; }
+.vn-folder-icon { color: var(--vn-accent); font-size: 18px; font-weight: 700; }
+.vn-video-icon { color: var(--vn-accent); font-size: 11px; padding-top: 2px; }
+.vn-other-icon { opacity: 0.4; }
+.vn-file-name { min-width: 0; overflow-wrap: anywhere; line-height: 1.42; }
+.vn-link-btn {
+  appearance: none;
+  border: 0;
+  background: none;
+  color: var(--vn-accent);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  padding: 2px 0;
+  white-space: nowrap;
+  opacity: 0.9;
+}
+.vn-link-btn:hover { text-decoration: underline; opacity: 1; }
+
+.vn-tag-accent { border-color: rgba(124, 77, 255, 0.4); background: var(--vn-accent-soft); }
+
+/* --- modal --- */
+.vn-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.55);
+}
+.vn-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(1120px, calc(100vw - 24px));
+  max-height: min(92vh, 940px);
+  overflow: hidden;
+  border: 1px solid rgba(127, 127, 127, 0.28);
+  border-radius: 18px;
+  background: rgb(var(--v-theme-surface, 255, 255, 255));
+  color: rgb(var(--v-theme-on-surface, 33, 33, 33));
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.vn-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 18px 12px 20px;
+  border-bottom: 1px solid var(--vn-line);
+  flex: 0 0 auto;
+}
+.vn-modal-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 10px; min-width: 0; }
+.vn-modal-title h3 { margin: 0; font-size: 18px; font-weight: 700; }
+.vn-modal-source {
+  min-width: 0;
+  max-width: 60vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  opacity: 0.58;
+}
+.vn-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 13px 20px 16px;
+}
+.vn-modal-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 15px;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+.vn-stat { white-space: nowrap; }
+.vn-stat-ready { color: #2e7d32; }
+.vn-stat-done { color: var(--vn-accent-strong); }
+.vn-stat-unrec { color: #b26a00; }
+.vn-stat-error { color: #c62828; }
+.vn-stat-warn { color: #b26a00; opacity: 0.83; }
+.vn-modal-hint { margin-left: auto; font-size: 12px; opacity: 0.58; white-space: nowrap; }
+.vn-jobbar {
+  margin: 10px 0 4px;
+  padding: 11px 14px;
+  border: 1px solid rgba(124, 77, 255, 0.35);
+  border-radius: 10px;
+  background: var(--vn-accent-soft);
+}
+.vn-dirrec {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 10px;
+  margin: 9px 0 6px;
+  font-size: 12.5px;
+}
+.vn-preview-tools {
+  margin: 10px 0 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--vn-line);
+  border-radius: 10px;
+  background: var(--vn-soft2);
+}
+.vn-preview-tools-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.vn-preview-search { flex: 1 1 230px; min-width: 0; border-radius: 22px; padding: 6px 12px; font-size: 12.5px; }
+.vn-preview-tools .vn-page-size { flex: 0 0 auto; width: auto; border-radius: 20px; padding: 5px 9px; }
+.vn-item-list { display: flex; flex-direction: column; gap: 9px; margin-top: 10px; }
+.vn-modal .vn-item {
+  border-radius: 10px;
+  background: var(--vn-soft2);
+  color: inherit;
+}
+.vn-modal .vn-item-summary { color: inherit; }
+.vn-modal .vn-details,
+.vn-modal .vn-streams { background: var(--vn-soft2); }
+.vn-modal .vn-status-badge { color: inherit; }
+.vn-modal .vn-field-table td { color: inherit; }
+.vn-modal .vn-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--vn-line);
+  font-size: 12.5px;
+}
+.vn-modal-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 12px 20px;
+  border-top: 1px solid var(--vn-line);
+}
+.vn-modal-foot .vn-btn { padding: 8px 16px; }
+
+@media (max-width: 760px) {
+  .vn-browser-card { padding: 12px; }
+  .vn-col-size, .vn-col-time { display: none; }
+  .vn-col-action { width: 44px; }
+  .vn-modal-mask { padding: 6px; }
+  .vn-modal { width: calc(100vw - 12px); max-height: 96vh; border-radius: 13px; }
+  .vn-modal-head { padding: 12px 10px 10px 14px; }
+  .vn-modal-body { padding: 10px 12px 12px; }
+  .vn-modal-foot { padding: 10px 12px; }
+  .vn-modal-hint { margin-left: 0; }
+  .vn-modal-source { max-width: 80vw; }
+}
+
+</style>
