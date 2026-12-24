@@ -4,7 +4,7 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## 特性（v0.5.4）
+## 特性（v0.6.1）
 
 - 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
 - `ffprobe` 读取真实技术参数：分辨率、视频编码、位深、HDR/DoVi、帧率、主音轨、声道、音轨数。
@@ -25,6 +25,12 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 - **重新规范更新原记录（v0.5）**：`A→B` 后重新规范为 `C`，记录更新为单条 `A→C`，不保留中间 `B` 的历史；重复重新规范记录 `id` 不变、不新增记录。记录页提供「重新规范」按钮。
 - **人工纠错（v0.5 / v0.5.4）**：预览弹窗可输入 TMDB ID 重新识别、手动编辑识别字段（标题/原始标题/英文标题/原语种/年份/类型/季/集）与全部原文件名信息（剪辑版本、平台、来源、REMUX、发布修订、制作组）、手动编辑新文件名；人工字段来源标为「手动修正」，原文件名推断列仍显示真实旧候选。确认改名后修正随文件保存，下次预览自动沿用；可「恢复自动识别」清除修正。
 - **外部改名不干预（v0.5）**：插件只记录自己的改名。外部把输出文件改名/移动/删除后，旧记录保留；点击「重新规范」会提示路径已不存在（可能被外部移动、删除或重命名），新名字文件按全新文件处理。
+- **电视剧批次基准模式（v0.6）**：多选/递归目录预览完成后出现「电视剧批次基准」面板：
+  - 选择基准集，输入 TMDB 电视剧 ID，加载季列表、剧集组与剧集组内季；自动或手动指定输出季号
+  - 批次共享原文件名信息（剪辑版本、平台、来源、REMUX、制作组），一次「应用到全部 N 集」重算所有文件
+  - 系列 TMDB 信息与季集映射共享；每集的 `season/episode` 独立映射（支持剧集组，如 `庆余年 特别版` 默认输出季 0，将 S01EXX 映射为 S00EXX）
+  - 发布修订 `revision` 与 ffprobe 技术参数保持每集独立；与基准集不同时列出差异，并标为「需确认差异」从批量确认中排除（可展开逐集确认）
+  - 跨季/批次中检测到不同制作组时显示警告；点应用后要求选择「继续统一应用基准」或「取消，改为分批规范」
 
 > 目前仍未包含：目录名与文件名一起改名、Sample 过滤、合集目录 fallback 收窄、CD/Part 多段命名；这些计划在后续处理。
 
@@ -46,6 +52,12 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 - [改名记录：多次重新规范只保留最初→最新的一条记录](docs/screenshots/20-v05-history-replaced.png)
 - [外部改名后重新规范提示路径不存在](docs/screenshots/21-v05-external-missing.png)
 - [v0.5.4：人工纠错补全剪辑版本/平台/来源/REMUX/发布修订/制作组](docs/screenshots/22-v054-provenance-fields.png)
+
+**v0.6 电视剧批次：**
+
+- [批次基准面板：TMDB ID、剧集组/季与共享原文件名信息](docs/screenshots/23-v06-batch-panel.png)
+- [应用庆余年特别版：S01EXX → S00EXX，来源标为批次基准](docs/screenshots/24-v06-batch-group-mapped.png)
+- [跨季制作组不同：继续统一应用或改为分批规范](docs/screenshots/25-v06-cross-season-confirm.png)
 
 **v0.3 功能：**
 
@@ -84,7 +96,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 ```text
 plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/provenance.py + dist/assets
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
-tests/v3/videonormalizer/     # 218 个纯函数 / 桩测试
+tests/v3/videonormalizer/     # 224 个纯函数 / 桩测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=0.5.4）
+package.v3.json               # V3 插件市场索引（version=0.6.1）
 ```

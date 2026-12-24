@@ -1,6 +1,6 @@
 # VideoNormalizer 验证报告
 
-日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.5.4（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3–v0.4.4 与 v0.5 见文末）
+日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.6.1（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3–v0.5 与 v0.6 见文末）
 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
@@ -286,3 +286,64 @@
   全套 **218 passed**，`py_compile` 通过，Vue 联邦前端 build 通过。
 - v0.5.4 已部署：MoviePilot `state=true, runtime_status=active, plugin_version=0.5.4`，remotes URL `?v=0.5.4`。
 - 临时目录 `/mnt/user/media/_vn_ui_fixcase` 已删除、临时账号已删除、插件 reset 并恢复 `enabled=true`、`/history` 为空；真实影视库未改动。
+
+## v0.6 电视剧批次基准模式（当前版本 v0.6.1）
+
+### 1. 新增能力
+
+- 多选 / 递归目录任务完成后提供 `batch_analysis` 与「电视剧批次基准」面板：
+  - 选择基准集，TMDB 电视剧 ID → `/tv_options` 读取季列表、剧集组列表；选择剧集组后读取组内季、集数、默认输出季；
+  - 输出季号可覆盖（例如资源 S01EXX 但实际是 TMDB 特别篇 S00EXX）；无剧集组时按输出季 + 原集号；有剧集组时按 TMDB 组内 `order`
+    合并同逻辑集并从 1 重新编号后映射目标集号；
+  - 批次共享原文件名信息 `edition / web_source / resource_type / remux / release_group`，字段来源标「批次基准」；
+  - `revision` 不共享、保留每集原值；ffprobe 每集仍真实探测不复制；两者与基准集不同时列入 `batch_differences`、标记 `needs_review`，
+    前端汇总「需确认差异」、该筛选分类，并从「确认一致项」批量按钮中排除（单集「确认改名」仍可用）；
+  - 跨季/批内 `release_group` 不同时 `batch_analysis.group_conflict=true`，警告列明各季制作组；首次 `/batch_apply` 返回
+    `requires_confirmation=true` 不改 items，用户选择「继续统一应用基准」或「取消，改为分批规范」。
+- `/batch_apply` 用任务初始快照重算，不重跑 ffprobe；旧 preview token 作废并签发新 token。批次人工共享字段/所选 TV ID/目标季集
+  写入每一项的 `applied_candidate/applied_overrides` 与谱系修正，确认改名后逐集保存，后续预览仍沿用。
+- 纯函数模块 `batch.py`（`source_episode / group_episode_map / select_group_season / default_output_season / map_episode_to_group /
+  analyze_batch / probe_signature / diff_batch_item`）与 `test_batch.py` 固定季集映射、合并规则、冲突分析和差异判定。
+
+### 2. 真实 TMDB / API 实测
+
+- `/tv_options {tmdb_id:95842}`：`《庆余年》2019`，4 季（S0 特别篇 25、S1 46、S2 36、S3 1），1 个剧集组
+  `庆余年 特别版` id `68847d7b65f0807e59d9abe7`（61 集 / 2 季）。
+- 带该组 ID：组内季 order=1「第一季 特别版」25 集，`default_season=0`；order=2「第二季」36 集，`default_season=2`。
+- 临时目录 `/mnt/user/media/_vn_batch_case` 两集 `庆余年.S01E01.strm` / `S01E02.strm`：
+  `/preview_selected` 后 `/batch_apply` 传 `tmdb_id=95842, season=0, episode_group_id=68847…, group_season=1`，
+  共享 `edition=Director's Cut, web_source=NF, resource_type=WEB-DL, release_group=BATCHGROUP`。
+  两项 ready，新名为
+  `庆余年.Joy.of.Life.2019.Director's.Cut.S00E01.1080p.NF.WEB-DL.H265.10bit.24fps.AC3.5.1.3Audio-BATCHGROUP.strm`
+  与 `…S00E02…strm`；识别 `title=庆余年, original_language=zh, year=2019, type=电视剧, tmdb_id=95842`；
+  `edition/platform/source/release_group` 来源均「批次基准」，`video_codec/bit/fps/audio` 来源仍 `ffprobe`；
+  `filename_value` 保留各自原文件名的真实旧候选（如制作组为空、视频编码 `x265 10bit`）。
+- 浏览器同款流程：选择两个文件 → 批次面板 → 输入 95842 加载 → 剧集组下拉出现「庆余年 特别版（61 集 / 2 季）」→ 选择组后
+  自动选中组内第 1 季且「输出季号」默认 0 → 填写共享字段 →「应用到全部 2 集」→ 页面出现 `批次基准已应用` 与 `S01E01 → S00E01` /
+  `S01E02 → S00E02`，字段列显示批次基准；点「确认改名全部（2）」后磁盘确为两个 S00 文件，历史写入 2 条独立记录。
+  对改名后文件无参 `/preview`：`status=same`，沿用 95842 候选、共享 provenance、season0/episode1 映射（`correction_touched=false`）。
+- 截图：`screenshots/23-v06-batch-panel.png`、`24-v06-batch-group-mapped.png`。
+
+### 3. 跨季制作组冲突与差异确认实测
+
+- 临时目录 `/mnt/user/media/_vn_batch_conflict`：
+  `庆余年.S01E01.1080p.WEB-DL.H265-AAA.strm`（S1，组 AAA，无 revision）与
+  `庆余年.S02E01.1080p.WEB-DL.H265.PROPER-BBB.strm`（S2，组 BBB，revision PROPER）。
+- `/preview_selected` 返回 `batch_analysis`: `season_count=2, group_conflict=true, cross_season_group_conflict=true`，
+  message `检测到跨季且制作组不同：第1季 AAA；第2季 BBB…`。
+- 首次 `/batch_apply` 未带确认：`success=true, applied=false, requires_confirmation=true`，items 未变。
+- 带 `confirm_cross_season=true` 再次调用：应用成功；第 1 集 ready；第 2 集保留 `revision=PROPER`（与基准集空不同），
+  `needs_review=true`，`batch_differences` 列出「制作组 BBB → 基准 AAA（已按基准统一）」与「发布修订 PROPER（保留本集值）」。
+- 浏览器：面板即显示跨季警告；点「应用到全部 2 集」出现确认块，按钮「继续统一应用基准」「取消，改为分批规范」；
+  点取消后关闭弹窗且未改文件；重试并继续统一应用后，顶部汇总 `可改名 1 / 需确认差异 1`，筛选栏出现「需确认差异 1」，
+  底部按钮为「确认一致项（1）」，第 2 集展示差异列表。v0.6.1 在用户确认并应用后隐藏已解决的未决冲突提示。
+- 截图：`screenshots/25-v06-cross-season-confirm.png`。
+
+### 4. 自动化、部署与清理
+
+- 新增 `test_batch.py`：季集来源解析、同 order 合并/重编号、特别版组 S01→S00 映射、组内季选择、跨季冲突分析、
+  `revision`/ffprobe 差异需确认而共享字段差异仅提示；`test_corrections.py` 增加批次来源标记测试。
+- 全套 **224 passed**（`test_naming.py + test_probe.py + test_provenance.py + test_subtitles.py + test_corrections.py + test_batch.py`），
+  `python -m py_compile` 通过，Vue 联邦前端 `npm run build` 通过。
+- 部署 v0.6.1：MoviePilot `state=true, runtime_status=active, plugin_version=0.6.1`，remotes URL `?v=0.6.1`。
+- 临时目录 `_vn_batch_case` / `_vn_batch_conflict` 已删除；临时账号已删除；插件 reset 并恢复 `enabled=true`，当前 `/history` 为空；真实影视库未改动。

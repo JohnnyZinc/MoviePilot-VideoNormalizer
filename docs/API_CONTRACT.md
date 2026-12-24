@@ -96,6 +96,51 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 `total` 是计划处理总数，`processed` 是已完成数；`summary` 只统计当前已完成的 `items`。`state=done` 表示全部完成。
 任务只存在插件实例内存中，TTL 约 30 分钟；重启/重载插件后需重新预览。
+多选/目录任务完成后的快照额外包含 `batch_analysis`（源季与制作组分析；`group_conflict` / `cross_season_group_conflict` / `message` / `seasons`）与 `batch_applied`（最近一次批次配置，未应用为 null）。
+
+### POST `/tv_options`
+
+读取 TMDB 电视剧选项（v0.6）。请求：
+
+```json
+{"tmdb_id": 95842, "episode_group_id": "可选，剧集组 id"}
+```
+
+`data`: `{"tmdb_id", "title", "original_name", "first_air_date", "original_language", "seasons": [{"season_number", "name", "episode_count", "air_date"}], "episode_groups": [{"id", "name", "type", "group_count", "episode_count", "description"}]}`。
+传 `episode_group_id` 时额外返回 `group_seasons: [{"order", "name", "episode_count", "default_season"}]`：
+`order` 是剧集组内的季号；`default_season` 是该组季单集常见的 TMDB 原始季号（用于 UI 默认输出季）。
+例如《庆余年》`tmdb_id=95842` 有 4 季、1 个剧集组「庆余年 特别版」`68847d7b65f0807e59d9abe7`，组内 order=1 为「第一季 特别版」25 集、默认输出季 0。
+
+### POST `/batch_apply`
+
+按批次基准重新计算一个已完成的多选/目录预览任务（v0.6）。请求：
+
+```json
+{
+  "job_id": "预览任务 id",
+  "tmdb_id": 95842,
+  "season": 0,
+  "episode_group_id": "68847d7b65f0807e59d9abe7 或 null",
+  "group_season": 1,
+  "baseline_path": "/abs/基准集.strm",
+  "shared_provenance": {"edition": "", "web_source": "NF", "resource_type": "WEB-DL", "remux": false, "release_group": "CMCT"},
+  "shared_recognition": {"可选：title/original_title/en_title/original_language/year"},
+  "confirm_cross_season": false
+}
+```
+
+- 仅当原任务 `state=done`，使用任务初始快照（`_base_items`）重算，不重新 ffprobe；旧预览 token 全部失效。
+- 系列 TMDB 字段按 `tmdb_id` 获取并共享（标题、原始标题、英文标题、原语种、年份、类型=电视剧），可再叠加 `shared_recognition`。
+- 每集季集：无剧集组时 `target_season=season`、`target_episode` 取该集原集号；有剧集组时用 `episode_group_id + group_season` 定位组内季，
+  按剧集组同 `order` 合并规则（逻辑集号从 1 递增）映射目标集号，`target_season` 仍为显式 `season`（输出季号可覆盖）。
+- `shared_provenance` 只共享 `edition / web_source / resource_type / remux / release_group`（来源列标「批次基准」）；
+  `revision` 不共享、保留每集原值；ffprobe 每项独立实测。
+- 每项返回 `batch_applied=true, batch_source_season, batch_source_episode, batch_target_season, batch_target_episode, needs_review, batch_differences[]`；
+  `revision` 或 ffprobe 与基准集不同时 `needs_review=true` 并列入差异，UI 从批量确认中排除，可逐集确认。
+- 若 `batch_analysis.group_conflict=true` 且不是 `confirm_cross_season=true`：返回 `data.applied=false, requires_confirmation=true, batch_analysis`，不改动 items。
+  确认后再次调用 `confirm_cross_season=true` 才应用；跨季制作组不同会在 `batch_analysis.message` 给出各季制作组。
+- 成功返回 `data` 为更新后的任务快照，`applied=true, requires_confirmation=false`；确认改名仍走 `/rename`（每集独立 token/记录），
+  批次人工字段保存在各集谱系修正中，后续预览继续生效。
 
 ### PreviewItem 与字段
 
@@ -137,7 +182,14 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
   "origin_is_current": false,
   "applied_candidate": null,
   "applied_overrides": {},
-  "correction_touched": false
+  "correction_touched": false,
+  "batch_applied": false,
+  "batch_source_season": null,
+  "batch_source_episode": null,
+  "batch_target_season": null,
+  "batch_target_episode": null,
+  "needs_review": false,
+  "batch_differences": []
 }
 ```
 
@@ -150,7 +202,7 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 - `provenance.release_group` 等为空时，可用 `MetaInfoPath.resource_team / resource_type / web_source` 兜底。
 - `probe.audio_tracks` 列出全部音轨；`probe.subtitle_count` / `probe.subtitle_tracks` 列出内嵌字幕
   （`index, codec, codec_name, language, title, default, forced, hearing_impaired`）。外挂 `.srt/.ass` 不属于视频流。
-- `fields` 五列对比：`value` + `source` 是最终采用的值/来源（人工编辑字段 `source` 为「手动修正」）；`probe_value` 是 ffprobe 候选；`filename_value` 是原文件名/目录名推断候选；没有就是空字符串。人工覆盖识别字段或原文件名推断字段时，`filename_value` 仍保留修改前从原文件名/宿主 meta 得到的真实候选，不会变成人工值（v0.5.4）。
+- `fields` 五列对比：`value` + `source` 是最终采用的值/来源（人工编辑字段 `source` 为「手动修正」，批次共享原文件名信息为「批次基准」）；`probe_value` 是 ffprobe 候选；`filename_value` 是原文件名/目录名推断候选；没有就是空字符串。人工覆盖识别字段或原文件名推断字段时，`filename_value` 仍保留修改前从原文件名/宿主 meta 得到的真实候选，不会变成人工值（v0.5.4）。
 - 字段明细固定返回 20 行，顺序为：`main_title, second_title, year, edition, episode, resolution, platform, source, remux, video_codec, video_bit, effect, fps, audio_codec, audio_channels, atmos, audio_count, revision, release_group, file_ext`。没有值或未进入最终文件名的字段 `value` / `source` 为空字符串（`probe_value` / `filename_value` 可仍有候选值）。
 - 传 `candidate` 时：用该 `(media_source, media_id)` 锁定候选，重新做媒体详情；只对单文件。
 - 分辨率：同时求宽度档和高度档取较高档（1440x1080 → `1080p`，3840x1600 → `2160p`）。
@@ -191,7 +243,7 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 `data`: 同一条 history item；把当前最新 `new_path` 改回最初的 `original_path`（A），状态 `undone`，补 `undone_at`；
 同时移除该文件的最初文件名关联与保存的人工修正（下次再规范 A 视为全新首次）。校验 original 不存在、new 存在。
 
-## 前端组件（v0.5）
+## 前端组件（v0.6）
 
 - `VideoNormalizerPanel.vue`：外壳 → 页标题 + 两个标签「文件重命名」「改名记录」；
   `RenameWorkspace` 用 `v-show` 保留浏览状态，`HistoryWorkspace` 每次进入重新拉取 `/history`。
@@ -202,6 +254,9 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
   识别成功的预览项（以及目录级识别）会显示「在 TMDB 查看 ↗」链接：`target="_blank"`，电影用 `/movie/{tmdb_id}`、剧集用 `/tv/{tmdb_id}`。
   v0.5 预览弹窗增加「人工纠错」面板（TMDB ID + 类型 → 重新识别；手动编辑识别字段 → 应用并重算；恢复自动识别）
   与可编辑的新文件名输入框；保存过修正后显示 `TMDB 人工指定` / `字段已手动修正` 标签。
+  v0.6 在多选/递归目录任务完成后增加「电视剧批次基准」面板：基准集选择、TMDB 剧集 ID 加载、剧集组与组内季选择、输出季号、
+  共享原文件名信息、应用到全部；跨季制作组冲突时显示继续统一/取消分批二选一；应用后显示批次标签、映射标签与差异列表；
+  需确认差异项在筛选栏单独计数并从「确认一致项」批量按钮中排除。
 - `HistoryWorkspace.vue`：**像 MP 媒体整理**：顶部统计 + 搜索 + 分组（按日期/按作品/按状态/不分组，可折叠）；
   每条记录卡片展示作品名、类别/年份、状态、修改前路径 → 修改后路径、文件大小、时间、「重新规范」与「回滚」；
   每页 20/50/100 条，底部分页。「重新规范」切到改名页并预览该记录当前最新文件路径，仍以最初文件名 A 为识别基准；
