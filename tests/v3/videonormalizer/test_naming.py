@@ -224,19 +224,21 @@ def test_spec_movie_sample_baby_plan():
         "宝贝计划.Rob-B-Hood.2006.1080p.BluRay.H265.10bit.AC3.3Audio-CMCT.strm"
     )
     assert preview["warnings"] == []
-    assert [f["key"] for f in preview["fields"]] == [
-        "main_title",
-        "second_title",
-        "year",
-        "resolution",
-        "source",
-        "video_codec",
-        "video_bit",
-        "audio_codec",
-        "audio_count",
-        "release_group",
-        "file_ext",
-    ]
+    assert [f["key"] for f in preview["fields"]] == [key for key, _ in naming.STANDARD_FIELDS]
+    by_key = {field["key"]: field for field in preview["fields"]}
+    for empty_key in (
+        "edition",
+        "episode",
+        "platform",
+        "remux",
+        "effect",
+        "fps",
+        "audio_channels",
+        "atmos",
+        "revision",
+    ):
+        assert by_key[empty_key]["value"] == ""
+        assert by_key[empty_key]["source"] == ""
     for field in preview["fields"]:
         assert set(field) == {"key", "label", "value", "source"}
         assert all(isinstance(value, str) for value in field.values())
@@ -530,14 +532,16 @@ def test_build_fields_sources_and_keys():
     assert ".".join(by_key["main_title"]["value"].split()) == by_key["main_title"]["value"]
 
 
-def test_build_fields_drops_video_bit_field_when_codec_contains_it():
+def test_build_fields_keeps_video_bit_row_empty_when_codec_contains_it():
     media = {"title": "测试电影", "original_title": "Test Movie", "original_language": "en", "year": 2020}
     probe = {"video_format": "1080p", "video_codec": "x265 10bit", "video_bit": "10bit", "audio_codec": "AAC", "audio_count": 1}
     fields = naming.build_fields(media, probe, {"release_group": "G"}, "x.mkv")
-    keys = [f["key"] for f in fields]
-    assert "video_bit" not in keys
-    assert "video_codec" in keys
-    assert next(f for f in fields if f["key"] == "video_codec")["value"] == "x265.10bit"
+    by_key = {f["key"]: f for f in fields}
+    # 位深已包含在视频编码里，不再单独拼进文件名；但字段明细仍保留该行且值为空。
+    assert by_key["video_bit"]["value"] == ""
+    assert by_key["video_bit"]["source"] == ""
+    assert by_key["video_codec"]["value"] == "x265.10bit"
+    assert [f["key"] for f in fields] == [key for key, _ in naming.STANDARD_FIELDS]
 
 
 def test_build_preview_returns_exact_contract_and_does_not_mutate_inputs():
@@ -617,10 +621,13 @@ def test_movie_ignores_season_episode_parsed_from_filename():
     preview = naming.build_preview(media, probe, prov, "x.mp4", file_ext=".mp4")
     assert ".S01E01." not in preview["filename"]
     assert preview["filename"] == "瘦身十律.10.Things.You.Need.to.Know.About.Losing.Weight.2009.1080p.WEB-DL.H264.8bit.25fps.AAC.2.0-QHstudIo.mp4"
-    assert all(field["key"] != "episode" for field in preview["fields"])
+    episode_field = next(field for field in preview["fields"] if field["key"] == "episode")
+    assert episode_field["value"] == ""
+    assert episode_field["source"] == ""
     assert not any("SxxEyy" in warning for warning in preview["warnings"])
 
     # TV 仍正常保留季集。
     tv = dict(media, type="电视剧")
     tv_preview = naming.build_preview(tv, probe, prov, "x.mp4", file_ext=".mp4")
     assert ".S01E01." in tv_preview["filename"]
+    assert next(field for field in tv_preview["fields"] if field["key"] == "episode")["value"] == "S01E01"

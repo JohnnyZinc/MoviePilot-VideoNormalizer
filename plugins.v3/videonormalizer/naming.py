@@ -35,7 +35,8 @@ file_ext::
   ``main_source_field`` / ``second_source_field``
 - :func:`build_filename` -> ``str``，只有文件名，不含目录
 - :func:`build_fields` -> ``list[dict]``，每项固定有
-  ``key`` / ``label`` / ``value`` / ``source``；只列出最终文件名里实际出现的段。
+  ``key`` / ``label`` / ``value`` / ``source``；始终按标准顺序列出全部字段，
+  未出现在最终文件名里的字段 ``value`` / ``source`` 为空字符串。
   ``source`` 取值：``TMDB`` / ``ffprobe`` / ``原文件名`` / ``默认值``。
 - :func:`build_preview` -> ``{"filename": str, "fields": list[dict], "warnings": list[str]}``
 """
@@ -66,6 +67,31 @@ SOURCE_TMDB = "TMDB"
 SOURCE_FFPROBE = "ffprobe"
 SOURCE_FILENAME = "原文件名"
 SOURCE_DEFAULT = "默认值"
+
+# 字段明细的固定顺序与中文标签。即使用户预览的影片没有某个字段，
+# 界面也应保留这一行并留空，方便对照 ffprobe / 原文件名候选值。
+STANDARD_FIELDS: tuple[tuple[str, str], ...] = (
+    ("main_title", "主标题"),
+    ("second_title", "第二标题"),
+    ("year", "年份"),
+    ("edition", "剪辑版本"),
+    ("episode", "季集"),
+    ("resolution", "分辨率"),
+    ("platform", "平台"),
+    ("source", "来源"),
+    ("remux", "REMUX"),
+    ("video_codec", "视频编码"),
+    ("video_bit", "位深"),
+    ("effect", "HDR 特效"),
+    ("fps", "帧率"),
+    ("audio_codec", "音频编码"),
+    ("audio_channels", "声道"),
+    ("atmos", "Atmos"),
+    ("audio_count", "音轨数"),
+    ("revision", "发布修订"),
+    ("release_group", "制作组"),
+    ("file_ext", "扩展名"),
+)
 
 _TRUE_WORDS = {"1", "true", "yes", "y", "on", "atmos", "remux"}
 
@@ -444,6 +470,23 @@ def _normalise_ext(file_ext: Any) -> str:
 # 核心组装
 
 
+def _complete_fields(fields: list[dict[str, str]]) -> list[dict[str, str]]:
+    """按标准顺序补全字段行；没有进入最终文件名的字段留空。"""
+    by_key = {field["key"]: field for field in fields}
+    completed: list[dict[str, str]] = []
+    known: set[str] = set()
+    for key, label in STANDARD_FIELDS:
+        known.add(key)
+        existing = by_key.get(key)
+        if existing is not None:
+            completed.append(existing)
+        else:
+            completed.append({"key": key, "label": label, "value": "", "source": ""})
+    # 防御性保留未来新增、尚未加入 STANDARD_FIELDS 的自定义段。
+    completed.extend(field for field in fields if field.get("key") not in known)
+    return completed
+
+
 def _compose(
     media: Any,
     probe: Any,
@@ -578,7 +621,7 @@ def _compose(
 
     base = ".".join(segments)
     filename = f"{base}-{release_group}{ext}" if base else f"{release_group}{ext}"
-    return filename, fields, warnings
+    return filename, _complete_fields(fields), warnings
 
 
 # ---------------------------------------------------------------------------
@@ -611,17 +654,18 @@ def build_fields(
     provenance: Any = None,
     original_filename: Any = None,
 ) -> list[dict[str, str]]:
-    """返回最终文件名里实际出现的每个段及其来源（用于预览表）。
+    """返回全部字段行（固定顺序）及其来源，用于预览表。
 
     每项固定为 ``{"key", "label", "value", "source"}``：
 
     - ``key``：稳定的英文键，如 ``main_title`` / ``video_codec`` / ``release_group``；
     - ``label``：中文界面标签；
-    - ``value``：实际拼进文件名的文本（已 clean）；
+    - ``value``：实际拼进文件名的文本（已 clean）；该字段未出现在最终文件名里时为空字符串；
     - ``source``：``TMDB`` / ``ffprobe`` / ``原文件名`` / ``默认值``。
-      ``default`` 目前只用于缺失制作组时的 ``NoGroup``。
+      缺失制作组时默认值 ``NoGroup`` 的 source 为 ``默认值``；value 为空的行 source 也为空字符串。
 
-    扩展名从 ``original_filename`` 推导（不传则不算扩展名字段）。
+    ``STANDARD_FIELDS`` 中每个字段始终占一行；顺序与标准文件名的段顺序一致。
+    扩展名从 ``original_filename`` 推导（不传则扩展名行留空）。
     不做 I/O，不抛异常（缺字段时由 build_preview 的 warnings 提示）。
     """
     ext = _extension_from_filename(original_filename)

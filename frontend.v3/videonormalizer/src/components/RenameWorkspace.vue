@@ -75,9 +75,9 @@ function statusLabel(status) {
   return STATUS_LABELS[status] || status || '未知'
 }
 function showValue(value) {
-  if (value === null || value === undefined || value === '') return '—'
+  if (value === null || value === undefined || value === '') return ''
   if (typeof value === 'boolean') return value ? '是' : '否'
-  if (Array.isArray(value)) return value.length ? value.join(' / ') : '—'
+  if (Array.isArray(value)) return value.length ? value.join(' / ') : ''
   return String(value)
 }
 function recognitionLine(r) {
@@ -814,7 +814,7 @@ onBeforeUnmount(() => {
                         <tr v-for="(field, fi) in item.fields" :key="field.key || fi">
                           <td class="vn-field-label">{{ field.label || field.key }}</td>
                           <td class="vn-field-value vn-mono">{{ showValue(field.value) }}</td>
-                          <td><span class="vn-source">{{ field.source || '—' }}</span></td>
+                          <td><span class="vn-source">{{ field.source || '' }}</span></td>
                           <td class="vn-field-candidate vn-mono">{{ field.probe_value || '' }}</td>
                           <td class="vn-field-candidate vn-mono">{{ field.filename_value || '' }}</td>
                         </tr>

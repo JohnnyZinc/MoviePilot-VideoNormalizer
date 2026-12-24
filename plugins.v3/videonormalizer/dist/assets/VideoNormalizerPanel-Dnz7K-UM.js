@@ -480,9 +480,9 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			return STATUS_LABELS[status] || status || "未知";
 		}
 		function showValue(value) {
-			if (value === null || value === void 0 || value === "") return "—";
+			if (value === null || value === void 0 || value === "") return "";
 			if (typeof value === "boolean") return value ? "是" : "否";
-			if (Array.isArray(value)) return value.length ? value.join(" / ") : "—";
+			if (Array.isArray(value)) return value.length ? value.join(" / ") : "";
 			return String(value);
 		}
 		function recognitionLine(r) {
@@ -1273,7 +1273,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 											return __mf_132(), __mf_83("tr", { key: field.key || fi }, [
 												__mf_84("td", _hoisted_103, __mf_61(field.label || field.key), 1),
 												__mf_84("td", _hoisted_104, __mf_61(showValue(field.value)), 1),
-												__mf_84("td", null, [__mf_84("span", _hoisted_105, __mf_61(field.source || "—"), 1)]),
+												__mf_84("td", null, [__mf_84("span", _hoisted_105, __mf_61(field.source || ""), 1)]),
 												__mf_84("td", _hoisted_106, __mf_61(field.probe_value || ""), 1),
 												__mf_84("td", _hoisted_107, __mf_61(field.filename_value || ""), 1)
 											]);
@@ -1397,7 +1397,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			]);
 		};
 	}
-}, [["__scopeId", "data-v-8bef9dcc"]]);
+}, [["__scopeId", "data-v-49dd3c89"]]);
 // src/components/HistoryWorkspace.vue
 var _hoisted_1$1 = { class: "vn-history" };
 var _hoisted_2$1 = { class: "vn-history-top" };

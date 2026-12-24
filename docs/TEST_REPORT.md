@@ -1,6 +1,6 @@
 # VideoNormalizer 验证报告
 
-日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.4.3（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3 见文末）
+日期：2026-12-24 · 宿主：MoviePilot v3.3.8（真实容器 `moviepilot`）· 插件：`VideoNormalizer` v0.4.4（01–08 为 v0.2.0 基线，09–11 为 v0.3.2，12–15 为 v0.4.1，16 为 v0.4.2；v0.4.3/v0.4.4 见文末）
 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 ## 安装与注册
@@ -178,3 +178,17 @@
   `text="在 TMDB 查看 ↗"`, `href="https://www.themoviedb.org/movie/25676?language=zh-CN"`,
   `target="_blank"`, `rel="noopener noreferrer"`；电影 `fields` 无「季集」。
 - 部署后插件 v0.4.3 `state=true, runtime_status=active`；临时验证账号已删除、历史为空、未改动真实媒体文件。
+
+## v0.4.4 字段明细始终显示全部字段
+
+- 需求：字段明细不再因为没值就隐藏整行；所有标准字段都显示，没有值/未进入最终文件名时对应单元格留空。
+- 后端：`naming.STANDARD_FIELDS` 定义固定 20 个字段与顺序；`_complete_fields()` 在 `_compose` 末尾补全缺失行，未出现的字段为
+  `{"value":"", "source":""}`。`build_filename` 的命名段不受影响；`build_fields` / `build_preview` 现在都返回完整 20 行。
+  后端候选比较仍可为空值行填入 `probe_value` / `filename_value`。
+- UI：`showValue()` 与来源列对空字符串输出空白（不再显示 `—`）；表格直接渲染后端完整字段。
+- 接口实测（真实《宝贝计划》）：`fields=20`；`剪辑版本 / 季集 / 平台 / REMUX / 平台 / Atmos / 发布修订` 等行的 `value` 与 `source` 均为空；
+  `HDR 特效` 最终值为空但 `probe_value=SDR` 仍显示；其余字段值、来源、候选列保持原样。
+- 浏览器实测：打开该电影预览，`table.vn-field-table-five tbody tr` 为 **20 行**；空行所有单元格 `textContent` 为空字符串。
+  截图 `screenshots/17-v044-all-fields.png`。
+- 测试更新：固定键测试断言 `STANDARD_FIELDS`；`video_bit` 已含在 codec 时仍保留行且 value/source 为空；电影 `episode` 行保留但为空；全套 **211 passed**。
+- 部署后插件 v0.4.4 `state=true, runtime_status=active`；临时验证账号已删除、历史为空、真实媒体文件未改动。

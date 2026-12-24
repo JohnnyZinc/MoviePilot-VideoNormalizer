@@ -122,6 +122,7 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 - `probe.audio_tracks` 列出全部音轨；`probe.subtitle_count` / `probe.subtitle_tracks` 列出内嵌字幕
   （`index, codec, codec_name, language, title, default, forced, hearing_impaired`）。外挂 `.srt/.ass` 不属于视频流。
 - `fields` 五列对比：`value` + `source` 是最终采用的值/来源；`probe_value` 是 ffprobe 候选；`filename_value` 是原文件名/目录名推断候选；没有就是空字符串。
+- 字段明细固定返回 20 行，顺序为：`main_title, second_title, year, edition, episode, resolution, platform, source, remux, video_codec, video_bit, effect, fps, audio_codec, audio_channels, atmos, audio_count, revision, release_group, file_ext`。没有值或未进入最终文件名的字段 `value` / `source` 为空字符串（`probe_value` / `filename_value` 可仍有候选值）。
 - 传 `candidate` 时：用该 `(media_source, media_id)` 锁定候选，重新做媒体详情；只对单文件。
 - 分辨率：同时求宽度档和高度档取较高档（1440x1080 → `1080p`，3840x1600 → `2160p`）。
 

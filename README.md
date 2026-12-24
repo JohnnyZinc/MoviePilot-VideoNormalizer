@@ -4,7 +4,7 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## 特性（v0.4.3）
+## 特性（v0.4.4）
 
 - 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
 - `ffprobe` 读取真实技术参数：分辨率、视频编码、位深、HDR/DoVi、帧率、主音轨、声道、音轨数。
@@ -20,6 +20,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 - **改名记录不设上限（v0.4）**：写入不再截断；记录页可按日期 / 作品 / 状态 / 不分组进行折叠分组。
 - **电影不输出季集（v0.4.3）**：即使文件名带 `S01E01`，只要 TMDB 最终类型是电影，字段明细和新文件名都不会出现季集。
 - **TMDB 链接（v0.4.3）**：预览弹窗中识别成功后显示「在 TMDB 查看 ↗」，新标签页打开对应电影/剧集页面。
+- **字段明细始终显示全部字段（v0.4.4）**：20 个标准字段固定显示；没有值/未进入文件名的字段留空，ffprobe 与原文件名候选列仍保留。
 
 > 目前仍未包含：目录名与文件名一起改名、Sample 过滤、合集目录 fallback 收窄、CD/Part 多段命名；这些计划在后续处理。
 
@@ -32,6 +33,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 - [改名记录：媒体整理式分组卡片](docs/screenshots/14-v04-history.png)
 - [改名记录：按作品分组](docs/screenshots/15-v04-history-group-title.png)
 - [v0.4.2：长目录滚动到底部时，预览弹窗仍居中在浏览器窗口](docs/screenshots/16-v042-modal-long-dir.png)
+- [v0.4.4：字段明细全部 20 行，缺失值留空](docs/screenshots/17-v044-all-fields.png)
 
 **v0.3 功能：**
 
@@ -72,5 +74,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 210 个纯函数测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=0.4.3）
+package.v3.json               # V3 插件市场索引（version=0.4.4）
 ```
