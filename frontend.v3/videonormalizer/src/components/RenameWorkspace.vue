@@ -75,11 +75,13 @@ function statusLabel(status) {
   return STATUS_LABELS[status] || status || '未知'
 }
 function itemStatusKey(item) {
+  if (item && item.needs_review && canRenameNow(item)) return 'unrecognized'
   if (item && item.status === 'same' && canRenameNow(item)) return 'ready'
   return (item && item.status) || 'error'
 }
 function itemStatusText(item) {
   if (item && item._renamed) return '已改名'
+  if (item && item.needs_review && canRenameNow(item)) return '需确认差异'
   if (item && item.status === 'same' && canRenameNow(item)) return '手动改名'
   return statusLabel(item && item.status)
 }
@@ -194,6 +196,25 @@ const batchRenaming = ref(false)
 const batchState = reactive({ done: 0, total: 0 })
 const candState = reactive({})
 const editState = reactive({})
+const batch = reactive({
+  jobId: '',
+  tmdbId: '',
+  options: null,
+  loadingOptions: false,
+  optionsError: '',
+  episodeGroupId: '',
+  groupSeason: null,
+  season: null,
+  baselinePath: '',
+  shared: { edition: '', web_source: '', resource_type: '', remux: false, release_group: '' },
+  busy: false,
+  error: '',
+  applied: false,
+  appliedInfo: null,
+  showConflict: false,
+  conflictAnalysis: null,
+})
+let batchJobId = ''
 const dirView = reactive({ page: 1, pageSize: 20, query: '', status: 'all', expanded: '' })
 let jobTimer = null
 let currentJobId = ''
@@ -238,6 +259,7 @@ function scheduleJobPoll(jobId, delay = 800) {
       const snap = await client.value.get('preview_job', { id: jobId })
       if (jobId !== currentJobId) return
       preview.value = snap || {}
+      syncBatchDefaults()
       if (snap && snap.state === 'running') {
         scheduleJobPoll(jobId)
       } else if (snap && snap.state === 'error') {
@@ -269,6 +291,7 @@ async function beginPreview(requestFactory, label, fresh = true) {
     const data = await requestFactory()
     clearEditStates()
     preview.value = data || {}
+    syncBatchDefaults()
     if (data && data.job_id && data.state === 'running') {
       currentJobId = data.job_id
       scheduleJobPoll(data.job_id)
@@ -453,6 +476,291 @@ function canRenameNow(item) {
   return !manualNameError(item)
 }
 
+/* ----------------------------- 电视剧批次基准 ----------------------------- */
+const batchAnalysis = computed(
+  () => batch.conflictAnalysis || (preview.value && preview.value.batch_analysis) || null,
+)
+
+function fillBatchSharedFromItem(item) {
+  const prov = (item && item.provenance) || {}
+  batch.shared.edition = prov.edition || ''
+  batch.shared.web_source = prov.web_source || ''
+  batch.shared.resource_type = prov.resource_type || ''
+  batch.shared.remux = !!prov.remux
+  batch.shared.release_group = prov.release_group || ''
+}
+
+function syncBatchDefaults() {
+  const p = preview.value
+  if (
+    !p ||
+    p.mode === 'file' ||
+    p.state !== 'done' ||
+    !Array.isArray(p.items) ||
+    !p.items.length ||
+    !p.job_id
+  ) {
+    return
+  }
+  if (batchJobId === p.job_id && batch.jobId === p.job_id) return
+  batchJobId = p.job_id
+  batch.jobId = p.job_id
+  batch.options = null
+  batch.loadingOptions = false
+  batch.optionsError = ''
+  batch.episodeGroupId = ''
+  batch.groupSeason = null
+  batch.season = null
+  batch.busy = false
+  batch.error = ''
+  batch.applied = false
+  batch.appliedInfo = null
+  batch.showConflict = false
+  batch.conflictAnalysis = null
+  const baseline = p.items[0]
+  batch.baselinePath = baseline.path || ''
+  fillBatchSharedFromItem(baseline)
+  const rec = baseline.recognized || {}
+  batch.tmdbId =
+    rec.tmdb_id !== null && rec.tmdb_id !== undefined ? String(rec.tmdb_id) : ''
+  if (rec.season !== null && rec.season !== undefined) {
+    batch.season = Number(rec.season)
+  } else {
+    batch.season = 1
+  }
+}
+
+function onBaselineChange() {
+  const item = ((preview.value && preview.value.items) || []).find(
+    (it) => it.path === batch.baselinePath,
+  )
+  if (!item) return
+  fillBatchSharedFromItem(item)
+  const rec = item.recognized || {}
+  if (rec.tmdb_id !== null && rec.tmdb_id !== undefined) {
+    batch.tmdbId = String(rec.tmdb_id)
+    batch.options = null
+    batch.optionsError = ''
+    batch.episodeGroupId = ''
+    batch.groupSeason = null
+  }
+  batch.applied = false
+  batch.showConflict = false
+  batch.error = ''
+}
+
+function onBatchInput() {
+  batch.applied = false
+  batch.showConflict = false
+  batch.error = ''
+}
+
+async function loadTvOptions(options = {}) {
+  if (batch.loadingOptions) return
+  const id = String(batch.tmdbId || '').trim()
+  if (!/^\d+$/.test(id)) {
+    batch.optionsError = '请输入纯数字的 TMDB 电视剧 ID'
+    return
+  }
+  batch.loadingOptions = true
+  batch.optionsError = ''
+  batch.error = ''
+  try {
+    const body = { tmdb_id: id }
+    if (batch.episodeGroupId) body.episode_group_id = batch.episodeGroupId
+    const data = await client.value.post('tv_options', body)
+    batch.options = data || {}
+    const groups = Array.isArray(data && data.episode_groups) ? data.episode_groups : []
+    if (
+      batch.episodeGroupId &&
+      !groups.some((g) => String(g.id) === String(batch.episodeGroupId))
+    ) {
+      batch.episodeGroupId = ''
+      batch.groupSeason = null
+    }
+    const seasons = Array.isArray(data && data.seasons) ? data.seasons : []
+    if (batch.episodeGroupId) {
+      const groupSeasons = Array.isArray(data && data.group_seasons) ? data.group_seasons : []
+      if (!groupSeasons.length) {
+        batch.groupSeason = null
+      } else {
+        let chosen = groupSeasons.find(
+          (g) => Number(g.order) === Number(batch.groupSeason),
+        )
+        if (!chosen) {
+          chosen = groupSeasons[0]
+          batch.groupSeason = Number(chosen.order)
+        }
+        if (options.selectDefaultSeason || batch.season === null || batch.season === undefined) {
+          if (chosen.default_season !== null && chosen.default_season !== undefined) {
+            batch.season = Number(chosen.default_season)
+          } else {
+            batch.season = Number(chosen.order)
+          }
+        }
+      }
+    } else {
+      batch.groupSeason = null
+      if (
+        options.selectDefaultSeason ||
+        batch.season === null ||
+        batch.season === undefined ||
+        !seasons.some((s) => Number(s.season_number) === Number(batch.season))
+      ) {
+        const normal = seasons.find((s) => Number(s.season_number) > 0) || seasons[0]
+        if (normal) batch.season = Number(normal.season_number)
+      }
+    }
+    batch.applied = false
+    batch.showConflict = false
+  } catch (e) {
+    batch.optionsError = errText(e)
+    batch.error = batch.optionsError
+  } finally {
+    batch.loadingOptions = false
+  }
+}
+
+async function onBatchGroupChange() {
+  batch.applied = false
+  batch.showConflict = false
+  batch.error = ''
+  if (!batch.options) return
+  if (batch.episodeGroupId) {
+    batch.groupSeason = null
+    await loadTvOptions({ selectDefaultSeason: true })
+    return
+  }
+  batch.groupSeason = null
+  const seasons = Array.isArray(batch.options.seasons) ? batch.options.seasons : []
+  if (!seasons.some((s) => Number(s.season_number) === Number(batch.season))) {
+    const normal = seasons.find((s) => Number(s.season_number) > 0) || seasons[0]
+    if (normal) batch.season = Number(normal.season_number)
+  }
+}
+
+function onGroupSeasonChange() {
+  batch.applied = false
+  batch.showConflict = false
+  batch.error = ''
+  const groupSeasons = (batch.options && batch.options.group_seasons) || []
+  const chosen = groupSeasons.find((g) => Number(g.order) === Number(batch.groupSeason))
+  if (!chosen) return
+  if (chosen.default_season !== null && chosen.default_season !== undefined) {
+    batch.season = Number(chosen.default_season)
+  } else {
+    batch.season = Number(chosen.order)
+  }
+}
+
+async function applyBatch(confirm = false) {
+  const p = preview.value
+  if (!p || !p.job_id || batch.busy) return
+  const id = String(batch.tmdbId || '').trim()
+  if (!/^\d+$/.test(id)) {
+    batch.error = '请输入纯数字的 TMDB 电视剧 ID'
+    return
+  }
+  if (
+    batch.season === null ||
+    batch.season === undefined ||
+    batch.season === '' ||
+    Number.isNaN(Number(batch.season)) ||
+    Number(batch.season) < 0
+  ) {
+    batch.error = '请选择或填写非负整数输出季号'
+    return
+  }
+  if (
+    batch.episodeGroupId &&
+    (batch.groupSeason === null ||
+      batch.groupSeason === undefined ||
+      batch.groupSeason === '' ||
+      Number.isNaN(Number(batch.groupSeason)))
+  ) {
+    batch.error = '请选择剧集组内的季'
+    return
+  }
+  if (
+    !batch.options ||
+    String(batch.options.tmdb_id) !== id ||
+    (batch.episodeGroupId && !Array.isArray(batch.options.group_seasons))
+  ) {
+    await loadTvOptions({ selectDefaultSeason: true })
+    if (batch.optionsError) return
+  }
+  batch.busy = true
+  batch.error = ''
+  try {
+    const data = await client.value.post('batch_apply', {
+      job_id: p.job_id,
+      tmdb_id: Number(id),
+      season: Number(batch.season),
+      episode_group_id: batch.episodeGroupId || null,
+      group_season: batch.episodeGroupId ? Number(batch.groupSeason) : null,
+      baseline_path: batch.baselinePath || undefined,
+      shared_provenance: {
+        edition: String(batch.shared.edition || '').trim(),
+        web_source: String(batch.shared.web_source || '').trim(),
+        resource_type: String(batch.shared.resource_type || '').trim(),
+        remux: !!batch.shared.remux,
+        release_group: String(batch.shared.release_group || '').trim(),
+      },
+      confirm_cross_season: !!confirm,
+    })
+    if (data && data.requires_confirmation) {
+      batch.conflictAnalysis = data.batch_analysis || batchAnalysis.value
+      batch.showConflict = true
+      batch.applied = false
+      return
+    }
+    preview.value = data || {}
+    batch.applied = true
+    batch.appliedInfo = data && data.batch_applied ? data.batch_applied : null
+    batch.showConflict = false
+    batch.conflictAnalysis = null
+    batch.error = ''
+  } catch (e) {
+    batch.error = errText(e)
+    notify('error', '应用批次基准失败：' + batch.error)
+  } finally {
+    batch.busy = false
+  }
+}
+
+async function continueBatchUnified() {
+  if (batch.busy) return
+  batch.showConflict = false
+  await applyBatch(true)
+}
+
+function splitBatchInstead() {
+  batch.showConflict = false
+  batch.error = ''
+  notify('info', '已取消统一应用；请关闭弹窗后缩小选择范围，只保留同一季或同一制作组的剧集再预览。')
+  closeModal()
+}
+
+function batchMappingLabel(item) {
+  if (!item || !item.batch_applied) return ''
+  const pad = (v) => String(v).padStart(2, '0')
+  const ss = item.batch_source_season
+  const se = item.batch_source_episode
+  const ts = item.batch_target_season
+  const te = item.batch_target_episode
+  const src =
+    ss !== null && ss !== undefined && se !== null && se !== undefined
+      ? `S${pad(ss)}E${pad(se)}`
+      : se !== null && se !== undefined
+        ? `E${pad(se)}`
+        : '?'
+  const dst =
+    ts !== null && ts !== undefined && te !== null && te !== undefined
+      ? `S${pad(ts)}E${pad(te)}`
+      : '?'
+  return `${src} → ${dst}`
+}
+
 function openFile(entry) {
   if (!entry || entry.type !== 'file') return
   if (!entry.is_media) {
@@ -515,7 +823,8 @@ const previewSummary = computed(() => {
   const items = p && Array.isArray(p.items) ? p.items : []
   return {
     total: p.total !== undefined && p.total !== null ? p.total : items.length,
-    ready: items.filter((x) => canRenameNow(x)).length,
+    ready: items.filter((x) => canRenameNow(x) && !x.needs_review).length,
+    review: items.filter((x) => canRenameNow(x) && x.needs_review).length,
     unrecognized: items.filter((x) => x.status === 'unrecognized').length,
     same: items.filter((x) => x.status === 'same' && !canRenameNow(x)).length,
     error: items.filter((x) => x.status === 'error').length,
@@ -525,9 +834,10 @@ const previewSummary = computed(() => {
 })
 const dirStatusCounts = computed(() => {
   const items = (preview.value && preview.value.items) || []
-  const counts = { all: items.length, ready: 0, unrecognized: 0, same: 0, error: 0 }
+  const counts = { all: items.length, ready: 0, review: 0, unrecognized: 0, same: 0, error: 0 }
   for (const item of items) {
-    if (canRenameNow(item)) counts.ready += 1
+    if (canRenameNow(item) && item.needs_review) counts.review += 1
+    else if (canRenameNow(item)) counts.ready += 1
     else if (item.status === 'same') counts.same += 1
     else if (item.status === 'unrecognized') counts.unrecognized += 1
     else if (item.status === 'error') counts.error += 1
@@ -539,7 +849,8 @@ const filteredItems = computed(() => {
   if (!isMultiMode.value) return items
   const q = dirView.query.trim().toLowerCase()
   return items.filter((it) => {
-    if (dirView.status === 'ready' && !canRenameNow(it)) return false
+    if (dirView.status === 'ready' && (!canRenameNow(it) || it.needs_review)) return false
+    if (dirView.status === 'review' && (!canRenameNow(it) || !it.needs_review)) return false
     if (dirView.status === 'same' && (it.status !== 'same' || canRenameNow(it))) return false
     if ((dirView.status === 'unrecognized' || dirView.status === 'error') && it.status !== dirView.status) return false
     if (!q) return true
@@ -558,7 +869,7 @@ const displayedItems = computed(() => {
 })
 const readyItems = computed(() => {
   const items = preview.value && Array.isArray(preview.value.items) ? preview.value.items : []
-  return items.filter((x) => canRenameNow(x))
+  return items.filter((x) => canRenameNow(x) && !x.needs_review)
 })
 
 function itemNumber(item) {
@@ -874,6 +1185,7 @@ onBeforeUnmount(() => {
             <div class="vn-modal-summary">
               <span class="vn-stat">共 <strong>{{ previewSummary.total }}</strong> 项</span>
               <span class="vn-stat vn-stat-ready">可改名 <strong>{{ previewSummary.ready }}</strong></span>
+              <span v-if="previewSummary.review" class="vn-stat vn-stat-warn">需确认差异 <strong>{{ previewSummary.review }}</strong></span>
               <span v-if="previewSummary.renamed" class="vn-stat vn-stat-done">已改名 <strong>{{ previewSummary.renamed }}</strong></span>
               <span class="vn-stat vn-stat-unrec">未识别 <strong>{{ previewSummary.unrecognized }}</strong></span>
               <span class="vn-stat vn-stat-same">已规范 <strong>{{ previewSummary.same }}</strong></span>
@@ -893,6 +1205,159 @@ onBeforeUnmount(() => {
               <p class="vn-hint">结果随进度逐步出现，不必等全部完成；已完成的项可以先确认改名。</p>
             </div>
             <div v-if="preview.state === 'error'" class="vn-error">{{ preview.error || '预览任务失败' }}</div>
+
+            <section
+              v-if="isMultiMode && preview.state === 'done' && preview.items && preview.items.length"
+              class="vn-batch-panel"
+              aria-label="电视剧批次基准"
+            >
+              <div class="vn-batch-head">
+                <div class="vn-batch-title">
+                  <strong>电视剧批次基准</strong>
+                  <span>确认一个基准集，批量共享 TMDB 与原文件名信息；季集、发布修订和 ffprobe 技术参数仍各集独立。</span>
+                </div>
+                <span v-if="batch.applied" class="vn-tag vn-tag-accent">已应用到本批</span>
+              </div>
+
+              <div class="vn-batch-row">
+                <label class="vn-edit-field vn-batch-baseline">
+                  <span>基准集</span>
+                  <select v-model="batch.baselinePath" class="vn-input" :disabled="batch.busy || batch.loadingOptions" @change="onBaselineChange">
+                    <option v-for="(bi, bii) in preview.items" :key="bi.path || bii" :value="bi.path">#{{ bii + 1 }} {{ bi.old_name }}</option>
+                  </select>
+                </label>
+                <label class="vn-edit-field vn-batch-tmdb-id">
+                  <span>TMDB 电视剧 ID</span>
+                  <input
+                    v-model.trim="batch.tmdbId"
+                    class="vn-input"
+                    type="text"
+                    inputmode="numeric"
+                    autocomplete="off"
+                    placeholder="例如 95842"
+                    :disabled="batch.busy || batch.loadingOptions"
+                    @input="onBatchInput"
+                    @keydown.enter.prevent="loadTvOptions({ selectDefaultSeason: true })"
+                  />
+                </label>
+                <button
+                  type="button"
+                  class="vn-btn vn-btn-sm vn-btn-primary vn-batch-load"
+                  :disabled="batch.loadingOptions || batch.busy"
+                  @click="loadTvOptions({ selectDefaultSeason: true })"
+                >{{ batch.loadingOptions ? '加载中…' : '加载 TMDB 剧集' }}</button>
+              </div>
+              <p v-if="batch.options" class="vn-batch-series">
+                <strong>《{{ batch.options.title }}》</strong>
+                <span v-if="batch.options.first_air_date">{{ String(batch.options.first_air_date).slice(0, 4) }} · </span>
+                <span>TMDB {{ batch.options.tmdb_id }} · {{ (batch.options.seasons || []).length }} 季 · {{ (batch.options.episode_groups || []).length }} 个剧集组</span>
+              </p>
+              <p v-if="batch.optionsError" class="vn-banner vn-banner-error">{{ batch.optionsError }}</p>
+
+              <div class="vn-batch-row vn-batch-row-second">
+                <label class="vn-edit-field vn-batch-group">
+                  <span>剧集组</span>
+                  <select
+                    v-model="batch.episodeGroupId"
+                    class="vn-input"
+                    :disabled="!batch.options || batch.loadingOptions || batch.busy"
+                    @change="onBatchGroupChange"
+                  >
+                    <option value="">TMDB 默认季顺序</option>
+                    <option v-for="g in (batch.options && batch.options.episode_groups) || []" :key="g.id" :value="g.id">{{ g.name }}（{{ g.episode_count }} 集 / {{ g.group_count }} 季）</option>
+                  </select>
+                </label>
+                <template v-if="batch.episodeGroupId">
+                  <label class="vn-edit-field vn-batch-group-season">
+                    <span>剧集组内季</span>
+                    <select
+                      v-model.number="batch.groupSeason"
+                      class="vn-input"
+                      :disabled="batch.loadingOptions || batch.busy"
+                      @change="onGroupSeasonChange"
+                    >
+                      <option v-for="gs in (batch.options && batch.options.group_seasons) || []" :key="gs.order" :value="gs.order">第{{ gs.order }}季 · {{ gs.name || '未命名' }}（{{ gs.episode_count }} 集）</option>
+                    </select>
+                  </label>
+                  <label class="vn-edit-field vn-batch-season-output">
+                    <span>输出季号（可覆盖）</span>
+                    <input v-model.number="batch.season" class="vn-input" type="number" min="0" step="1" :disabled="batch.loadingOptions || batch.busy" @input="onBatchInput" />
+                  </label>
+                </template>
+                <label v-else-if="batch.options" class="vn-edit-field vn-batch-season">
+                  <span>本批对应 TMDB 季</span>
+                  <select v-model.number="batch.season" class="vn-input" :disabled="batch.loadingOptions || batch.busy" @change="onBatchInput">
+                    <option v-for="s in batch.options.seasons || []" :key="s.season_number" :value="s.season_number">第{{ s.season_number }}季 · {{ s.name || '未命名' }}（{{ s.episode_count }} 集）</option>
+                  </select>
+                </label>
+                <label v-else class="vn-edit-field vn-batch-season-output">
+                  <span>输出季号</span>
+                  <input v-model.number="batch.season" class="vn-input" type="number" min="0" step="1" :disabled="batch.busy" @input="onBatchInput" />
+                </label>
+              </div>
+              <p
+                v-if="batch.episodeGroupId && batch.options && (batch.options.group_seasons || []).length"
+                class="vn-hint vn-batch-hint"
+              >选择剧集组后，先确认「剧集组内季」；「输出季号」默认取该组季常见的 TMDB 原始季号，可手动覆盖（例如资源写 S01EXX 但实际是特别篇第 0 季时改为 0，生成 S00EXX）。</p>
+
+              <fieldset class="vn-batch-shared" :disabled="batch.busy || batch.loadingOptions">
+                <div class="vn-batch-subhead">
+                  <strong>批次共享的原文件名信息</strong>
+                  <span>会套用到本批所有剧集；发布修订仍按每集原文件名保留，季/集由所选季与剧集组独立映射。</span>
+                </div>
+                <div class="vn-edit-grid">
+                  <label class="vn-edit-field">
+                    <span>剪辑版本 edition</span>
+                    <input v-model="batch.shared.edition" class="vn-input" type="text" autocomplete="off" placeholder="Director's Cut / Extended…" @input="onBatchInput" />
+                  </label>
+                  <label class="vn-edit-field">
+                    <span>平台 web_source</span>
+                    <input v-model="batch.shared.web_source" class="vn-input" type="text" autocomplete="off" placeholder="NF / DSNP / AMZN…" @input="onBatchInput" />
+                  </label>
+                  <label class="vn-edit-field">
+                    <span>来源 resource_type</span>
+                    <input v-model="batch.shared.resource_type" class="vn-input" type="text" autocomplete="off" placeholder="WEB-DL / BluRay / BDRip…" @input="onBatchInput" />
+                  </label>
+                  <label class="vn-edit-field">
+                    <span>制作组 release_group</span>
+                    <input v-model="batch.shared.release_group" class="vn-input" type="text" autocomplete="off" placeholder="留空则 NoGroup" @input="onBatchInput" />
+                  </label>
+                  <label class="vn-edit-check">
+                    <input v-model="batch.shared.remux" type="checkbox" @change="onBatchInput" />
+                    <span>REMUX</span>
+                  </label>
+                </div>
+              </fieldset>
+
+              <div class="vn-batch-actions">
+                <button
+                  type="button"
+                  class="vn-btn vn-btn-sm vn-btn-primary"
+                  :disabled="batch.busy || batch.loadingOptions || !preview.items.length"
+                  @click="applyBatch(false)"
+                >{{ batch.busy ? '处理中…' : `应用到全部 ${preview.items.length} 集` }}</button>
+                <span class="vn-batch-action-hint">只重算预览，不会自动改名；确认改名后各集仍独立保存自己的修正。</span>
+              </div>
+              <p v-if="batch.error" class="vn-banner vn-banner-error">{{ batch.error }}</p>
+              <p
+                v-if="batchAnalysis && batchAnalysis.group_conflict && !batch.showConflict && !(batch.applied && batch.appliedInfo && batch.appliedInfo.confirmed_group_conflict)"
+                class="vn-batch-warning"
+              >⚠ {{ batchAnalysis.message }}</p>
+              <p v-if="batch.applied && batch.appliedInfo" class="vn-batch-applied">
+                已应用：TMDB {{ batch.appliedInfo.tmdb_id }} · 输出第 {{ batch.appliedInfo.season }} 季<template v-if="batch.appliedInfo.episode_group_id"> · 剧集组 {{ batch.appliedInfo.episode_group_id }} 内第 {{ batch.appliedInfo.group_season }} 季</template>
+              </p>
+              <p v-if="batch.applied && previewSummary.review" class="vn-batch-warning">
+                有 {{ previewSummary.review }} 集与基准集在发布修订或 ffprobe 上不同，已标为「需确认差异」并从批量确认中排除；请展开逐集确认或单独改名。
+              </p>
+              <div v-if="batch.showConflict" class="vn-batch-conflict">
+                <strong>需要确认制作组差异</strong>
+                <p>{{ (batchAnalysis && batchAnalysis.message) || '本批存在不同制作组，统一应用基准制作组会覆盖其他制作组。' }}</p>
+                <div class="vn-batch-conflict-actions">
+                  <button type="button" class="vn-btn vn-btn-sm vn-btn-primary" :disabled="batch.busy" @click="continueBatchUnified">{{ batch.busy ? '处理中…' : '继续统一应用基准' }}</button>
+                  <button type="button" class="vn-btn vn-btn-sm" :disabled="batch.busy" @click="splitBatchInstead">取消，改为分批规范</button>
+                </div>
+              </div>
+            </section>
 
         <section v-if="preview.directory_recognition" class="vn-dirrec">
           <span class="vn-tag vn-tag-accent">目录级识别</span>
@@ -920,6 +1385,7 @@ onBeforeUnmount(() => {
               <div class="vn-filter-row">
                 <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'all' }" @click="setDirFilter('all')">全部 {{ dirStatusCounts.all }}</button>
                 <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'ready' }" @click="setDirFilter('ready')">可改名 {{ dirStatusCounts.ready }}</button>
+                <button v-if="dirStatusCounts.review" type="button" class="vn-filter-btn vn-filter-review" :class="{ 'vn-filter-on': dirView.status === 'review' }" @click="setDirFilter('review')">需确认差异 {{ dirStatusCounts.review }}</button>
                 <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'unrecognized' }" @click="setDirFilter('unrecognized')">未识别 {{ dirStatusCounts.unrecognized }}</button>
                 <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'same' }" @click="setDirFilter('same')">已规范 {{ dirStatusCounts.same }}</button>
                 <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'error' }" @click="setDirFilter('error')">错误 {{ dirStatusCounts.error }}</button>
@@ -1010,6 +1476,9 @@ onBeforeUnmount(() => {
                 <ul v-if="item.warnings && item.warnings.length" class="vn-warn-list">
                   <li v-for="(w, wi) in item.warnings" :key="wi">⚠ {{ w }}</li>
                 </ul>
+                <ul v-if="item.batch_differences && item.batch_differences.length" class="vn-batch-diff-list">
+                  <li v-for="(d, di) in item.batch_differences" :key="di">⚑ {{ d }}</li>
+                </ul>
 
                 <div class="vn-tags">
                   <span v-if="item.recognized" class="vn-tag vn-tag-accent">识别 · {{ recognitionLine(item.recognized) }}</span>
@@ -1024,8 +1493,10 @@ onBeforeUnmount(() => {
                     title="在新标签页打开 TMDB"
                   >在 TMDB 查看 ↗</a>
                   <span v-if="item.probe && item.probe.ok === false" class="vn-tag vn-tag-amber">ffprobe 未成功</span>
-                  <span v-if="item.applied_candidate" class="vn-tag vn-tag-accent">TMDB 人工指定</span>
-                  <span v-if="item.applied_overrides && Object.keys(item.applied_overrides).length" class="vn-tag vn-tag-manual">字段已手动修正</span>
+                  <span v-if="item.batch_applied" class="vn-tag vn-tag-accent">批次基准已应用</span>
+                  <span v-if="item.batch_applied && batchMappingLabel(item)" class="vn-tag vn-tag-accent">{{ batchMappingLabel(item) }}</span>
+                  <span v-if="item.applied_candidate && !item.batch_applied" class="vn-tag vn-tag-accent">TMDB 人工指定</span>
+                  <span v-if="item.applied_overrides && Object.keys(item.applied_overrides).length && !item.batch_applied" class="vn-tag vn-tag-manual">字段已手动修正</span>
                 </div>
 
                 <div v-if="editState[item.path] && editState[item.path].open" class="vn-correct">
@@ -1256,7 +1727,7 @@ onBeforeUnmount(() => {
             class="vn-btn vn-btn-primary"
             :disabled="!readyItems.length || isJobRunning || batchRenaming"
             @click="confirmAllReady"
-          >{{ batchRenaming ? `改名中 ${batchState.done}/${batchState.total}` : `确认改名全部（${readyItems.length}）` }}</button>
+          >{{ batchRenaming ? `改名中 ${batchState.done}/${batchState.total}` : `${previewSummary.review ? '确认一致项' : '确认改名全部'}（${readyItems.length}）` }}</button>
           <button type="button" class="vn-btn" @click="closeModal">关闭</button>
         </footer>
       </section>
@@ -2478,6 +2949,123 @@ onBeforeUnmount(() => {
 }
 .vn-correct-hint { margin: 7px 0 0; font-size: 11px; line-height: 1.55; opacity: 0.6; }
 
+/* --- v0.6：电视剧批次基准 --- */
+.vn-batch-panel {
+  margin: 10px 0 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(124, 77, 255, 0.35);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(124, 77, 255, 0.08), var(--vn-soft2));
+}
+.vn-batch-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.vn-batch-title { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.vn-batch-title strong { font-size: 13.5px; color: var(--vn-accent); }
+.vn-batch-title span { font-size: 11.5px; line-height: 1.55; opacity: 0.66; }
+.vn-batch-row {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-top: 9px;
+}
+.vn-batch-baseline { flex: 1 1 260px; max-width: 100%; }
+.vn-batch-tmdb-id { flex: 0 1 160px; }
+.vn-batch-load { height: 31px; padding: 6px 12px; }
+.vn-batch-series {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.vn-batch-series strong { font-size: 12.5px; }
+.vn-batch-group { flex: 1 1 280px; }
+.vn-batch-group-season { flex: 1 1 250px; }
+.vn-batch-season { flex: 1 1 260px; }
+.vn-batch-season-output { flex: 0 1 150px; }
+.vn-batch-hint { margin-top: 5px; line-height: 1.55; }
+.vn-batch-shared {
+  min-width: 0;
+  margin: 11px 0 0;
+  padding: 0;
+  border: 0;
+}
+.vn-batch-shared:disabled { opacity: 0.62; }
+.vn-batch-subhead {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.vn-batch-subhead strong { font-size: 12px; }
+.vn-batch-subhead span { opacity: 0.62; }
+.vn-batch-shared .vn-edit-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-top: 7px;
+}
+.vn-batch-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--vn-line);
+}
+.vn-batch-action-hint { font-size: 11px; line-height: 1.5; opacity: 0.6; }
+.vn-batch-warning {
+  margin: 8px 0 0;
+  padding: 7px 9px;
+  border-left: 3px solid var(--vn-warn);
+  border-radius: 5px;
+  background: rgba(178, 106, 0, 0.12);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.vn-batch-applied {
+  margin: 8px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--vn-accent-strong);
+  opacity: 0.9;
+}
+.vn-batch-conflict {
+  margin-top: 9px;
+  padding: 10px 11px;
+  border: 1px solid rgba(178, 106, 0, 0.55);
+  border-radius: 8px;
+  background: rgba(178, 106, 0, 0.12);
+}
+.vn-batch-conflict strong { font-size: 12.5px; }
+.vn-batch-conflict p { margin: 5px 0 8px; font-size: 12px; line-height: 1.55; }
+.vn-batch-conflict-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.vn-batch-diff-list {
+  margin: 8px 0 0;
+  padding: 8px 10px 8px 26px;
+  border-left: 3px solid var(--vn-warn);
+  border-radius: 5px;
+  background: rgba(178, 106, 0, 0.1);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.vn-batch-diff-list li { margin: 1px 0; overflow-wrap: anywhere; }
+.vn-filter-review { border-color: rgba(178, 106, 0, 0.5); }
+.vn-filter-review.vn-filter-on {
+  border-color: #b26a00;
+  background: rgba(178, 106, 0, 0.16);
+  color: #b26a00;
+}
+
 @media (max-width: 760px) {
   .vn-browser-card { padding: 12px; }
   .vn-col-size, .vn-col-time { display: none; }
@@ -2490,6 +3078,9 @@ onBeforeUnmount(() => {
   .vn-modal-hint { margin-left: 0; }
   .vn-modal-source { max-width: 80vw; }
   .vn-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vn-batch-shared .vn-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vn-batch-baseline, .vn-batch-group, .vn-batch-group-season, .vn-batch-season { flex-basis: 100%; }
+  .vn-batch-season-output, .vn-batch-tmdb-id { flex: 1 1 120px; }
 }
 
 </style>
