@@ -803,6 +803,36 @@ function canRenameNow(item) {
 const batchAnalysis = computed(
   () => batch.conflictAnalysis || (preview.value && preview.value.batch_analysis) || null,
 )
+const primaryPreviewRecognition = computed(() => {
+  const p = preview.value || {}
+  const folder = (p.folders || [])[0]
+  if (folder && folder.recognized) return folder.recognized
+  if (p.directory_recognition) return p.directory_recognition
+  const first = (p.items || [])[0]
+  return (first && first.recognized) || null
+})
+// 面板只由内容类型/任务能力决定，与用户从文件夹还是文件入口触发无关：
+// 电影不显示电视剧套用；电视剧（含单集）与无法判定类型的多项任务显示。
+const showBatchPanel = computed(() => {
+  const p = preview.value
+  if (!p || p.state !== 'done' || !p.job_id || !mediaItems.value.length) return false
+  const type = (primaryPreviewRecognition.value && primaryPreviewRecognition.value.type) || ''
+  return type === '电视剧' || (!type && mediaItems.value.length > 1)
+})
+const batchConflictText = computed(() => {
+  const analysis = batchAnalysis.value
+  if (!analysis || !analysis.group_conflict) return ''
+  const seasons = Array.isArray(analysis.seasons) ? analysis.seasons : []
+  if (seasons.length > 1) {
+    const parts = seasons.map((s) => {
+      const groups = Array.isArray(s.release_groups) ? s.release_groups.filter(Boolean) : []
+      return `第${s.season}季 ${groups.join('/') || '无制作组'}`
+    })
+    return '制作组不一致：' + parts.join('；')
+  }
+  const groups = Array.isArray(analysis.release_groups) ? analysis.release_groups : []
+  return groups.length ? '制作组不一致：' + groups.join(' / ') : (analysis.message || '制作组不一致')
+})
 
 function fillBatchSharedFromItem(item) {
   const prov = (item && item.provenance) || {}
@@ -817,7 +847,6 @@ function syncBatchDefaults() {
   const p = preview.value
   if (
     !p ||
-    p.mode === 'file' ||
     p.state !== 'done' ||
     !Array.isArray(p.items) ||
     !p.items.length ||
@@ -1060,7 +1089,7 @@ async function continueBatchUnified() {
 function splitBatchInstead() {
   batch.showConflict = false
   batch.error = ''
-  notify('info', '已取消统一应用；请关闭弹窗后缩小选择范围，只保留同一季或同一制作组的剧集再预览。')
+  notify('info', '已取消；请缩小选择范围后分批规范。')
   closeModal()
 }
 
@@ -1131,7 +1160,18 @@ function closeModal() {
 }
 
 const isJobRunning = computed(() => !!(preview.value && preview.value.state === 'running'))
-const isMultiMode = computed(() => !!(preview.value && preview.value.mode !== 'file'))
+const mediaItems = computed(() => {
+  const p = preview.value || {}
+  return Array.isArray(p.items) ? p.items : []
+})
+const folderItems = computed(() => {
+  const p = preview.value || {}
+  return Array.isArray(p.folders) ? p.folders : []
+})
+const actionItems = computed(() => [...mediaItems.value, ...folderItems.value])
+// 列表搜索/筛选只在确实有多个媒体项时出现；单电影目录不显示分页和筛选。
+const isMultiMode = computed(() => mediaItems.value.length > 1 || folderItems.value.length > 1)
+const hasMultipleActions = computed(() => actionItems.value.length > 1)
 const previewModeLabel = computed(() => {
   const mode = preview.value && preview.value.mode
   if (mode === 'file') return '单文件'
@@ -1196,8 +1236,10 @@ const displayedItems = computed(() => {
   return filteredItems.value.slice(start, start + dirView.pageSize)
 })
 const readyItems = computed(() => {
-  const items = preview.value && Array.isArray(preview.value.items) ? preview.value.items : []
-  return items.filter((x) => canRenameNow(x) && !x.needs_review)
+  const files = mediaItems.value.filter((x) => canRenameNow(x) && !x.needs_review)
+  const folders = folderItems.value.filter((x) => canRenameNow(x) && !x.needs_review)
+  // 文件夹必须最后改：先改内部文件，父目录移动后再改父目录。
+  return [...files, ...folders]
 })
 
 function itemNumber(item) {
@@ -1295,7 +1337,29 @@ async function confirmRename(item, opts = {}) {
       new_name: requestedName,
     })
     const actualName = (data && data.new_name) || requestedName
+    const actualPath = (data && data.new_path) || ''
+    if (item.is_folder && actualPath) {
+      const oldPrefix = String(item.path || '').replace(/\/+$/, '') + '/'
+      const newPrefix = String(actualPath).replace(/\/+$/, '') + '/'
+      for (const other of actionItems.value) {
+        if (other === item || other._renamed) continue
+        if (typeof other.path === 'string' && other.path.startsWith(oldPrefix)) {
+          other.path = newPrefix + other.path.slice(oldPrefix.length)
+          if (typeof other.directory === 'string' && other.directory.startsWith(oldPrefix.replace(/\/$/, ''))) {
+            other.directory = other.directory === oldPrefix.replace(/\/$/, '')
+              ? String(actualPath)
+              : newPrefix + other.directory.slice(oldPrefix.length)
+          }
+          if (typeof other.new_path === 'string' && other.new_path.startsWith(oldPrefix)) {
+            other.new_path = newPrefix + other.new_path.slice(oldPrefix.length)
+          }
+        }
+      }
+      item.path = actualPath
+      item.directory = actualPath.replace(/\/[^/]+$/, '')
+    }
     item.new_name = actualName
+    if (actualPath) item.new_path = actualPath
     delete item._manual_name
     item._renamed = true
     item.preview_token = ''
@@ -1312,7 +1376,8 @@ async function confirmRename(item, opts = {}) {
     if (!silent) notify('error', '改名失败：' + message)
     return false
   } finally {
-    if (renamingPath.value === item.path) renamingPath.value = ''
+    // 文件夹改名后 item.path 会切到新目录，不能再用它判断是否清理进行中的标记。
+    renamingPath.value = ''
   }
 }
 
@@ -1610,8 +1675,7 @@ onBeforeUnmount(() => {
       <section class="vn-modal" role="dialog" aria-modal="true" aria-label="规范命名预览">
         <header class="vn-modal-head">
           <div class="vn-modal-title">
-            <h3>规范命名预览</h3>
-            <span v-if="previewModeLabel" class="vn-pill">{{ previewModeLabel }}</span>
+            <h3>规范命名</h3>
             <span v-if="previewLabel" class="vn-modal-source vn-mono" :title="previewLabel">{{ previewLabel }}</span>
           </div>
           <button type="button" class="vn-icon-btn vn-modal-close" aria-label="关闭预览" @click="closeModal">✕</button>
@@ -1622,59 +1686,38 @@ onBeforeUnmount(() => {
           <div v-if="previewError" class="vn-error">{{ previewError }}</div>
 
           <template v-if="preview">
-            <div class="vn-modal-summary">
-              <span class="vn-stat">共 <strong>{{ previewSummary.total }}</strong> 项</span>
-              <span class="vn-stat vn-stat-ready">可改名 <strong>{{ previewSummary.ready }}</strong></span>
-              <span v-if="previewSummary.review" class="vn-stat vn-stat-warn">需确认差异 <strong>{{ previewSummary.review }}</strong></span>
-              <span v-if="previewSummary.renamed" class="vn-stat vn-stat-done">已改名 <strong>{{ previewSummary.renamed }}</strong></span>
-              <span class="vn-stat vn-stat-unrec">未识别 <strong>{{ previewSummary.unrecognized }}</strong></span>
-              <span class="vn-stat vn-stat-same">已规范 <strong>{{ previewSummary.same }}</strong></span>
-              <span class="vn-stat vn-stat-error">错误 <strong>{{ previewSummary.error }}</strong></span>
-              <span v-if="previewSummary.warning_count" class="vn-stat vn-stat-warn">警告 <strong>{{ previewSummary.warning_count }}</strong></span>
-              <span v-if="isMultiMode" class="vn-modal-hint">每个文件都会真实运行 ffprobe</span>
-            </div>
-
             <div v-if="isJobRunning" class="vn-jobbar">
               <div class="vn-job-head">
-                <span><strong>正在逐个运行 ffprobe</strong> <span class="vn-muted vn-small">已完成 {{ preview.processed || 0 }} / {{ preview.total || 0 }} 项</span></span>
+                <span><strong>正在探测</strong> <span class="vn-muted vn-small">{{ preview.processed || 0 }} / {{ preview.total || 0 }} 项</span></span>
                 <span class="vn-job-pct">{{ jobPercent }}%</span>
               </div>
               <div class="vn-progress" role="progressbar" :aria-valuenow="jobPercent" aria-valuemin="0" aria-valuemax="100">
                 <span :style="{ width: jobPercent + '%' }"></span>
               </div>
-              <p class="vn-hint">结果随进度逐步出现，不必等全部完成；已完成的项可以先确认改名。</p>
             </div>
             <div v-if="preview.state === 'error'" class="vn-error">{{ preview.error || '预览任务失败' }}</div>
 
-            <section
-              v-if="isMultiMode && preview.state === 'done' && preview.items && preview.items.length"
-              class="vn-batch-panel"
-              aria-label="电视剧批次基准"
-            >
+            <section v-if="showBatchPanel" class="vn-batch-panel vn-batch-compact" aria-label="电视剧套用">
               <div class="vn-batch-head">
-                <div class="vn-batch-title">
-                  <strong>电视剧批次基准</strong>
-                  <span>确认一个基准集，批量共享 TMDB 与原文件名信息；季集、发布修订和 ffprobe 技术参数仍各集独立。</span>
-                </div>
-                <span v-if="batch.applied" class="vn-tag vn-tag-accent">已应用到本批</span>
+                <strong>电视剧套用</strong>
+                <span v-if="batch.applied" class="vn-tag vn-tag-accent">已应用</span>
               </div>
 
-              <div class="vn-batch-row">
-                <label class="vn-edit-field vn-batch-baseline">
+              <div class="vn-batch-grid">
+                <label v-if="mediaItems.length > 1" class="vn-edit-field vn-batch-baseline">
                   <span>基准集</span>
                   <select v-model="batch.baselinePath" class="vn-input" :disabled="batch.busy || batch.loadingOptions" @change="onBaselineChange">
-                    <option v-for="(bi, bii) in preview.items" :key="bi.path || bii" :value="bi.path">#{{ bii + 1 }} {{ bi.old_name }}</option>
+                    <option v-for="(bi, bii) in mediaItems" :key="bi.path || bii" :value="bi.path">#{{ bii + 1 }} {{ bi.old_name }}</option>
                   </select>
                 </label>
                 <label class="vn-edit-field vn-batch-tmdb-id">
-                  <span>TMDB 电视剧 ID</span>
+                  <span>TMDB ID</span>
                   <input
                     v-model.trim="batch.tmdbId"
                     class="vn-input"
                     type="text"
                     inputmode="numeric"
                     autocomplete="off"
-                    placeholder="例如 95842"
                     :disabled="batch.busy || batch.loadingOptions"
                     @input="onBatchInput"
                     @keydown.enter.prevent="loadTvOptions({ selectDefaultSeason: true })"
@@ -1685,82 +1728,66 @@ onBeforeUnmount(() => {
                   class="vn-btn vn-btn-sm vn-btn-primary vn-batch-load"
                   :disabled="batch.loadingOptions || batch.busy"
                   @click="loadTvOptions({ selectDefaultSeason: true })"
-                >{{ batch.loadingOptions ? '加载中…' : '加载 TMDB 剧集' }}</button>
-              </div>
-              <p v-if="batch.options" class="vn-batch-series">
-                <strong>《{{ batch.options.title }}》</strong>
-                <span v-if="batch.options.first_air_date">{{ String(batch.options.first_air_date).slice(0, 4) }} · </span>
-                <span>TMDB {{ batch.options.tmdb_id }} · {{ (batch.options.seasons || []).length }} 季 · {{ (batch.options.episode_groups || []).length }} 个剧集组</span>
-              </p>
-              <p v-if="batch.optionsError" class="vn-banner vn-banner-error">{{ batch.optionsError }}</p>
-
-              <div class="vn-batch-row vn-batch-row-second">
-                <label class="vn-edit-field vn-batch-group">
+                >{{ batch.loadingOptions ? '加载中…' : '加载' }}</button>
+                <label v-if="batch.options" class="vn-edit-field vn-batch-group">
                   <span>剧集组</span>
                   <select
                     v-model="batch.episodeGroupId"
                     class="vn-input"
-                    :disabled="!batch.options || batch.loadingOptions || batch.busy"
+                    :disabled="batch.loadingOptions || batch.busy"
                     @change="onBatchGroupChange"
                   >
-                    <option value="">TMDB 默认季顺序</option>
-                    <option v-for="g in (batch.options && batch.options.episode_groups) || []" :key="g.id" :value="g.id">{{ g.name }}（{{ g.episode_count }} 集 / {{ g.group_count }} 季）</option>
+                    <option value="">默认季顺序</option>
+                    <option v-for="g in batch.options.episode_groups || []" :key="g.id" :value="g.id">{{ g.name }} · {{ g.episode_count }} 集</option>
                   </select>
                 </label>
-                <template v-if="batch.episodeGroupId">
-                  <label class="vn-edit-field vn-batch-group-season">
-                    <span>剧集组内季</span>
-                    <select
-                      v-model.number="batch.groupSeason"
-                      class="vn-input"
-                      :disabled="batch.loadingOptions || batch.busy"
-                      @change="onGroupSeasonChange"
-                    >
-                      <option v-for="gs in (batch.options && batch.options.group_seasons) || []" :key="gs.order" :value="gs.order">第{{ gs.order }}季 · {{ gs.name || '未命名' }}（{{ gs.episode_count }} 集）</option>
-                    </select>
-                  </label>
-                  <label class="vn-edit-field vn-batch-season-output">
-                    <span>输出季号（可覆盖）</span>
-                    <input v-model.number="batch.season" class="vn-input" type="number" min="0" step="1" :disabled="batch.loadingOptions || batch.busy" @input="onBatchInput" />
-                  </label>
-                </template>
-                <label v-else-if="batch.options" class="vn-edit-field vn-batch-season">
-                  <span>本批对应 TMDB 季</span>
+                <label v-if="batch.options && batch.episodeGroupId && (batch.options.group_seasons || []).length" class="vn-edit-field vn-batch-group-season">
+                  <span>组内季</span>
+                  <select
+                    v-model.number="batch.groupSeason"
+                    class="vn-input"
+                    :disabled="batch.loadingOptions || batch.busy"
+                    @change="onGroupSeasonChange"
+                  >
+                    <option v-for="gs in batch.options.group_seasons || []" :key="gs.order" :value="gs.order">{{ gs.name || '第' + gs.order + '季' }} · {{ gs.episode_count }} 集</option>
+                  </select>
+                </label>
+                <label v-if="batch.options && !batch.episodeGroupId" class="vn-edit-field vn-batch-season">
+                  <span>输出季</span>
                   <select v-model.number="batch.season" class="vn-input" :disabled="batch.loadingOptions || batch.busy" @change="onBatchInput">
-                    <option v-for="s in batch.options.seasons || []" :key="s.season_number" :value="s.season_number">第{{ s.season_number }}季 · {{ s.name || '未命名' }}（{{ s.episode_count }} 集）</option>
+                    <option v-for="s in batch.options.seasons || []" :key="s.season_number" :value="s.season_number">第{{ s.season_number }}季{{ s.name ? ' · ' + s.name : '' }} · {{ s.episode_count }} 集</option>
                   </select>
                 </label>
                 <label v-else class="vn-edit-field vn-batch-season-output">
-                  <span>输出季号</span>
-                  <input v-model.number="batch.season" class="vn-input" type="number" min="0" step="1" :disabled="batch.busy" @input="onBatchInput" />
+                  <span>输出季</span>
+                  <input v-model.number="batch.season" class="vn-input" type="number" min="0" step="1" :disabled="batch.loadingOptions || batch.busy" @input="onBatchInput" />
                 </label>
               </div>
-              <p
-                v-if="batch.episodeGroupId && batch.options && (batch.options.group_seasons || []).length"
-                class="vn-hint vn-batch-hint"
-              >选择剧集组后，先确认「剧集组内季」；「输出季号」默认取该组季常见的 TMDB 原始季号，可手动覆盖（例如资源写 S01EXX 但实际是特别篇第 0 季时改为 0，生成 S00EXX）。</p>
+
+              <p v-if="batch.options" class="vn-batch-series">
+                <strong>{{ batch.options.title }}</strong>
+                <span v-if="batch.options.first_air_date"> · {{ String(batch.options.first_air_date).slice(0, 4) }}</span>
+                <span> · TMDB {{ batch.options.tmdb_id }}</span>
+              </p>
+              <p v-if="batch.optionsError" class="vn-banner vn-banner-error">{{ batch.optionsError }}</p>
 
               <fieldset class="vn-batch-shared" :disabled="batch.busy || batch.loadingOptions">
-                <div class="vn-batch-subhead">
-                  <strong>批次共享的原文件名信息</strong>
-                  <span>会套用到本批所有剧集；发布修订仍按每集原文件名保留，季/集由所选季与剧集组独立映射。</span>
-                </div>
-                <div class="vn-edit-grid">
+                <div class="vn-batch-shared-grid">
                   <label class="vn-edit-field">
-                    <span>剪辑版本 edition</span>
-                    <input v-model="batch.shared.edition" class="vn-input" type="text" autocomplete="off" placeholder="Director's Cut / Extended…" @input="onBatchInput" />
+                    <span>剪辑版本</span>
+                    <input v-model="batch.shared.edition" class="vn-input" type="text" autocomplete="off" @input="onBatchInput" />
                   </label>
                   <label class="vn-edit-field">
-                    <span>平台 web_source</span>
-                    <input v-model="batch.shared.web_source" class="vn-input" type="text" autocomplete="off" placeholder="NF / DSNP / AMZN…" @input="onBatchInput" />
+                    <span>平台</span>
+                    <input v-model="batch.shared.web_source" class="vn-input" type="text" autocomplete="off" @input="onBatchInput" />
                   </label>
                   <label class="vn-edit-field">
-                    <span>来源 resource_type</span>
-                    <input v-model="batch.shared.resource_type" class="vn-input" type="text" autocomplete="off" placeholder="WEB-DL / BluRay / BDRip…" @input="onBatchInput" />
+                    <span>来源</span>
+                    <input v-model="batch.shared.resource_type" class="vn-input" type="text" autocomplete="off" @input="onBatchInput" />
                   </label>
                   <label class="vn-edit-field">
-                    <span>制作组 release_group</span>
-                    <input v-model="batch.shared.release_group" class="vn-input" type="text" autocomplete="off" placeholder="留空则 NoGroup" @input="onBatchInput" />
+                    <span>制作组</span>
+                    <input v-model="batch.shared.release_group" class="vn-input" type="text" autocomplete="off" @input="onBatchInput" />
                   </label>
                   <label class="vn-edit-check">
                     <input v-model="batch.shared.remux" type="checkbox" @change="onBatchInput" />
@@ -1773,67 +1800,81 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="vn-btn vn-btn-sm vn-btn-primary"
-                  :disabled="batch.busy || batch.loadingOptions || !preview.items.length"
+                  :disabled="batch.busy || batch.loadingOptions || !mediaItems.length"
                   @click="applyBatch(false)"
-                >{{ batch.busy ? '处理中…' : `应用到全部 ${preview.items.length} 集` }}</button>
-                <span class="vn-batch-action-hint">只重算预览，不会自动改名；确认改名后各集仍独立保存自己的修正。</span>
+                >{{ batch.busy ? '处理中…' : '应用到本批' }}</button>
               </div>
               <p v-if="batch.error" class="vn-banner vn-banner-error">{{ batch.error }}</p>
               <p
                 v-if="batchAnalysis && batchAnalysis.group_conflict && !batch.showConflict && !(batch.applied && batch.appliedInfo && batch.appliedInfo.confirmed_group_conflict)"
                 class="vn-batch-warning"
-              >⚠ {{ batchAnalysis.message }}</p>
-              <p v-if="batch.applied && batch.appliedInfo" class="vn-batch-applied">
-                已应用：TMDB {{ batch.appliedInfo.tmdb_id }} · 输出第 {{ batch.appliedInfo.season }} 季<template v-if="batch.appliedInfo.episode_group_id"> · 剧集组 {{ batch.appliedInfo.episode_group_id }} 内第 {{ batch.appliedInfo.group_season }} 季</template>
-              </p>
-              <p v-if="batch.applied && previewSummary.review" class="vn-batch-warning">
-                有 {{ previewSummary.review }} 集与基准集在发布修订或 ffprobe 上不同，已标为「需确认差异」并从批量确认中排除；请展开逐集确认或单独改名。
-              </p>
+              >⚠ {{ batchConflictText }}</p>
+              <p v-if="batch.applied && previewSummary.review" class="vn-batch-warning">{{ previewSummary.review }} 集需逐集确认</p>
               <div v-if="batch.showConflict" class="vn-batch-conflict">
-                <strong>需要确认制作组差异</strong>
-                <p>{{ (batchAnalysis && batchAnalysis.message) || '本批存在不同制作组，统一应用基准制作组会覆盖其他制作组。' }}</p>
+                <strong>{{ batchConflictText }}</strong>
                 <div class="vn-batch-conflict-actions">
-                  <button type="button" class="vn-btn vn-btn-sm vn-btn-primary" :disabled="batch.busy" @click="continueBatchUnified">{{ batch.busy ? '处理中…' : '继续统一应用基准' }}</button>
-                  <button type="button" class="vn-btn vn-btn-sm" :disabled="batch.busy" @click="splitBatchInstead">取消，改为分批规范</button>
+                  <button type="button" class="vn-btn vn-btn-sm vn-btn-primary" :disabled="batch.busy" @click="continueBatchUnified">{{ batch.busy ? '处理中…' : '继续统一应用' }}</button>
+                  <button type="button" class="vn-btn vn-btn-sm" :disabled="batch.busy" @click="splitBatchInstead">改为分批规范</button>
                 </div>
               </div>
             </section>
 
-        <section v-if="preview.directory_recognition" class="vn-dirrec">
-          <span class="vn-tag vn-tag-accent">目录级识别</span>
-          <strong>{{ recognitionLine(preview.directory_recognition) }}</strong>
-          <span v-if="recognitionAlt(preview.directory_recognition)" class="vn-muted vn-small">{{ recognitionAlt(preview.directory_recognition) }}</span>
-          <a
-            v-if="tmdbUrl(preview.directory_recognition)"
-            class="vn-tmdb-link"
-            :href="tmdbUrl(preview.directory_recognition)"
-            target="_blank"
-            rel="noopener noreferrer"
-            title="在新标签页打开 TMDB"
-          >在 TMDB 查看 ↗</a>
-        </section>
-
-            <div v-if="isMultiMode && (preview.items || []).length" class="vn-preview-tools">
+            <div v-if="mediaItems.length > 5" class="vn-preview-tools">
               <div class="vn-preview-tools-row">
                 <input v-model="dirView.query" class="vn-input vn-preview-search" type="search" placeholder="搜索旧名或新名…" aria-label="搜索预览项" @input="onDirSearch" />
-                <select v-model.number="dirView.pageSize" class="vn-input vn-page-size" aria-label="每页条数" @change="onDirPageSize">
-                  <option :value="20">20 条/页</option>
-                  <option :value="50">50 条/页</option>
-                  <option :value="100">100 条/页</option>
-                </select>
               </div>
               <div class="vn-filter-row">
                 <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'all' }" @click="setDirFilter('all')">全部 {{ dirStatusCounts.all }}</button>
-                <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'ready' }" @click="setDirFilter('ready')">可改名 {{ dirStatusCounts.ready }}</button>
+                <button v-if="dirStatusCounts.ready" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'ready' }" @click="setDirFilter('ready')">可改名 {{ dirStatusCounts.ready }}</button>
                 <button v-if="dirStatusCounts.review" type="button" class="vn-filter-btn vn-filter-review" :class="{ 'vn-filter-on': dirView.status === 'review' }" @click="setDirFilter('review')">需确认差异 {{ dirStatusCounts.review }}</button>
-                <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'unrecognized' }" @click="setDirFilter('unrecognized')">未识别 {{ dirStatusCounts.unrecognized }}</button>
-                <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'same' }" @click="setDirFilter('same')">已规范 {{ dirStatusCounts.same }}</button>
-                <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'error' }" @click="setDirFilter('error')">错误 {{ dirStatusCounts.error }}</button>
+                <button v-if="dirStatusCounts.unrecognized" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'unrecognized' }" @click="setDirFilter('unrecognized')">未识别 {{ dirStatusCounts.unrecognized }}</button>
+                <button v-if="dirStatusCounts.same" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'same' }" @click="setDirFilter('same')">已规范 {{ dirStatusCounts.same }}</button>
+                <button v-if="dirStatusCounts.error" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'error' }" @click="setDirFilter('error')">错误 {{ dirStatusCounts.error }}</button>
               </div>
             </div>
 
-            <div v-if="!isJobRunning && (!preview.items || !preview.items.length)" class="vn-empty">这个路径下没有可预览的媒体文件。</div>
+            <div v-if="!isJobRunning && !actionItems.length" class="vn-empty">没有可预览的项目。</div>
             <div v-else-if="!isJobRunning && isMultiMode && !filteredItems.length" class="vn-empty">没有符合当前搜索或筛选条件的项目。</div>
+
+            <div v-if="folderItems.length" class="vn-folder-list">
+              <div
+                v-for="(folder, fi) in folderItems"
+                :key="folder.path || fi"
+                class="vn-folder-card"
+                :class="['vn-folder-' + (folder.status || 'error'), { 'vn-item-renamed': folder._renamed }]"
+              >
+                <div class="vn-folder-main">
+                  <span class="vn-status-badge" :class="'vn-st-' + itemStatusKey(folder)">{{ itemStatusText(folder) }}</span>
+                  <v-icon icon="mdi-folder-outline" size="20" class="vn-folder-icon" />
+                  <span class="vn-folder-old vn-mono" :title="folder.old_name">{{ folder.old_name }}</span>
+                  <span class="vn-sum-arrow" aria-hidden="true">→</span>
+                  <span class="vn-folder-new vn-mono" :class="{ 'vn-filename-empty': !effectiveNewName(folder) }" :title="effectiveNewName(folder)">{{ effectiveNewName(folder) || '（未生成）' }}</span>
+                  <span v-if="folder._renamed" class="vn-done-mark">✓ 已改名</span>
+                  <button
+                    v-else-if="folder.preview_token && hasMultipleActions"
+                    type="button"
+                    class="vn-btn vn-btn-sm vn-btn-primary"
+                    :disabled="!canRenameNow(folder) || renamingPath === folder.path || isJobRunning || batchRenaming"
+                    @click="confirmRename(folder)"
+                  >{{ renamingPath === folder.path ? '改名中…' : '确认改名' }}</button>
+                </div>
+                <div v-if="folder.preview_token && !folder._renamed" class="vn-folder-edit">
+                  <label :for="'vn-folder-name-' + fi">文件夹新名</label>
+                  <input
+                    :id="'vn-folder-name-' + fi"
+                    class="vn-input vn-mono vn-folder-input"
+                    type="text"
+                    spellcheck="false"
+                    autocomplete="off"
+                    :value="effectiveNewName(folder)"
+                    @input="setManualName(folder, $event)"
+                  />
+                  <button type="button" class="vn-btn vn-btn-sm vn-btn-ghost" @click="resetManualName(folder)">恢复自动</button>
+                </div>
+                <p v-if="folder.status === 'unrecognized'" class="vn-folder-note">{{ (folder.warnings && folder.warnings[0]) || '未识别到文件夹信息' }}</p>
+                <p v-if="folder.error || folder._renameError || manualNameError(folder) && folder._manual_name !== undefined" class="vn-banner vn-banner-error">{{ folder.error || folder._renameError || manualNameError(folder) }}</p>
+              </div>
+            </div>
 
             <div class="vn-item-list">
               <details
@@ -1841,23 +1882,19 @@ onBeforeUnmount(() => {
                 :key="item.path || idx"
                 class="vn-item"
                 :class="['vn-item-' + (item.status || 'error'), { 'vn-item-renamed': item._renamed, 'vn-dir-item': isMultiMode }]"
-                :open="isMultiMode ? isDetailOpen(item) : true"
-                @toggle="isMultiMode && onItemToggle(item, $event)"
+                :open="isDetailOpen(item)"
+                @toggle="onItemToggle(item, $event)"
               >
                 <summary class="vn-item-summary">
                   <span class="vn-status-badge" :class="'vn-st-' + itemStatusKey(item)">{{ itemStatusText(item) }}</span>
-                  <span class="vn-num">#{{ itemNumber(item) }}</span>
+                  <span v-if="isMultiMode" class="vn-num">#{{ itemNumber(item) }}</span>
                   <span class="vn-sum-old vn-mono" :title="item.old_name">{{ item.old_name }}</span>
                   <span class="vn-sum-arrow" aria-hidden="true">→</span>
                   <span class="vn-sum-new vn-mono" :class="{ 'vn-filename-empty': !effectiveNewName(item) }" :title="effectiveNewName(item)">{{ effectiveNewName(item) || '（未生成）' }}</span>
-                  <span class="vn-open-hint">{{ isMultiMode ? (isDetailOpen(item) ? '收起' : '详情') : '' }}</span>
+                  <span class="vn-open-hint">{{ isDetailOpen(item) ? '收起' : '详情' }}</span>
                 </summary>
 
                 <div class="vn-item-head">
-                  <div class="vn-item-id">
-                    <span class="vn-status-badge" :class="'vn-st-' + itemStatusKey(item)">{{ itemStatusText(item) }}</span>
-                    <span class="vn-item-dir vn-mono" :title="item.path">{{ item.directory || '' }}</span>
-                  </div>
                   <div class="vn-item-actions">
                     <button v-if="item.status === 'unrecognized' && !item._renamed" type="button" class="vn-btn vn-btn-sm" @click="toggleCandidates(item)">
                       {{ candState[item.path] && candState[item.path].open ? '收起候选' : '搜候选' }}
@@ -1866,7 +1903,7 @@ onBeforeUnmount(() => {
                       {{ editState[item.path] && editState[item.path].open ? '收起纠错' : '人工纠错' }}
                     </button>
                     <button
-                      v-if="item.preview_token && !item._renamed"
+                      v-if="item.preview_token && !item._renamed && (hasMultipleActions || item.needs_review)"
                       type="button"
                       class="vn-btn vn-btn-sm vn-btn-primary"
                       :disabled="!canRenameNow(item) || renamingPath === item.path || isJobRunning || batchRenaming"
@@ -1876,26 +1913,13 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
 
-                <div v-if="!isMultiMode" class="vn-name-block">
-                  <div class="vn-name-row">
-                    <span class="vn-name-tag">旧名</span>
-                    <span class="vn-filename vn-mono">{{ item.old_name || '' }}</span>
-                  </div>
-                  <div class="vn-name-arrow" aria-hidden="true">↓</div>
-                  <div class="vn-name-row vn-name-new">
-                    <span class="vn-name-tag">新名</span>
-                    <span class="vn-filename vn-mono" :class="{ 'vn-filename-empty': !effectiveNewName(item) }">{{ effectiveNewName(item) || '—（未生成）' }}</span>
-                  </div>
-                </div>
-
                 <div v-if="item.origin_name && item.origin_name !== item.old_name" class="vn-lineage-note">
-                  <span class="vn-lineage-tag">最初文件名</span>
-                  <span>识别与字段比较仍使用最初文件名：</span>
+                  <span class="vn-lineage-tag">最初</span>
                   <span class="vn-mono vn-lineage-name" :title="item.origin_path">{{ item.origin_name }}</span>
                 </div>
 
                 <div v-if="item.preview_token && !item._renamed" class="vn-manual-name">
-                  <label class="vn-manual-label" :for="'vn-manual-name-' + idx">新文件名 <span>可手动编辑</span></label>
+                  <label class="vn-manual-label" :for="'vn-manual-name-' + idx">新文件名</label>
                   <div class="vn-manual-row">
                     <input
                       :id="'vn-manual-name-' + idx"
@@ -1909,7 +1933,6 @@ onBeforeUnmount(() => {
                     <button type="button" class="vn-btn vn-btn-sm vn-btn-ghost" @click="resetManualName(item)">恢复自动</button>
                   </div>
                   <p v-if="manualNameError(item)" class="vn-manual-error">{{ manualNameError(item) }}</p>
-                  <p v-else-if="item._manual_name !== undefined && effectiveNewName(item) !== item.new_name" class="vn-manual-hint">正在使用手动文件名；确认改名后以它为准。</p>
                 </div>
 
                 <p v-if="item.error || item._renameError" class="vn-banner vn-banner-error">{{ item.error || item._renameError }}</p>
@@ -1923,7 +1946,6 @@ onBeforeUnmount(() => {
                 <div class="vn-tags">
                   <span v-if="item.recognized" class="vn-tag vn-tag-accent">识别 · {{ recognitionLine(item.recognized) }}</span>
                   <span v-else class="vn-tag">未识别</span>
-                  <span v-if="item.recognized && item.recognized.original_language" class="vn-tag">原语种 {{ item.recognized.original_language }}</span>
                   <a
                     v-if="tmdbUrl(item.recognized)"
                     class="vn-tmdb-link"
@@ -1931,18 +1953,16 @@ onBeforeUnmount(() => {
                     target="_blank"
                     rel="noopener noreferrer"
                     title="在新标签页打开 TMDB"
-                  >在 TMDB 查看 ↗</a>
+                  >TMDB ↗</a>
                   <span v-if="item.probe && item.probe.ok === false" class="vn-tag vn-tag-amber">ffprobe 未成功</span>
-                  <span v-if="item.batch_applied" class="vn-tag vn-tag-accent">批次基准已应用</span>
-                  <span v-if="item.batch_applied && batchMappingLabel(item)" class="vn-tag vn-tag-accent">{{ batchMappingLabel(item) }}</span>
-                  <span v-if="item.applied_candidate && !item.batch_applied" class="vn-tag vn-tag-accent">TMDB 人工指定</span>
-                  <span v-if="item.applied_overrides && Object.keys(item.applied_overrides).length && !item.batch_applied" class="vn-tag vn-tag-manual">字段已手动修正</span>
+                  <span v-if="item.batch_applied && (item.batch_source_season !== item.batch_target_season || item.batch_source_episode !== item.batch_target_episode)" class="vn-tag vn-tag-accent">{{ batchMappingLabel(item) }}</span>
+                  <span v-if="item.applied_candidate && !item.batch_applied" class="vn-tag vn-tag-accent">TMDB 已修正</span>
+                  <span v-if="item.applied_overrides && Object.keys(item.applied_overrides).length && !item.batch_applied" class="vn-tag vn-tag-manual">已手动修正</span>
                 </div>
 
                 <div v-if="editState[item.path] && editState[item.path].open" class="vn-correct">
                   <div class="vn-correct-head">
                     <strong>人工纠错</strong>
-                    <span>用 TMDB ID 重新识别，或直接编辑识别字段与原文件名信息（剪辑版本、平台、来源、REMUX、发布修订、制作组）。ffprobe 技术参数保持只读；确认改名后修正随这个文件保存。</span>
                   </div>
 
                   <div class="vn-correct-tmdb">
@@ -1971,41 +1991,41 @@ onBeforeUnmount(() => {
                       class="vn-btn vn-btn-sm vn-btn-primary vn-correct-submit"
                       :disabled="editState[item.path].busy || previewLoading || isJobRunning || batchRenaming"
                       @click="applyTmdbId(item)"
-                    >{{ editState[item.path].busy ? '处理中…' : '按 TMDB ID 重新识别' }}</button>
+                    >{{ editState[item.path].busy ? '处理中…' : '重新识别' }}</button>
                   </div>
 
                   <div class="vn-correct-rule"><span>或手动编辑识别字段与原文件名信息</span></div>
 
                   <div class="vn-edit-grid">
                     <label class="vn-edit-field vn-edit-wide">
-                      <span>标题 title</span>
+                      <span>标题</span>
                       <input v-model="editState[item.path].fields.title" class="vn-input" type="text" autocomplete="off" />
                     </label>
                     <label class="vn-edit-field vn-edit-wide">
-                      <span>原始标题 original_title</span>
+                      <span>原始标题</span>
                       <input v-model="editState[item.path].fields.original_title" class="vn-input" type="text" autocomplete="off" />
                     </label>
                     <label class="vn-edit-field vn-edit-wide">
-                      <span>英文标题 en_title</span>
+                      <span>英文标题</span>
                       <input v-model="editState[item.path].fields.en_title" class="vn-input" type="text" autocomplete="off" />
                     </label>
                     <label class="vn-edit-field">
-                      <span>原语种 original_language</span>
+                      <span>原语种</span>
                       <input v-model="editState[item.path].fields.original_language" class="vn-input" type="text" autocomplete="off" placeholder="zh / en / ja…" />
                     </label>
                     <label class="vn-edit-field">
-                      <span>年份 year</span>
+                      <span>年份</span>
                       <input v-model="editState[item.path].fields.year" class="vn-input" type="text" inputmode="numeric" autocomplete="off" />
                     </label>
                     <label class="vn-edit-field">
-                      <span>类型 type</span>
+                      <span>类型</span>
                       <select v-model="editState[item.path].fields.type" class="vn-input">
                         <option value="电影">电影</option>
                         <option value="电视剧">电视剧</option>
                       </select>
                     </label>
                     <label class="vn-edit-field">
-                      <span>季 season（仅电视剧）</span>
+                      <span>季</span>
                       <input
                         v-model="editState[item.path].fields.season"
                         class="vn-input"
@@ -2016,7 +2036,7 @@ onBeforeUnmount(() => {
                       />
                     </label>
                     <label class="vn-edit-field">
-                      <span>集 episode（仅电视剧）</span>
+                      <span>集</span>
                       <input
                         v-model="editState[item.path].fields.episode"
                         class="vn-input"
@@ -2026,25 +2046,25 @@ onBeforeUnmount(() => {
                         :disabled="editState[item.path].fields.type === '电影'"
                       />
                     </label>
-                    <div class="vn-edit-section-title">原文件名信息（provenance）</div>
+                    <div class="vn-edit-section-title">原文件名信息</div>
                     <label class="vn-edit-field">
-                      <span>剪辑版本 edition</span>
+                      <span>剪辑版本</span>
                       <input v-model="editState[item.path].fields.edition" class="vn-input" type="text" autocomplete="off" placeholder="Director's Cut / Extended / Uncut…" />
                     </label>
                     <label class="vn-edit-field">
-                      <span>平台 web_source</span>
+                      <span>平台</span>
                       <input v-model="editState[item.path].fields.web_source" class="vn-input" type="text" autocomplete="off" placeholder="NF / DSNP / AMZN / TVB…" />
                     </label>
                     <label class="vn-edit-field">
-                      <span>来源 resource_type</span>
+                      <span>来源</span>
                       <input v-model="editState[item.path].fields.resource_type" class="vn-input" type="text" autocomplete="off" placeholder="WEB-DL / BluRay / BDRip / HDTV…" />
                     </label>
                     <label class="vn-edit-field">
-                      <span>发布修订 revision</span>
+                      <span>发布修订</span>
                       <input v-model="editState[item.path].fields.revision" class="vn-input" type="text" autocomplete="off" placeholder="PROPER / REPACK / RERIP…" />
                     </label>
                     <label class="vn-edit-field vn-edit-wide">
-                      <span>制作组 release_group</span>
+                      <span>制作组</span>
                       <input v-model="editState[item.path].fields.release_group" class="vn-input" type="text" autocomplete="off" placeholder="留空则使用 NoGroup" />
                     </label>
                     <label class="vn-edit-check">
@@ -2059,7 +2079,7 @@ onBeforeUnmount(() => {
                       class="vn-btn vn-btn-sm vn-btn-primary"
                       :disabled="editState[item.path].busy || previewLoading || isJobRunning || batchRenaming"
                       @click="applyManualFields(item)"
-                    >{{ editState[item.path].busy ? '重算中…' : '应用字段并重算' }}</button>
+                    >{{ editState[item.path].busy ? '重算中…' : '应用并重算' }}</button>
                     <button type="button" class="vn-btn vn-btn-sm" :disabled="editState[item.path].busy" @click="resetEditForm(item)">重置表单</button>
                     <button
                       type="button"
@@ -2067,10 +2087,10 @@ onBeforeUnmount(() => {
                       :disabled="editState[item.path].busy || previewLoading || isJobRunning || batchRenaming"
                       title="忽略保存的人工修正，重新按最初文件名自动识别"
                       @click="resetAutoRecognition(item)"
-                    >恢复自动识别</button>
+                    >恢复自动</button>
                   </div>
                   <p v-if="editState[item.path].error" class="vn-banner vn-banner-error">{{ editState[item.path].error }}</p>
-                  <p class="vn-correct-hint">人工修改的字段来源会标为「手动修正」；清空是有效的修正（制作组清空后回退为 NoGroup）。重置表单只还原输入框；恢复自动识别才会丢弃已保存的修正。分辨率、视频编码、位深、HDR 特效、帧率、音频编码、声道、Atmos、音轨数由 ffprobe 读取，不提供人工修改。</p>
+                  <p class="vn-correct-hint">技术参数由 ffprobe 读取；确认改名后保存修正。</p>
                 </div>
 
                 <details class="vn-details" open>
@@ -2151,23 +2171,22 @@ onBeforeUnmount(() => {
               </details>
             </div>
 
-            <nav v-if="isMultiMode && filteredItems.length" class="vn-pager" aria-label="预览分页">
+            <nav v-if="isMultiMode && pageCount > 1" class="vn-pager" aria-label="预览分页">
               <button type="button" class="vn-btn vn-btn-sm" :disabled="currentPage <= 1" @click="goDirPage(-1)">上一页</button>
-              <span class="vn-pager-info">第 <strong>{{ currentPage }}</strong> / {{ pageCount }} 页 <span class="vn-muted vn-small">· 匹配 {{ filteredItems.length }} 项，共 {{ previewSummary.total }} 项</span></span>
+              <span class="vn-pager-info">{{ currentPage }} / {{ pageCount }}</span>
               <button type="button" class="vn-btn vn-btn-sm" :disabled="currentPage >= pageCount" @click="goDirPage(1)">下一页</button>
             </nav>
           </template>
         </div>
 
-        <footer v-if="preview && isMultiMode" class="vn-modal-foot">
-          <span class="vn-muted vn-small">已选择文件会逐项生成预览；确认后将依次改名。</span>
+        <footer v-if="preview && actionItems.length" class="vn-modal-foot">
           <span class="vn-grow"></span>
           <button
             type="button"
             class="vn-btn vn-btn-primary"
             :disabled="!readyItems.length || isJobRunning || batchRenaming"
             @click="confirmAllReady"
-          >{{ batchRenaming ? `改名中 ${batchState.done}/${batchState.total}` : `${previewSummary.review ? '确认一致项' : '确认改名全部'}（${readyItems.length}）` }}</button>
+          >{{ batchRenaming ? `改名中 ${batchState.done}/${batchState.total}` : `${previewSummary.review ? '确认一致项' : '确认改名'}（${readyItems.length}）` }}</button>
           <button type="button" class="vn-btn" @click="closeModal">关闭</button>
         </footer>
       </section>
@@ -3989,6 +4008,102 @@ onBeforeUnmount(() => {
   to { transform: rotate(360deg); }
 }
 
+/* --- v0.8：精简预览与文件夹改名 --- */
+.vn-modal { width: min(1040px, calc(100vw - 24px)); }
+.vn-modal-head { padding-bottom: 12px; }
+.vn-modal-body { padding-top: 10px; }
+.vn-modal-title h3 { margin: 0; }
+.vn-folder-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.vn-folder-card {
+  padding: 10px 12px;
+  border: 1px solid var(--vn-line);
+  border-left: 3px solid rgba(124, 77, 255, 0.78);
+  border-radius: 10px;
+  background: rgba(124, 77, 255, 0.065);
+}
+.vn-folder-card.vn-folder-same { border-left-color: rgba(127, 127, 127, 0.5); background: transparent; }
+.vn-folder-card.vn-folder-unrecognized { border-left-color: var(--vn-warn); background: rgba(178, 106, 0, 0.07); }
+.vn-folder-card.vn-folder-error { border-left-color: var(--vn-red); background: rgba(198, 40, 40, 0.06); }
+.vn-folder-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.vn-folder-icon { flex: 0 0 auto; color: var(--vn-accent); }
+.vn-folder-old, .vn-folder-new {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+.vn-folder-old { opacity: 0.62; }
+.vn-folder-new { font-weight: 600; }
+.vn-folder-main .vn-btn { flex: 0 0 auto; height: 30px; padding: 5px 11px; font-size: 12px; }
+.vn-folder-edit { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 8px; }
+.vn-folder-edit label { flex: 0 0 auto; font-size: 12px; opacity: 0.62; white-space: nowrap; }
+.vn-folder-input { flex: 1 1 auto; min-width: 0; height: 34px; padding: 0 10px; font-size: 12.5px; }
+.vn-folder-edit .vn-btn { flex: 0 0 auto; height: 30px; padding: 5px 9px; font-size: 12px; }
+.vn-folder-note { margin: 6px 0 0; color: var(--vn-warn); font-size: 12px; }
+.vn-folder-card .vn-banner { margin: 6px 0 0; }
+
+.vn-batch-compact {
+  margin: 0 0 10px;
+  padding: 12px 14px;
+  border: 1px solid rgba(124, 77, 255, 0.32);
+  border-radius: 12px;
+  background: rgba(124, 77, 255, 0.07);
+  background-image: none;
+}
+.vn-batch-compact .vn-batch-head { align-items: center; margin-bottom: 8px; }
+.vn-batch-compact .vn-batch-head strong { color: var(--vn-accent); font-size: 13px; letter-spacing: 0.01em; }
+.vn-batch-grid { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 10px; }
+.vn-batch-grid .vn-edit-field { flex: 1 1 140px; min-width: 110px; }
+.vn-batch-grid .vn-edit-field > span { margin-bottom: 0; font-size: 11.5px; opacity: 0.62; }
+.vn-batch-grid .vn-input { height: 34px; padding: 0 10px; font-size: 12.5px; }
+.vn-batch-grid .vn-batch-baseline { flex: 2 1 240px; }
+.vn-batch-grid .vn-batch-tmdb-id { flex: 0 1 150px; }
+.vn-batch-grid .vn-batch-load { flex: 0 0 auto; height: 34px; padding: 0 14px; }
+.vn-batch-grid .vn-batch-group { flex: 1.5 1 210px; }
+.vn-batch-grid .vn-batch-group-season { flex: 1.2 1 190px; }
+.vn-batch-grid .vn-batch-season { flex: 1 1 170px; }
+.vn-batch-grid .vn-batch-season-output { flex: 0 1 110px; }
+.vn-batch-compact .vn-batch-series { margin: 6px 0 0; font-size: 12px; opacity: 0.72; }
+.vn-batch-compact .vn-batch-series strong { font-size: 12.5px; }
+.vn-batch-shared-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 8px 10px;
+  margin-top: 10px;
+}
+.vn-batch-shared-grid .vn-edit-field > span { margin-bottom: 0; font-size: 11.5px; opacity: 0.62; }
+.vn-batch-shared-grid .vn-input { height: 34px; padding: 0 10px; font-size: 12.5px; }
+.vn-batch-shared-grid .vn-edit-check { height: 34px; white-space: nowrap; }
+.vn-batch-compact .vn-batch-actions { margin-top: 10px; padding-top: 0; border-top: 0; }
+.vn-batch-compact .vn-batch-actions .vn-btn { height: 32px; padding: 0 15px; }
+.vn-batch-compact .vn-batch-warning { margin: 8px 0 0; padding: 6px 9px; font-size: 12px; }
+.vn-batch-compact .vn-batch-conflict { margin-top: 8px; padding: 8px 10px; }
+.vn-batch-compact .vn-batch-conflict strong { display: block; margin-bottom: 6px; font-size: 12px; }
+.vn-batch-compact .vn-batch-conflict-actions { gap: 6px; }
+
+.vn-preview-tools { margin: 0 0 8px; padding: 8px 10px; border-radius: 10px; }
+.vn-preview-tools-row { gap: 8px; }
+.vn-preview-search { flex: 1 1 auto; min-width: 0; height: 32px; padding: 0 11px; font-size: 12.5px; }
+.vn-preview-tools .vn-filter-row { margin-top: 7px; gap: 5px; }
+.vn-preview-tools .vn-filter-btn { padding: 3px 9px; font-size: 12px; }
+.vn-item { padding: 11px 14px; }
+.vn-item-head { justify-content: flex-end; margin-bottom: 6px; }
+.vn-item-actions { gap: 6px; }
+.vn-item-actions .vn-btn { height: 30px; padding: 5px 11px; font-size: 12px; }
+.vn-manual-name { margin: 4px 0 8px; }
+.vn-manual-label { flex: 0 0 auto; margin: 0; white-space: nowrap; font-size: 12px; opacity: 0.64; }
+.vn-manual-row { flex: 1 1 auto; min-width: 0; gap: 6px; }
+.vn-manual-input { flex: 1 1 auto; min-width: 0; height: 34px; padding: 0 10px; font-size: 12.5px; }
+.vn-manual-row .vn-btn { height: 30px; padding: 5px 9px; font-size: 12px; }
+.vn-item .vn-tags { gap: 6px; margin-top: 8px; }
+.vn-item .vn-tag { font-size: 11.5px; }
+.vn-item .vn-correct-head span { display: none; }
+.vn-item .vn-correct-hint { margin-top: 6px; font-size: 11.5px; opacity: 0.6; }
+.vn-modal-foot { padding-top: 10px; padding-bottom: 10px; }
+
 @media (max-width: 760px) {
   .vn-browser-card { padding: 12px; }
   .vn-col-size, .vn-col-time { display: none; }
@@ -4004,6 +4119,7 @@ onBeforeUnmount(() => {
   .vn-batch-shared .vn-edit-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vn-batch-baseline, .vn-batch-group, .vn-batch-group-season, .vn-batch-season { flex-basis: 100%; }
   .vn-batch-season-output, .vn-batch-tmdb-id { flex: 1 1 120px; }
+  .vn-batch-shared-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vn-file-manager { height: calc(100vh - 160px); }
   .vn-fm-columns,
   .vn-fm-row { grid-template-columns: minmax(0, 1fr) 2.75rem; gap: 0.375rem; padding-inline: 0.5rem; }
