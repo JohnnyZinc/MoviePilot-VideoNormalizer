@@ -4,10 +4,10 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v1.1.0 操作指南
+## v1.1.1 操作指南
 
 1. 点击文件夹名进入目录，点击行尾「预览」处理单项，或勾选多项后点「预览改名」。Shift 可连续勾选。「预览当前目录」会递归扫描当前目录。
-2. 对照新旧名称。连续剧中仅季集号不同的目标名会合并显示示例，可点「显示全名」。打开「待处理」核对异常，只有明确确认才会改名。
+2. 对照新旧名称。EAC3 在文件和目录名中写作 DDP，字段明细保留 ffprobe 实测值。连续剧中仅季集号不同的目标名会合并显示示例，可点「显示全名」。打开「待处理」核对异常，只有明确确认才会改名。
 3. 点击「整批指定剧集 / TMDB」搜索剧名或输入电视剧 ID，选择目标季。多文件默认保留各集集号，单文件可以指定目标集。更新整批预览会替换单项修改，建议先整批再逐项。单项纠错会重新计算已预览的文件夹名，保留手填名称。单独选文件不会改其父目录。
 4. 底部确认只提交当前筛选中已勾选的可改名文件，跨所有分页。筛选期间不改文件夹。清除筛选会恢复原先的勾选范围。改父目录会影响所有子项路径。
 5. 改名记录默认按操作分组。撤销会恢复到最初名称，遇到冲突停止，已撤销部分保留。旧记录无批次标识，按单条显示。
@@ -144,7 +144,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 ```text
 plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/provenance.py + dist/assets
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
-tests/v3/videonormalizer/     # 231 个测试
+tests/v3/videonormalizer/     # 235 个测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=1.1.0）
+package.v3.json               # V3 插件市场索引（version=1.1.1）
 ```

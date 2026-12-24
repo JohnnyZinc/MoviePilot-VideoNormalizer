@@ -731,3 +731,15 @@ def test_folder_name_for_items_by_type_and_seasons():
     cross = naming.build_folder_name_for_items([ep1, s02e01])
     assert cross["name"] == "爱情公寓.iPartment.2009.2160p.WEB-DL.H265.AAC-LeagueWEB"
     assert cross["cross_season"] is True
+
+
+@pytest.mark.parametrize("codec, label", [("EAC3", "DDP"), ("e-ac-3", "DDP"), ("AC3", "AC3"), ("AAC", "AAC")])
+def test_release_audio_label_preserves_probe(codec, label):
+    probe = {"audio_codec": codec, "audio_channels": "5.1", "atmos": True}
+    media = {"title": "测试", "type": "电视剧", "season": 4, "episode": 8}
+    preview = naming.build_preview(media, probe, {}, "sample.mkv")
+    name = preview["filename"]
+    folder = naming.build_folder_name_from_file(name, "电视剧")
+    assert f".{label}.5.1.Atmos" in name and f".{label}.5.1.Atmos" in folder
+    assert next(f["value"] for f in preview["fields"] if f["key"] == "audio_codec") == label
+    assert probe["audio_codec"] == codec

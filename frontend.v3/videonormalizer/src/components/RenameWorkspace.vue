@@ -1341,6 +1341,17 @@ const example = computed(() => {
   const most = [...groups.values()].sort((a,b) => b.length - a.length)[0]
   return most?.length >= 3 ? most[0] : null
 })
+function exampleDifference(item) {
+  if (filtering.value || fullNames.value || !example.value || !eligible(item) || isIssue(item) || !episodeKey(item)) return ''
+  const current = pattern(item)
+  const common = pattern(example.value)
+  if (current === common) return ''
+  const fps = /\b\d+fps\b/i
+  const rate = current.match(fps)?.[0]
+  const reference = common.match(fps)?.[0]
+  if (rate && reference && rate !== reference) return '本集 ' + rate + ' · 示例 ' + reference
+  return '命名与示例不同'
+}
 function abbreviated(item) {
   return !filtering.value && example.value && !fullNames.value && !isDetailOpen(item) && !isIssue(item) &&
     eligible(item) && episodeKey(item) && pattern(item) === pattern(example.value)
@@ -1991,7 +2002,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div v-if="example && !filtering" class="vn-example">
-              <span class="vn-names"><small>剧集命名示例</small><strong>{{ effectiveNewName(example) }}</strong></span>
+              <span class="vn-names"><small>剧集命名示例{{ fullNames ? '' : ' · 仅季集号不同的文件已精简显示' }}</small><strong>{{ effectiveNewName(example) }}</strong></span>
               <button type="button" class="vn-btn vn-btn-sm" @click="fullNames = !fullNames">{{ fullNames ? '精简显示' : '显示全名' }}</button>
             </div>
             <label v-if="isMultiMode && selectableFiles.length" class="vn-select-results">
@@ -2014,6 +2025,7 @@ onBeforeUnmount(() => {
                   </span>
                   <span v-else class="vn-names">
                     <small>{{ item.old_name }}</small>
+                    <span v-if="exampleDifference(item)" class="vn-difference">{{ exampleDifference(item) }}</span>
                     <strong>{{ effectiveNewName(item) || '未生成新文件名' }}</strong>
                     <span v-if="item._renameError || item.error || item.needs_review" class="vn-issue">{{ item._renameError || item.error || item.batch_differences?.[0] || '请核对差异后单独确认' }}</span>
                   </span>
@@ -2256,7 +2268,7 @@ onBeforeUnmount(() => {
                       <tbody>
                         <tr v-for="(field, fi) in item.fields" :key="field.key || fi">
                           <td class="vn-field-label">{{ field.label || field.key }}</td>
-                          <td class="vn-field-value vn-mono">{{ showValue(field.value) }}<small v-if="field.key === 'audio_codec' && field.value === 'EAC3'" class="vn-codec-note">Dolby Digital Plus（DDP）</small></td>
+                          <td class="vn-field-value vn-mono">{{ showValue(field.value) }}<small v-if="field.key === 'audio_codec' && field.value === 'DDP'" class="vn-codec-note">Dolby Digital Plus（EAC3）</small></td>
                           <td><span class="vn-source">{{ field.source || '' }}</span></td>
                           <td class="vn-field-candidate vn-mono">{{ field.probe_value || '' }}</td>
                           <td class="vn-field-candidate vn-mono">{{ field.filename_value || '' }}</td>
@@ -4270,6 +4282,7 @@ onBeforeUnmount(() => {
 .vn-modal .vn-review-row .vn-item { flex:1; min-width:0; padding:14px 0; border:none; background:none; border-radius:0 }
 .vn-modal .vn-folder-card { border:0; border-radius:10px; padding:12px; background:var(--vn-soft) }
 .vn-names { display:grid; flex:1; min-width:0; gap:4px; line-height:1.55; overflow-wrap:anywhere; white-space:normal; user-select:text }
+.vn-difference { color:rgb(var(--v-theme-on-surface,33,33,33)); font-size:13px; font-weight:600; background:var(--vn-soft); padding:2px 8px; border-radius:5px; justify-self:start }
 .vn-names small { opacity:.68; font-size:13px }
 .vn-names strong { font-size:14px; font-weight:600 }
 .vn-modal .vn-open-hint { color:var(--vn-accent); opacity:1; font-size:13px }

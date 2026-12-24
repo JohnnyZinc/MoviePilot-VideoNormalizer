@@ -578,7 +578,10 @@ def _compose(
     if fps_text:
         push("fps", "帧率", fps_text, SOURCE_FFPROBE)
 
+    # Keep the probe result intact and use the release label only in generated names.
     audio_codec = clean_segment(pv_probe["audio_codec"])
+    if audio_codec.upper() in {"EAC3", "E-AC-3", "E-AC3", "DDP"}:
+        audio_codec = "DDP"
     if audio_codec:
         push("audio_codec", "音频编码", audio_codec, SOURCE_FFPROBE)
     elif probe_present:
