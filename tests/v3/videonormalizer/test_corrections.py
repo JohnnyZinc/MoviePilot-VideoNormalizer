@@ -280,3 +280,44 @@ def test_batch_shared_provenance_marks_only_filled_fields_as_batch_source():
         assert by_key[key]["source"] == plugin.BATCH_SOURCE
     assert by_key["release_group"]["source"] == "默认值"
     assert by_key["video_codec"]["source"] == "ffprobe"
+
+
+def test_operation_history_undo_folder_before_file(tmp_path):
+    import asyncio
+    import time
+
+    api = plugin.VideoNormalizer()
+    data = {}
+    api.get_data = data.get
+    api.save_data = data.__setitem__
+    folder = tmp_path / "series"
+    folder.mkdir()
+    video = folder / "one.mkv"
+    video.write_bytes(b"test")
+    operation = "a" * 32
+
+    class Request:
+        def __init__(self, **body):
+            self.body = body
+
+        async def json(self):
+            return self.body
+
+    for target, name in [(video, "S01E01.mkv"), (folder, "Season1")]:
+        api._cache()["test"] = dict(path=str(target), old_name=target.name,
+                                    created_at=time.time(), is_folder=target.is_dir())
+        request = Request(path=str(target), new_name=name, preview_token="test", operation_id=operation)
+        response = asyncio.run(api.api_rename(request))
+        assert response["success"], response
+
+    records = api._load_history()
+    assert len(records) == 2
+    assert all(r["operation_id"] == operation for r in records)
+    assert Path(records[1]["new_path"]).read_bytes() == b"test"
+    stale = Request(id=records[0]["id"], operation_id="b" * 32)
+    assert not asyncio.run(api.api_rollback(stale))["success"]
+    for record in records:
+        request = Request(id=record["id"], operation_id=operation)
+        response = asyncio.run(api.api_rollback(request))
+        assert response["success"], response
+    assert video.read_bytes() == b"test"

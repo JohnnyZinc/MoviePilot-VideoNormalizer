@@ -58,7 +58,7 @@ function refreshRename() {
               role="tab"
               :aria-selected="tab === 'rename'"
               @click="selectTab('rename')"
-            >文件管理</button>
+            >文件浏览</button>
             <button
               type="button"
               class="vn-tab"
@@ -86,6 +86,7 @@ function refreshRename() {
         :api="props.api"
         :plugin-id="props.pluginId"
         @changed="onChanged"
+        @history="selectTab('history')"
       />
       <!-- 每次进入记录页都重新拉取，改名后立刻能看到最新记录。 -->
       <HistoryWorkspace

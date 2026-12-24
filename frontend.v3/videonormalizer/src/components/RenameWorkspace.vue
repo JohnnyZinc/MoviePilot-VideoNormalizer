@@ -1,12 +1,13 @@
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import PreviewHeading from './PreviewHeading.vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { createClient, errText, formatSize } from '../api.js'
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
   pluginId: { type: String, default: 'VideoNormalizer' },
 })
-const emit = defineEmits(['changed'])
+const emit = defineEmits(['changed', 'history'])
 const toast = inject('moviepilot:toast', null)
 const client = computed(() => createClient(props.api, props.pluginId))
 
@@ -38,7 +39,7 @@ const browseError = ref('')
 const search = ref('')
 const jumpPath = ref('')
 const selected = ref([])
-const selectMode = ref(false)
+
 const ignoreCase = ref(true)
 const sortKey = ref('name')
 const sortOrder = ref('asc')
@@ -48,7 +49,7 @@ const treeChildren = reactive({})
 const treeExpanded = reactive(new Set())
 const treeLoading = reactive({})
 const pathEditing = ref(false)
-const rowMenu = reactive({ open: false, entry: null, left: 0, top: 0 })
+
 let lastSelectedIndex = -1
 
 const FILE_ICONS = {
@@ -241,20 +242,21 @@ async function loadDirectory(target) {
   if (browsing.value) return
   browsing.value = true
   browseError.value = ''
-  closeRowMenu()
+
   pathEditing.value = false
   displayLimit.value = 200
   lastSelectedIndex = -1
   try {
     const data = await client.value.get('browse', target ? { path: target } : undefined)
     currentPath.value = (data && data.path) || target || '/'
+    try { sessionStorage.setItem('vn.lastDirectory', currentPath.value) } catch {}
     parentPath.value = data && data.parent ? data.parent : null
     entries.value = data && Array.isArray(data.entries) ? data.entries : []
     totalEntries.value = data && data.total !== undefined ? data.total : entries.value.length
     truncated.value = !!(data && data.truncated)
     search.value = ''
     jumpPath.value = currentPath.value
-    const validPaths = new Set(entries.value.filter((e) => e.type === 'file' && e.is_media).map((e) => e.path))
+    const validPaths = new Set(entries.value.filter((e) => e.type === 'dir' || e.is_media).map((e) => e.path))
     selected.value = selected.value.filter((p) => validPaths.has(p))
     if (showTree.value) revealTreePath(currentPath.value)
   } catch (e) {
@@ -338,22 +340,9 @@ function clearSelection() {
   lastSelectedIndex = -1
 }
 
-function toggleSelectMode() {
-  if (selectMode.value) {
-    selectMode.value = false
-    clearSelection()
-  } else {
-    selectMode.value = true
-    lastSelectedIndex = -1
-  }
-}
-
 function handleRowClick(entry, event) {
   if (!entry) return
-  if (selectMode.value && (entry.type === 'dir' || (entry.type === 'file' && entry.is_media))) {
-    toggleSelect(entry, !!(event && event.shiftKey))
-    return
-  }
+
   if (entry.type === 'dir') {
     loadDirectory(entry.path)
     return
@@ -455,37 +444,8 @@ function navigateTreeRoot() {
   loadDirectory('/')
 }
 
-/* ----------------------------- row action menu ----------------------------- */
-function closeRowMenu() {
-  rowMenu.open = false
-  rowMenu.entry = null
-}
+function previewEntry(entry) {
 
-function openRowMenu(entry, event) {
-  if (rowMenu.open && rowMenu.entry && rowMenu.entry.path === entry.path) {
-    closeRowMenu()
-    return
-  }
-  const rect = event.currentTarget.getBoundingClientRect()
-  const menuWidth = 172
-  const menuHeight = 46
-  const padding = 8
-  let left = rect.right - menuWidth
-  left = Math.max(padding, Math.min(left, window.innerWidth - menuWidth - padding))
-  let top = rect.bottom + 4
-  if (top + menuHeight > window.innerHeight - padding) {
-    top = Math.max(padding, rect.top - menuHeight - 4)
-  }
-  Object.assign(rowMenu, { open: true, entry, left, top })
-}
-
-function menuActionDisabled(entry) {
-  return !entry || (entry.type === 'file' && !entry.is_media)
-}
-
-function runRowMenuAction() {
-  const entry = rowMenu.entry
-  closeRowMenu()
   if (!entry) return
   if (entry.type === 'dir') {
     previewDirectoryPath(entry.path)
@@ -496,21 +456,44 @@ function runRowMenuAction() {
 
 function onDocumentKeydown(event) {
   if (event.key === 'Escape') {
-    closeRowMenu()
+    if (modalOpen.value) return closeModal()
     if (pathEditing.value) cancelPathEditing()
   }
 }
 
 onMounted(async () => {
-  document.addEventListener('click', closeRowMenu)
+
   document.addEventListener('keydown', onDocumentKeydown)
-  window.addEventListener('resize', closeRowMenu)
-  window.addEventListener('scroll', closeRowMenu, true)
-  await loadDirectory()
+
+  let saved = ''
+  try { saved = sessionStorage.getItem('vn.lastDirectory') || '' } catch {}
+  await loadDirectory(saved)
+  if (saved && browseError.value) await loadDirectory()
 })
 
 /* ----------------------------- preview / modal ----------------------------- */
 const modalOpen = ref(false)
+let requestVersion = 0
+const dialog = ref(null)
+let opener = null
+function trapFocus(event) {
+  const nodes = [...dialog.value.querySelectorAll('button, input, select, summary, a[href], textarea')]
+    .filter(el => !el.matches(':disabled') && !el.closest('[inert]') && el.getClientRects().length)
+  const first = nodes[0]
+  const last = nodes.at(-1)
+  if (!first) return
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+function showHistory() {
+  closeModal()
+  if (!modalOpen.value) emit('history')
+}
 const preview = ref(null)
 const previewLoading = ref(false)
 const previewError = ref('')
@@ -601,19 +584,27 @@ function scheduleJobPoll(jobId, delay = 800) {
 
 async function beginPreview(requestFactory, label, fresh = true) {
   stopJobPolling()
+  const version = ++requestVersion
+  opener = document.activeElement
   modalOpen.value = true
+  nextTick(() => dialog.value?.querySelector('.vn-modal-close')?.focus())
   lockBodyScroll()
   previewLoading.value = true
   previewError.value = ''
   preview.value = null
   previewLabel.value = label || ''
   if (fresh) {
+    fullNames.value = false
+    excluded.clear()
+    batchOpen.value = false
+    result.value = ''
     renamedAny.value = false
     clearCandidateStates()
   }
   resetDirView()
   try {
     const data = await requestFactory()
+    if (version !== requestVersion) return
     clearEditStates()
     preview.value = data || {}
     syncBatchDefaults()
@@ -622,10 +613,11 @@ async function beginPreview(requestFactory, label, fresh = true) {
       scheduleJobPoll(data.job_id)
     }
   } catch (e) {
+    if (version !== requestVersion) return
     previewError.value = errText(e)
     notify('error', '预览失败：' + previewError.value)
   } finally {
-    previewLoading.value = false
+    if (version === requestVersion) previewLoading.value = false
   }
 }
 
@@ -642,7 +634,32 @@ async function reviseItem(item, options = {}) {
     body.overrides = { ...options.overrides }
   }
   if (options.reset_correction) body.reset_correction = true
-  return beginPreview(() => client.value.post('preview', body), item.path, false)
+  // Preserve sibling edits and selections during a single correction.
+  correcting.value = true
+  try {
+    const data = await client.value.post('preview', body)
+    const revised = data?.items?.find(x => x.path === item.path)
+    if (!revised) throw new Error(data?.error || '未返回该文件的识别结果')
+    const index = mediaItems.value.indexOf(item)
+    if (index < 0) return
+    if (!hasMultipleActions.value) {
+      preview.value = data
+      syncBatchDefaults()
+    } else {
+      mediaItems.value.splice(index, 1, revised)
+    }
+    result.value = '已更新识别结果。'
+    delete editState[item.path]
+    delete candState[item.path]
+    if (folderItems.value.length) {
+      for (const folder of folderItems.value) excluded.add(folder.path)
+      result.value = '已更新文件。文件夹名称未重新识别，如需同步请核对后勾选。'
+    }
+  } catch (error) {
+    result.value = errText(error)
+  } finally {
+    correcting.value = false
+  }
 }
 
 /* ----------------------------- manual correction ----------------------------- */
@@ -816,6 +833,7 @@ const primaryPreviewRecognition = computed(() => {
 // 面板只由内容类型/任务能力决定，与用户从文件夹还是文件入口触发无关：
 // 电影不显示电视剧套用；电视剧（含单集）与无法判定类型的多项任务显示。
 const showBatchPanel = computed(() => {
+  if (renamedAny.value) return false
   const p = preview.value
   if (!p || p.state !== 'done' || !p.job_id || !mediaItems.value.length) return false
   const type = (primaryPreviewRecognition.value && primaryPreviewRecognition.value.type) || ''
@@ -1022,7 +1040,7 @@ async function applyBatch(confirm = false) {
     Number.isNaN(Number(batch.season)) ||
     Number(batch.season) < 0
   ) {
-    batch.error = '请选择或填写非负整数输出季号'
+    batch.error = '请选择或填写非负整数目标季号'
     return
   }
   if (
@@ -1068,7 +1086,11 @@ async function applyBatch(confirm = false) {
       batch.applied = false
       return
     }
+    clearCandidateStates()
+    clearEditStates()
     preview.value = data || {}
+    batchOpen.value = false
+    result.value = '已更新整批预览，文件尚未改名。'
     batch.applied = true
     batch.appliedInfo = data && data.batch_applied ? data.batch_applied : null
     batch.showConflict = false
@@ -1148,14 +1170,16 @@ function previewCurrentDir() {
 }
 
 function closeModal() {
+  if (batchRenaming.value || batch.busy || renamingPath.value || correcting.value) return
   stopJobPolling()
   unlockBodyScroll()
+  requestVersion++
   modalOpen.value = false
+  nextTick(() => opener?.focus?.({ preventScroll: true }))
   preview.value = null
   previewError.value = ''
   if (renamedAny.value) {
-    selected.value = []
-    selectMode.value = false
+    clearSelection()
     renamedAny.value = false
     if (currentPath.value) loadDirectory(currentPath.value)
   }
@@ -1219,6 +1243,7 @@ const filteredItems = computed(() => {
   if (!isMultiMode.value) return items
   const q = dirView.query.trim().toLowerCase()
   return items.filter((it) => {
+    if (dirView.status === 'issues' && !isIssue(it)) return false
     if (dirView.status === 'ready' && (!canRenameNow(it) || it.needs_review)) return false
     if (dirView.status === 'review' && (!canRenameNow(it) || !it.needs_review)) return false
     if (dirView.status === 'same' && (it.status !== 'same' || canRenameNow(it))) return false
@@ -1237,12 +1262,51 @@ const displayedItems = computed(() => {
   const start = (currentPage.value - 1) * dirView.pageSize
   return filteredItems.value.slice(start, start + dirView.pageSize)
 })
-const readyItems = computed(() => {
-  const files = mediaItems.value.filter((x) => canRenameNow(x) && !x.needs_review)
-  const folders = folderItems.value.filter((x) => canRenameNow(x) && !x.needs_review)
-  // 文件夹必须最后改：先改内部文件，父目录移动后再改父目录。
-  return [...files, ...folders]
+// Only elide identical portions of names. Mixed encodes and exceptions stay explicit.
+const fullNames = ref(false)
+function episodeKey(item) {
+  return effectiveNewName(item).match(/\bS\d+E\d+\b/i)?.[0] || ''
+}
+function pattern(item) {
+  return effectiveNewName(item).replace(episodeKey(item), '{季集}')
+}
+const example = computed(() => {
+  const groups = new Map()
+  for (const item of mediaItems.value) {
+    if (!episodeKey(item) || !eligible(item) || isIssue(item)) continue
+    const key = pattern(item)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(item)
+  }
+  const most = [...groups.values()].sort((a,b) => b.length - a.length)[0]
+  return most?.length >= 3 ? most[0] : null
 })
+function abbreviated(item) {
+  return !filtering.value && example.value && !fullNames.value && !isDetailOpen(item) && !isIssue(item) &&
+    eligible(item) && episodeKey(item) && pattern(item) === pattern(example.value)
+}
+const excluded = reactive(new Set())
+const batchOpen = ref(false)
+const correcting = ref(false)
+const result = ref('')
+const filtering = computed(() => !!dirView.query.trim() || dirView.status !== 'all')
+const eligible = item => canRenameNow(item) && !item.needs_review
+const selectableFiles = computed(() => filteredItems.value.filter(eligible))
+const chosen = item => eligible(item) && !excluded.has(item.path)
+const chosenFiles = computed(() => selectableFiles.value.filter(chosen))
+const chosenFolders = computed(() => filtering.value ? [] : folderItems.value.filter(chosen))
+const readyItems = computed(() => [
+  ...chosenFiles.value,
+  ...chosenFolders.value.slice().sort((a,b) => b.path.length - a.path.length),
+])
+function choose(item, checked) {
+  if (checked) excluded.delete(item.path)
+  else excluded.add(item.path)
+}
+const issues = computed(() => mediaItems.value.filter(isIssue))
+function isIssue(item) {
+  return !item._renamed && (item.needs_review || item._renameError || ['error','unrecognized'].includes(item.status))
+}
 
 function itemNumber(item) {
   const arr = (preview.value && preview.value.items) || []
@@ -1335,18 +1399,22 @@ async function confirmRename(item, opts = {}) {
     const requestedName = String(effectiveNewName(item) || '').trim()
     const data = await client.value.post('rename', {
       path: item.path,
+      operation_id: opts.operationId,
       preview_token: item.preview_token,
       new_name: requestedName,
     })
     const actualName = (data && data.new_name) || requestedName
     const actualPath = (data && data.new_path) || ''
     if (item.is_folder && actualPath) {
+      if (currentPath.value === item.path) currentPath.value = actualPath
       const oldPrefix = String(item.path || '').replace(/\/+$/, '') + '/'
       const newPrefix = String(actualPath).replace(/\/+$/, '') + '/'
       for (const other of actionItems.value) {
         if (other === item || other._renamed) continue
         if (typeof other.path === 'string' && other.path.startsWith(oldPrefix)) {
+          const skipped = excluded.delete(other.path)
           other.path = newPrefix + other.path.slice(oldPrefix.length)
+          if (skipped) excluded.add(other.path)
           if (typeof other.directory === 'string' && other.directory.startsWith(oldPrefix.replace(/\/$/, ''))) {
             other.directory = other.directory === oldPrefix.replace(/\/$/, '')
               ? String(actualPath)
@@ -1368,6 +1436,7 @@ async function confirmRename(item, opts = {}) {
     delete item._renameError
     renamedAny.value = true
     if (!silent) {
+      result.value = '已改名 1 项，可在改名记录中撤销。'
       notify('success', `已改名：${actualName}`)
       emit('changed')
     }
@@ -1388,17 +1457,19 @@ async function confirmAllReady() {
   const items = readyItems.value.slice()
   if (!items.length) return
   batchRenaming.value = true
+  const operationId = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8,'0')).join('')
   batchState.done = 0
   batchState.total = items.length
   let success = 0
   let failed = 0
   try {
     for (const item of items) {
-      const ok = await confirmRename(item, { silent: true })
+      const ok = await confirmRename(item, { silent: true, operationId })
       if (ok) success += 1
       else failed += 1
       batchState.done += 1
     }
+    result.value = failed ? '已改名 ' + success + ' 项，失败 ' + failed + ' 项，请展开查看原因。' : '已改名 ' + success + ' 项，可在改名记录中撤销。'
     if (success) {
       notify(failed ? 'warning' : 'success', failed
         ? `改名完成：成功 ${success} 项，失败 ${failed} 项`
@@ -1426,10 +1497,9 @@ defineExpose({
 })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('click', closeRowMenu)
+
   document.removeEventListener('keydown', onDocumentKeydown)
-  window.removeEventListener('resize', closeRowMenu)
-  window.removeEventListener('scroll', closeRowMenu, true)
+
   stopJobPolling()
   unlockBodyScroll()
   if (flashTimer) clearTimeout(flashTimer)
@@ -1443,7 +1513,6 @@ onBeforeUnmount(() => {
       <button type="button" class="vn-flash-close" aria-label="关闭提示" @click="flash = null">×</button>
     </div>
 
-    <!-- 文件管理：复刻 MoviePilot FileManager 的工具栏、目录树、选择模式与行菜单 -->
     <section class="vn-file-manager">
       <div class="vn-fm-browser-toolbar">
         <nav class="vn-fm-crumbs" aria-label="当前目录">
@@ -1520,26 +1589,17 @@ onBeforeUnmount(() => {
           title="忽略大小写"
           @click="ignoreCase = !ignoreCase; lastSelectedIndex = -1"
         ><v-icon icon="mdi-format-letter-case" size="20" /></button>
-        <button
-          type="button"
-          class="vn-fm-outline-btn vn-fm-select-btn"
-          :class="{ 'is-active': selectMode }"
-          :aria-pressed="selectMode"
-          aria-label="多选"
-          @click="toggleSelectMode"
-        >
-          <v-icon :icon="selectMode ? 'mdi-selection-remove' : 'mdi-select'" size="18" />
-          <span>{{ selectMode ? '完成选择' : '选择' }}</span>
-        </button>
+        <button type="button" class="vn-fm-outline-btn" :disabled="browsing || !currentPath" @click="previewCurrentDir">预览当前目录</button>
       </div>
 
-      <div v-if="selectMode" class="vn-fm-selection-bar">
-        <button type="button" class="vn-fm-text-btn" @click="toggleSelectAll">{{ allVisibleSelected ? '取消全选' : '全选' }}</button>
+      <div v-if="selectionCount" class="vn-fm-selection-bar">
+        <button type="button" class="vn-fm-text-btn" @click="clearSelection">取消选择</button>
+
         <span class="vn-fm-selected-count num">已选 {{ selectionCount }} 项</span>
         <div class="vn-fm-selection-actions">
           <button type="button" class="vn-fm-outline-btn vn-fm-batch-btn" :disabled="!selected.length" @click="previewSelected">
             <v-icon icon="mdi-rename-box" size="18" />
-            <span>规范命名</span>
+            <span>预览改名</span>
           </button>
         </div>
       </div>
@@ -1571,9 +1631,12 @@ onBeforeUnmount(() => {
 
         <div class="vn-fm-list">
           <div class="vn-fm-columns" role="row">
+            <div class="vn-list-header">
+              <input type="checkbox" class="vn-fm-check" aria-label="全选已显示项目" :checked="allVisibleSelected" :indeterminate="!allVisibleSelected && selectableEntries.some(e => selected.includes(e.path))" :disabled="!selectableEntries.length" @change="toggleSelectAll" />
             <button type="button" class="vn-fm-sort" :class="{ 'is-active': sortKey === 'name' }" :aria-sort="sortKey === 'name' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'" @click="toggleSort('name')">
               <span>文件名</span><v-icon :icon="sortIcon('name')" size="14" class="vn-fm-sort-icon" />
             </button>
+            </div>
             <button type="button" class="vn-fm-sort" :class="{ 'is-active': sortKey === 'size' }" :aria-sort="sortKey === 'size' ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'" @click="toggleSort('size')">
               <span>大小</span><v-icon :icon="sortIcon('size')" size="14" class="vn-fm-sort-icon" />
             </button>
@@ -1599,22 +1662,22 @@ onBeforeUnmount(() => {
                   v-for="(entry, idx) in displayedEntries"
                   :key="entry.path"
                   class="vn-fm-row"
-                  :class="{ 'is-active': selected.includes(entry.path), 'is-selectable': selectMode && (entry.type === 'dir' || entry.is_media) }"
+                  :class="{ 'is-active': selected.includes(entry.path) }"
                   role="listitem"
                   tabindex="0"
                   @click="handleRowClick(entry, $event)"
-                  @keydown.enter.prevent="handleRowClick(entry, $event)"
+                  @keydown.enter.self.prevent="handleRowClick(entry, $event)"
                 >
                   <div class="vn-fm-name">
-                    <span v-if="selectMode" class="vn-fm-check-wrap" @click.stop>
+                    <span class="vn-fm-check-wrap" @click.stop>
                       <input
                         v-if="entry.type === 'dir' || entry.is_media"
                         type="checkbox"
                         class="vn-fm-check"
                         :checked="selected.includes(entry.path)"
                         :aria-label="'选择 ' + entry.name"
-                        @click.stop
-                        @change="toggleSelect(entry)"
+                        @click.stop="toggleSelect(entry, $event.shiftKey)"
+
                       />
                     </span>
                     <v-icon
@@ -1628,13 +1691,9 @@ onBeforeUnmount(() => {
                   <span class="vn-fm-size num">{{ fileSizeText(entry) }}</span>
                   <span class="vn-fm-time num">{{ formatTime(entry.mtime) }}</span>
                   <span class="vn-fm-row-actions" @click.stop>
-                    <button
-                      type="button"
-                      class="vn-fm-menu-btn"
-                      :aria-label="'操作 ' + entry.name"
-                      :title="'规范命名 ' + entry.name"
-                      @click.stop="openRowMenu(entry, $event)"
-                    ><v-icon icon="mdi-dots-horizontal" size="22" /></button>
+                    <button v-if="entry.type === 'dir' || entry.is_media" type="button" class="vn-fm-menu-btn"
+                      :aria-label="'预览 ' + entry.name" @click.stop="previewEntry(entry)">预览</button>
+
                   </span>
                 </div>
               </template>
@@ -1650,40 +1709,19 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <Teleport to=".v-application">
-      <div
-        v-if="rowMenu.open"
-        class="vn-fm-menu"
-        :style="{ left: rowMenu.left + 'px', top: rowMenu.top + 'px' }"
-        role="menu"
-        @click.stop
-      >
-        <button
-          type="button"
-          class="vn-fm-menu-item"
-          role="menuitem"
-          :disabled="menuActionDisabled(rowMenu.entry)"
-          @click="runRowMenuAction"
-        >
-          <v-icon icon="mdi-rename-box" size="20" />
-          <span>规范命名</span>
-        </button>
-      </div>
-    </Teleport>
-
     <!-- 预览弹窗：移到 body 下，position:fixed 才是相对浏览器窗口而不是被页面滚动/transform 的祖先影响 -->
     <Teleport to=".v-application">
     <div v-if="modalOpen" class="vn-modal-mask" role="presentation" @click.self="closeModal">
-      <section class="vn-modal" role="dialog" aria-modal="true" aria-label="规范命名预览">
+      <section ref="dialog" @keydown.tab="trapFocus" class="vn-modal" :class="{ compact: !isMultiMode }" role="dialog" aria-modal="true" aria-label="规范命名预览">
         <header class="vn-modal-head">
           <div class="vn-modal-title">
-            <h3>规范命名</h3>
+            <h3>改名预览</h3>
             <span v-if="previewLabel" class="vn-modal-source vn-mono" :title="previewLabel">{{ previewLabel }}</span>
           </div>
           <button type="button" class="vn-icon-btn vn-modal-close" aria-label="关闭预览" @click="closeModal">✕</button>
         </header>
 
-        <div class="vn-modal-body">
+        <div class="vn-modal-body" :inert="batch.busy || batchRenaming || correcting || !!renamingPath || isJobRunning">
           <div v-if="previewLoading" class="vn-empty">正在识别并调用 ffprobe…</div>
           <div v-if="previewError" class="vn-error">{{ previewError }}</div>
 
@@ -1699,15 +1737,16 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="preview.state === 'error'" class="vn-error">{{ preview.error || '预览任务失败' }}</div>
 
-            <section v-if="showBatchPanel" class="vn-batch-panel vn-batch-compact" aria-label="电视剧套用">
-              <div class="vn-batch-head">
-                <strong>电视剧套用</strong>
-                <span v-if="batch.applied" class="vn-tag vn-tag-accent">已应用</span>
-              </div>
+            <PreviewHeading v-if="!isJobRunning && mediaItems.length" :items="mediaItems" :fallback="primaryPreviewRecognition">
+              <button v-if="showBatchPanel" type="button" class="vn-btn vn-btn-sm" :aria-expanded="batchOpen" @click="batchOpen = !batchOpen">{{ batchOpen ? '收起编辑' : '批量编辑' }}</button>
+            </PreviewHeading>
+            <p v-if="batchConflictText && !batchOpen && !batch.applied" class="vn-batch-warning">{{ batchConflictText }}</p>
+            <section v-if="showBatchPanel && batchOpen" class="vn-batch-panel vn-batch-compact" aria-label="批量编辑">
 
+              <p class="vn-small">更新会重新生成整批预览，包含未勾选的文件，并替换单项编辑。</p>
               <div class="vn-batch-grid">
                 <label v-if="mediaItems.length > 1" class="vn-edit-field vn-batch-baseline">
-                  <span>基准集</span>
+                  <span>参考剧集</span>
                   <select v-model="batch.baselinePath" class="vn-input" :disabled="batch.busy || batch.loadingOptions" @change="onBaselineChange">
                     <option v-for="(bi, bii) in mediaItems" :key="bi.path || bii" :value="bi.path">#{{ bii + 1 }} {{ bi.old_name }}</option>
                   </select>
@@ -1755,13 +1794,13 @@ onBeforeUnmount(() => {
                   </select>
                 </label>
                 <label v-if="batch.options && !batch.episodeGroupId" class="vn-edit-field vn-batch-season">
-                  <span>输出季</span>
+                  <span>目标季</span>
                   <select v-model.number="batch.season" class="vn-input" :disabled="batch.loadingOptions || batch.busy" @change="onBatchInput">
                     <option v-for="s in batch.options.seasons || []" :key="s.season_number" :value="s.season_number">第{{ s.season_number }}季{{ s.name ? ' · ' + s.name : '' }} · {{ s.episode_count }} 集</option>
                   </select>
                 </label>
                 <label v-else class="vn-edit-field vn-batch-season-output">
-                  <span>输出季</span>
+                  <span>目标季</span>
                   <input v-model.number="batch.season" class="vn-input" type="number" min="0" step="1" :disabled="batch.loadingOptions || batch.busy" @input="onBatchInput" />
                 </label>
               </div>
@@ -1804,7 +1843,7 @@ onBeforeUnmount(() => {
                   class="vn-btn vn-btn-sm vn-btn-primary"
                   :disabled="batch.busy || batch.loadingOptions || !mediaItems.length"
                   @click="applyBatch(false)"
-                >{{ batch.busy ? '处理中…' : '应用到本批' }}</button>
+                >{{ batch.busy ? '处理中…' : '更新整批预览' }}</button>
               </div>
               <p v-if="batch.error" class="vn-banner vn-banner-error">{{ batch.error }}</p>
               <p
@@ -1821,24 +1860,25 @@ onBeforeUnmount(() => {
               </div>
             </section>
 
-            <div v-if="mediaItems.length > 5" class="vn-preview-tools">
+            <div role="search" v-if="isMultiMode" class="vn-preview-tools">
               <div class="vn-preview-tools-row">
                 <input v-model="dirView.query" class="vn-input vn-preview-search" type="search" placeholder="搜索旧名或新名…" aria-label="搜索预览项" @input="onDirSearch" />
               </div>
               <div class="vn-filter-row">
                 <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'all' }" @click="setDirFilter('all')">全部 {{ dirStatusCounts.all }}</button>
+                <button v-if="issues.length || dirView.status === 'issues'" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'issues' }" @click="setDirFilter('issues')">待处理 {{ issues.length }}</button>
                 <button v-if="dirStatusCounts.ready" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'ready' }" @click="setDirFilter('ready')">可改名 {{ dirStatusCounts.ready }}</button>
-                <button v-if="dirStatusCounts.review" type="button" class="vn-filter-btn vn-filter-review" :class="{ 'vn-filter-on': dirView.status === 'review' }" @click="setDirFilter('review')">需确认差异 {{ dirStatusCounts.review }}</button>
-                <button v-if="dirStatusCounts.unrecognized" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'unrecognized' }" @click="setDirFilter('unrecognized')">未识别 {{ dirStatusCounts.unrecognized }}</button>
+
                 <button v-if="dirStatusCounts.same" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'same' }" @click="setDirFilter('same')">已规范 {{ dirStatusCounts.same }}</button>
-                <button v-if="dirStatusCounts.error" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'error' }" @click="setDirFilter('error')">错误 {{ dirStatusCounts.error }}</button>
+                <button v-if="filtering" type="button" class="vn-filter-btn" @click="dirView.query = ''; setDirFilter('all')">清除筛选</button>
               </div>
             </div>
+            <p v-if="filtering" class="vn-small">只处理筛选结果中勾选的文件，暂停文件夹改名。</p>
 
             <div v-if="!isJobRunning && !actionItems.length" class="vn-empty">没有可预览的项目。</div>
             <div v-else-if="!isJobRunning && isMultiMode && !filteredItems.length" class="vn-empty">没有符合当前搜索或筛选条件的项目。</div>
 
-            <div v-if="folderItems.length" class="vn-folder-list">
+            <div v-if="folderItems.length && !filtering" class="vn-folder-list">
               <div
                 v-for="(folder, fi) in folderItems"
                 :key="folder.path || fi"
@@ -1846,21 +1886,17 @@ onBeforeUnmount(() => {
                 :class="['vn-folder-' + (folder.status || 'error'), { 'vn-item-renamed': folder._renamed }]"
               >
                 <div class="vn-folder-main">
-                  <span class="vn-status-badge" :class="'vn-st-' + itemStatusKey(folder)">{{ itemStatusText(folder) }}</span>
+                  <input type="checkbox" class="vn-pick" :aria-label="'同步改名文件夹 ' + folder.old_name" :checked="chosen(folder)" :disabled="!eligible(folder)" @change="choose(folder, $event.target.checked)" />
                   <v-icon icon="mdi-folder-outline" size="20" class="vn-folder-icon" />
-                  <span class="vn-folder-old vn-mono" :title="folder.old_name">{{ folder.old_name }}</span>
-                  <span class="vn-sum-arrow" aria-hidden="true">→</span>
-                  <span class="vn-folder-new vn-mono" :class="{ 'vn-filename-empty': !effectiveNewName(folder) }" :title="effectiveNewName(folder)">{{ effectiveNewName(folder) || '（未生成）' }}</span>
-                  <span v-if="folder._renamed" class="vn-done-mark">✓ 已改名</span>
-                  <button
-                    v-else-if="folder.preview_token && hasMultipleActions"
-                    type="button"
-                    class="vn-btn vn-btn-sm vn-btn-primary"
-                    :disabled="!canRenameNow(folder) || renamingPath === folder.path || isJobRunning || batchRenaming"
-                    @click="confirmRename(folder)"
-                  >{{ renamingPath === folder.path ? '改名中…' : '确认改名' }}</button>
+                  <span class="vn-names">
+                    <small>文件夹 · {{ folder.old_name }}</small>
+                    <strong>{{ effectiveNewName(folder) || '保留原名' }}</strong>
+                  </span>
+                  <span v-if="folder._renamed">已改名</span>
+                  <button v-else-if="folder.preview_token" type="button" class="vn-btn vn-btn-sm" :aria-expanded="!!folder._editing" @click="folder._editing = !folder._editing">{{ folder._editing ? '收起' : '编辑' }}</button>
                 </div>
-                <div v-if="folder.preview_token && !folder._renamed" class="vn-folder-edit">
+                <div v-if="folder._editing && !folder._renamed" class="vn-folder-edit">
+
                   <label :for="'vn-folder-name-' + fi">文件夹新名</label>
                   <input
                     :id="'vn-folder-name-' + fi"
@@ -1879,43 +1915,82 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <div v-if="example && !filtering" class="vn-example">
+              <span class="vn-names"><small>剧集命名示例</small><strong>{{ effectiveNewName(example) }}</strong></span>
+              <button type="button" class="vn-btn vn-btn-sm" @click="fullNames = !fullNames">{{ fullNames ? '精简显示' : '显示全名' }}</button>
+            </div>
+            <label v-if="isMultiMode && selectableFiles.length" class="vn-select-results">
+              <input type="checkbox" class="vn-pick" :checked="chosenFiles.length === selectableFiles.length" :indeterminate="!!chosenFiles.length && chosenFiles.length < selectableFiles.length" @change="selectableFiles.forEach(it => choose(it, $event.target.checked))" />
+              全选{{ filtering ? '匹配的' : '' }}可改名文件（{{ selectableFiles.length }}，含所有页）
+            </label>
             <div class="vn-item-list">
+              <div v-for="(item, idx) in displayedItems" :key="item.path || idx" class="vn-review-row">
+              <input v-if="hasMultipleActions" type="checkbox" class="vn-pick" :aria-label="'改名 ' + item.old_name" :checked="chosen(item)" :disabled="!eligible(item)" @change="choose(item, $event.target.checked)" />
               <details
-                v-for="(item, idx) in displayedItems"
-                :key="item.path || idx"
+
                 class="vn-item"
                 :class="['vn-item-' + (item.status || 'error'), { 'vn-item-renamed': item._renamed, 'vn-dir-item': isMultiMode }]"
                 :open="isDetailOpen(item)"
                 @toggle="onItemToggle(item, $event)"
               >
                 <summary class="vn-item-summary">
-                  <span class="vn-status-badge" :class="'vn-st-' + itemStatusKey(item)">{{ itemStatusText(item) }}</span>
-                  <span v-if="isMultiMode" class="vn-num">#{{ itemNumber(item) }}</span>
-                  <span class="vn-sum-old vn-mono" :title="item.old_name">{{ item.old_name }}</span>
-                  <span class="vn-sum-arrow" aria-hidden="true">→</span>
-                  <span class="vn-sum-new vn-mono" :class="{ 'vn-filename-empty': !effectiveNewName(item) }" :title="effectiveNewName(item)">{{ effectiveNewName(item) || '（未生成）' }}</span>
-                  <span class="vn-open-hint">{{ isDetailOpen(item) ? '收起' : '详情' }}</span>
+                  <span v-if="abbreviated(item)" class="vn-episode" :title="effectiveNewName(item)">
+                    <strong>{{ episodeKey(item) }}</strong><span>{{ item.old_name }}</span>
+                  </span>
+                  <span v-else class="vn-names">
+                    <small>{{ item.old_name }}</small>
+                    <strong>{{ effectiveNewName(item) || '未生成新文件名' }}</strong>
+                    <span v-if="item._renameError || item.error || item.needs_review" class="vn-issue">{{ item._renameError || item.error || item.batch_differences?.[0] || '请核对差异后单独确认' }}</span>
+                  </span>
+                  <span v-if="item._renamed || itemStatusKey(item) !== 'ready'" class="vn-status-badge" :class="'vn-st-' + itemStatusKey(item)">{{ itemStatusText(item) }}</span>
+                  <span class="vn-open-hint">{{ isDetailOpen(item) ? '收起' : isIssue(item) ? '处理' : '编辑' }}</span>
+
                 </summary>
 
                 <div class="vn-item-head">
                   <div class="vn-item-actions">
-                    <button v-if="item.status === 'unrecognized' && !item._renamed" type="button" class="vn-btn vn-btn-sm" @click="toggleCandidates(item)">
-                      {{ candState[item.path] && candState[item.path].open ? '收起候选' : '搜候选' }}
+                    <button v-if="!item._renamed" type="button" class="vn-btn vn-btn-sm" @click="toggleCandidates(item)">
+                      {{ candState[item.path] && candState[item.path].open ? '收起候选' : '搜索作品' }}
                     </button>
                     <button v-if="!item._renamed" type="button" class="vn-btn vn-btn-sm" @click="toggleCorrection(item)">
-                      {{ editState[item.path] && editState[item.path].open ? '收起纠错' : '人工纠错' }}
+                      {{ editState[item.path] && editState[item.path].open ? '收起纠错' : '修改识别' }}
                     </button>
                     <button
-                      v-if="item.preview_token && !item._renamed && (hasMultipleActions || item.needs_review)"
+                      v-if="item.preview_token && !item._renamed && item.needs_review"
                       type="button"
                       class="vn-btn vn-btn-sm vn-btn-primary"
                       :disabled="!canRenameNow(item) || renamingPath === item.path || isJobRunning || batchRenaming"
                       @click="confirmRename(item)"
-                    >{{ renamingPath === item.path ? '改名中…' : '确认改名' }}</button>
+                    >{{ renamingPath === item.path ? '改名中…' : '已核对，仅改此项' }}</button>
                     <span v-if="item._renamed" class="vn-done-mark">✓ 已改名</span>
                   </div>
                 </div>
 
+                <div v-if="candState[item.path] && candState[item.path].open" class="vn-candidates">
+                  <div class="vn-cand-head">
+                    <strong>搜索 TMDB 候选</strong>
+                    <span v-if="candState[item.path].query" class="vn-muted vn-small">查询词：{{ candState[item.path].query }}</span>
+                  </div>
+                  <div class="vn-cand-search">
+                    <input v-model="candState[item.path].query" class="vn-input" type="search" aria-label="搜索作品名称" placeholder="输入片名" @keydown.enter.prevent="!$event.isComposing && searchCandidates(item)" />
+                    <button type="button" class="vn-btn vn-btn-sm" :disabled="candState[item.path].loading" @click="searchCandidates(item)">
+                      {{ candState[item.path].loading ? '搜索中…' : '搜索候选' }}
+                    </button>
+                    <button type="button" class="vn-btn vn-btn-sm vn-btn-ghost" @click="candState[item.path].open = false">收起</button>
+                  </div>
+                  <p v-if="candState[item.path].error" class="vn-banner vn-banner-error">{{ candState[item.path].error }}</p>
+                  <p v-else-if="!candState[item.path].loading && candState[item.path].searched && !candState[item.path].list.length" class="vn-muted vn-pad">没有找到候选，可以换个查询词再试。</p>
+                  <ul v-if="candState[item.path].list.length" class="vn-cand-list">
+                    <li v-for="(c, ci) in candState[item.path].list" :key="candidateKey(c, ci)" class="vn-cand-item">
+                      <div class="vn-cand-main">
+                        <div><strong>{{ c.title || '（无标题）' }}</strong> <span v-if="c.year">({{ c.year }})</span></div>
+                        <div v-if="candidateAlt(c)" class="vn-muted vn-small">{{ candidateAlt(c) }}</div>
+                        <div class="vn-muted vn-small">{{ c.type || '未知类型' }} · {{ c.media_source }} · ID {{ c.media_id }}<template v-if="c.tmdb_id"> · TMDB {{ c.tmdb_id }}</template></div>
+                      </div>
+                      <button type="button" class="vn-btn vn-btn-sm vn-btn-primary" :disabled="previewLoading || isJobRunning || batchRenaming" @click="useCandidate(item, c)">选择此作品</button>
+                    </li>
+                  </ul>
+                </div>
                 <div v-if="item.origin_name && item.origin_name !== item.old_name" class="vn-lineage-note">
                   <span class="vn-lineage-tag">最初</span>
                   <span class="vn-mono vn-lineage-name" :title="item.origin_path">{{ item.origin_name }}</span>
@@ -1965,7 +2040,7 @@ onBeforeUnmount(() => {
 
                 <div v-if="editState[item.path] && editState[item.path].open" class="vn-correct">
                   <div class="vn-correct-head">
-                    <strong>人工纠错</strong>
+                    <strong>修改识别</strong>
                   </div>
 
                   <div class="vn-correct-tmdb">
@@ -2117,7 +2192,7 @@ onBeforeUnmount(() => {
                   <p v-if="!item.fields || !item.fields.length" class="vn-muted vn-pad">没有字段明细。</p>
                 </details>
 
-                <div class="vn-streams">
+                <details class="vn-streams"><summary>音轨与字幕</summary>
                   <template v-if="item.probe && item.probe.ok">
                     <div class="vn-stream-title">音轨 <span class="vn-count">{{ item.probe.audio_count !== undefined && item.probe.audio_count !== null ? item.probe.audio_count : ((item.probe.audio_tracks || []).length) }}</span></div>
                     <ul v-if="item.probe.audio_tracks && item.probe.audio_tracks.length" class="vn-audio-list">
@@ -2144,34 +2219,9 @@ onBeforeUnmount(() => {
                     <p class="vn-hint">探测方式：{{ item.probe.source || '—' }}</p>
                   </template>
                   <p v-else class="vn-muted vn-pad">{{ (item.probe && item.probe.error) || 'ffprobe 未运行或没有返回结果。' }}</p>
-                </div>
-
-                <div v-if="candState[item.path] && candState[item.path].open" class="vn-candidates">
-                  <div class="vn-cand-head">
-                    <strong>搜索 TMDB 候选</strong>
-                    <span v-if="candState[item.path].query" class="vn-muted vn-small">查询词：{{ candState[item.path].query }}</span>
-                  </div>
-                  <div class="vn-cand-search">
-                    <input v-model="candState[item.path].query" class="vn-input" type="text" placeholder="可修改查询词后重新搜索" @keydown.enter.prevent="searchCandidates(item)" />
-                    <button type="button" class="vn-btn vn-btn-sm" :disabled="candState[item.path].loading" @click="searchCandidates(item)">
-                      {{ candState[item.path].loading ? '搜索中…' : '搜索候选' }}
-                    </button>
-                    <button type="button" class="vn-btn vn-btn-sm vn-btn-ghost" @click="candState[item.path].open = false">收起</button>
-                  </div>
-                  <p v-if="candState[item.path].error" class="vn-banner vn-banner-error">{{ candState[item.path].error }}</p>
-                  <p v-else-if="!candState[item.path].loading && candState[item.path].searched && !candState[item.path].list.length" class="vn-muted vn-pad">没有找到候选，可以换个查询词再试。</p>
-                  <ul v-if="candState[item.path].list.length" class="vn-cand-list">
-                    <li v-for="(c, ci) in candState[item.path].list" :key="candidateKey(c, ci)" class="vn-cand-item">
-                      <div class="vn-cand-main">
-                        <div><strong>{{ c.title || '（无标题）' }}</strong> <span v-if="c.year">({{ c.year }})</span></div>
-                        <div v-if="candidateAlt(c)" class="vn-muted vn-small">{{ candidateAlt(c) }}</div>
-                        <div class="vn-muted vn-small">{{ c.type || '未知类型' }} · {{ c.media_source }} · ID {{ c.media_id }}<template v-if="c.tmdb_id"> · TMDB {{ c.tmdb_id }}</template></div>
-                      </div>
-                      <button type="button" class="vn-btn vn-btn-sm vn-btn-primary" :disabled="previewLoading || isJobRunning || batchRenaming" @click="useCandidate(item, c)">用此候选重试</button>
-                    </li>
-                  </ul>
-                </div>
+                </details>
               </details>
+              </div>
             </div>
 
             <nav v-if="isMultiMode && pageCount > 1" class="vn-pager" aria-label="预览分页">
@@ -2183,14 +2233,20 @@ onBeforeUnmount(() => {
         </div>
 
         <footer v-if="preview && actionItems.length" class="vn-modal-foot">
-          <span class="vn-grow"></span>
+          <div class="vn-summary" role="status">
+            <span v-if="result">{{ result }}</span>
+            <strong v-if="!batchRenaming">已选 {{ chosenFiles.length }} 个文件 · {{ chosenFolders.length }} 个文件夹</strong>
+          </div>
+          <button v-if="renamedAny && !batchRenaming" type="button" class="vn-btn" @click="showHistory">查看记录</button>
+          <button type="button" class="vn-btn" :disabled="batchRenaming" @click="closeModal">{{ renamedAny ? '完成' : '取消' }}</button>
           <button
             type="button"
+            v-if="!renamedAny || readyItems.length || batchRenaming"
             class="vn-btn vn-btn-primary"
-            :disabled="!readyItems.length || isJobRunning || batchRenaming"
+            :disabled="!readyItems.length || batchOpen || correcting || batch.busy || !!renamingPath || isJobRunning || batchRenaming"
             @click="confirmAllReady"
-          >{{ batchRenaming ? `改名中 ${batchState.done}/${batchState.total}` : `${previewSummary.review ? '确认一致项' : '确认改名'}（${readyItems.length}）` }}</button>
-          <button type="button" class="vn-btn" @click="closeModal">关闭</button>
+          >{{ batchOpen ? '请先更新预览或收起编辑' : batchRenaming ? '改名中 ' + batchState.done + '/' + batchState.total : '确认改名（' + readyItems.length + '）' }}</button>
+
         </footer>
       </section>
     </div>
@@ -3259,7 +3315,7 @@ onBeforeUnmount(() => {
 }
 .vn-modal-foot .vn-btn { padding: 8px 16px; }
 
-/* --- v0.5：谱系基准 + 人工纠错 + 手动新文件名 --- */
+/* --- v0.5：谱系基准 + 修改识别 + 手动新文件名 --- */
 .vn-tag-manual {
   border-color: rgba(178, 106, 0, 0.45);
   background: rgba(178, 106, 0, 0.12);
@@ -3972,40 +4028,6 @@ onBeforeUnmount(() => {
 .vn-fm-footer-note { color: var(--vn-fm-muted); font-size: var(--mp-text-caption, 12px); }
 .vn-fm-truncated { display: block; margin: 0; padding: 8px; }
 
-.vn-fm-menu {
-  position: fixed;
-  z-index: 5000;
-  min-width: 172px;
-  padding: 4px 0;
-  overflow: hidden;
-  border: 1px solid rgba(var(--v-theme-on-surface, 33, 33, 33), 0.14);
-  border-radius: 8px;
-  background: rgb(var(--v-theme-surface, 255, 255, 255));
-  color: rgb(var(--v-theme-on-surface, 33, 33, 33));
-  box-shadow: 0 5px 18px rgba(0, 0, 0, 0.35);
-  font-size: 13px;
-}
-.vn-fm-menu-item {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 40px;
-  padding: 0 14px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.vn-fm-menu-item:hover:not(:disabled) { background: rgba(var(--v-theme-on-surface, 33, 33, 33), 0.08); }
-.vn-fm-menu-item:disabled { opacity: 0.4; cursor: not-allowed; }
-.vn-fm-menu-item .v-icon { opacity: 0.85; }
-
 .vn-fm-spin { animation: vn-fm-rotate 1s linear infinite; }
 @keyframes vn-fm-rotate {
   to { transform: rotate(360deg); }
@@ -4145,4 +4167,49 @@ onBeforeUnmount(() => {
   .vn-fm-tree { flex-basis: 190px; width: 190px; }
 }
 
+
+.vn-list-header, .vn-select-results, .vn-review-row { display:flex; align-items:center; gap:12px }
+.vn-list-header { padding-inline-start:2px }
+.vn-fm-row .vn-fm-menu-btn { color:var(--vn-fm-primary); border-radius:8px; font-size:14px }
+.vn-fm-selection-actions .vn-fm-batch-btn:not(:disabled) { color:white; background:var(--vn-fm-primary) }
+.vn-modal.compact { width:min(760px, 97vw) }
+.vn-modal .vn-preview-tools { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:0; background:none; border:none; margin-bottom:14px }
+.vn-preview-tools .vn-filter-row { margin:0 }
+.vn-preview-tools-row { min-width:0 }
+.vn-modal .vn-pick { width:17px; height:17px; flex:none; accent-color:var(--vn-accent); cursor:pointer }
+.vn-select-results { font-size:13px; padding:10px 0; cursor:pointer }
+.vn-modal .vn-item-list { margin:0; gap:0 }
+.vn-review-row { border-top:1px solid var(--vn-line); align-items:flex-start }
+.vn-review-row > input { margin-top:18px }
+.vn-modal .vn-review-row .vn-item { flex:1; min-width:0; padding:14px 0; border:none; background:none; border-radius:0 }
+.vn-modal .vn-folder-card { border:0; border-radius:10px; padding:12px; background:var(--vn-soft) }
+.vn-names { display:grid; flex:1; min-width:0; gap:4px; line-height:1.55; overflow-wrap:anywhere; white-space:normal; user-select:text }
+.vn-names small { opacity:.68; font-size:13px }
+.vn-names strong { font-size:14px; font-weight:600 }
+.vn-modal .vn-open-hint { color:var(--vn-accent); opacity:1; font-size:13px }
+.vn-issue { color:var(--vn-warn); font-size:13px }
+.vn-summary { display:grid; gap:3px; flex:1; font-size:13px; overflow-wrap:anywhere }
+.vn-summary span { opacity:.78 }
+.vn-modal :focus-visible, .vn-file-manager :focus-visible { outline:2px solid rgb(var(--v-theme-primary,124,77,255)); outline-offset:2px }
+@media(max-width:640px) {
+  .vn-modal-foot { flex-wrap:wrap }
+  .vn-summary { flex-basis:100% }
+  .vn-modal .vn-item > .vn-item-summary { flex-wrap:wrap }
+  .vn-fm-toolbar { flex-wrap:wrap }
+  .vn-fm-search { flex-basis:125px }
+  .vn-modal .vn-folder-edit { flex-wrap:wrap }
+  .vn-modal .vn-folder-input { flex-basis:100% }
+  .vn-modal .vn-btn { min-height:38px }
+}
+.vn-example,.vn-episode { display:flex; align-items:center; gap:12px; flex:1; min-width:0 }
+.vn-example { margin:12px 0 3px; padding-inline:12px }
+.vn-episode strong { font-size:14px; font-variant-numeric:tabular-nums }
+.vn-episode span { opacity:.72; font-size:13px; overflow-wrap:anywhere }
+.vn-streams summary { cursor:pointer }
+.vn-review-row .vn-item-summary .vn-open-hint { margin-inline-start:auto }
+@media(max-width:640px) {
+  .vn-item-summary .vn-names { flex-basis:65% }
+  .vn-episode { flex-wrap:wrap; gap:4px 10px }
+  .vn-example { padding:0 }
+}
 </style>

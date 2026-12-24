@@ -4,7 +4,15 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## 特性（v0.9.0）
+## v1.0.0 操作指南
+
+1. 点击文件夹名进入目录，点击行尾「预览」处理单项，或勾选多项后点「预览改名」。Shift 可连续勾选。「预览当前目录」会递归扫描当前目录。
+2. 对照新旧名称。连续剧中仅季集号不同的目标名会合并显示示例，可点「显示全名」。打开「待处理」核对异常，只有明确确认才会改名。
+3. 「批量编辑」重建整个批次的预览，可能替换单项修改。建议先批量编辑，再逐项修正。单独修改识别后请重新核对并勾选文件夹。
+4. 底部确认只提交当前筛选中已勾选的可改名文件，跨所有分页。筛选期间不改文件夹。清除筛选会恢复原先的勾选范围。改父目录会影响所有子项路径。
+5. 改名记录默认按操作分组。撤销会恢复到最初名称，遇到冲突停止，已撤销部分保留。旧记录无批次标识，按单条显示。
+
+## 以往版本特性（截至 v0.9.0）
 
 - 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
 - `ffprobe` 读取真实技术参数：分辨率、视频编码、位深、HDR/DoVi、帧率、主音轨、声道、音轨数。
@@ -136,7 +144,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 ```text
 plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/provenance.py + dist/assets
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
-tests/v3/videonormalizer/     # 227 个纯函数 / 桩测试
+tests/v3/videonormalizer/     # 228 个测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=0.9.0）
+package.v3.json               # V3 插件市场索引（version=1.0.0）
 ```

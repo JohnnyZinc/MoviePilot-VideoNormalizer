@@ -296,3 +296,9 @@ v0.8 文件夹记录（`kind:"folder"`）：把新目录改回原目录，并把
 - 所有时间用 `datetime.now().astimezone().isoformat(timespec="seconds")`。
 - 所有路径比较用 `Path.resolve()`；重命名仅改文件名（同目录），不允许目录穿越或换目录。
 - 所有文件操作受 MoviePilot 进程的操作系统权限约束。
+
+## v1.0 操作分组
+
+同一次确认发出的各个 `POST /rename` 请求共享可选的 `operation_id`（32 位小写十六进制字符串）。缺失或格式不符时服务器逐条生成。该值随记录由 `GET /history` 返回，旧记录可缺省。重复改名仍按文件谱系合并，保留最新操作标识和最初名称。
+
+`POST /rollback` 可附加 `operation_id`，如与记录不符则拒绝。客户端按父目录、子目录、文件的顺序逐条撤销，出现失败立即停止。此操作不具备跨请求原子性。

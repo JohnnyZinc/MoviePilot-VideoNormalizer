@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 import re
 import time
 import uuid
@@ -764,7 +765,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "0.9.0"
+    plugin_version = "1.0.0"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1266,7 +1267,7 @@ class VideoNormalizer(_PluginBase):
             for raw_folder in job.get("_folder_targets") or []:
                 try:
                     folder_path = Path(raw_folder)
-                    prefix = str(folder_path).rstrip("/") + "/"
+                    prefix = str(folder_path).rstrip(os.sep) + os.sep
                     child_items = [
                         it
                         for it in all_items
@@ -2304,7 +2305,7 @@ class VideoNormalizer(_PluginBase):
                 if not isinstance(current_folder, Mapping):
                     continue
                 folder_path = Path(_as_text(current_folder.get("path")))
-                prefix = str(folder_path).rstrip("/") + "/"
+                prefix = str(folder_path).rstrip(os.sep) + os.sep
                 child_items = [
                     it
                     for it in new_items
@@ -2501,6 +2502,9 @@ class VideoNormalizer(_PluginBase):
             if not isinstance(body, dict):
                 return _fail("请求体必须是 JSON 对象")
 
+            operation_id = _as_text(body.get("operation_id"))
+            if len(operation_id) != 32 or any(ch not in "0123456789abcdef" for ch in operation_id):
+                operation_id = uuid.uuid4().hex
             raw_path = body.get("path")
             token = _as_text(body.get("preview_token"))
             if not token:
@@ -2585,8 +2589,8 @@ class VideoNormalizer(_PluginBase):
             now = _now_iso()
             lineages = self._load_lineages()
             if is_folder:
-                old_prefix = str(current).rstrip("/") + "/"
-                new_prefix = str(new_target).rstrip("/") + "/"
+                old_prefix = str(current).rstrip(os.sep) + os.sep
+                new_prefix = str(new_target).rstrip(os.sep) + os.sep
 
                 def _move_path(value: Any) -> Any:
                     text = _as_text(value)
@@ -2625,6 +2629,7 @@ class VideoNormalizer(_PluginBase):
                 entry_id = uuid.uuid4().hex
                 new_record: Dict[str, Any] = {
                     "id": entry_id,
+                    "operation_id": operation_id,
                     "ts": now,
                     "original_path": str(current),
                     "new_path": str(new_target),
@@ -2751,6 +2756,7 @@ class VideoNormalizer(_PluginBase):
             )
             new_record: Dict[str, Any] = {
                 "id": entry_id,
+                "operation_id": operation_id,
                 "ts": now,
                 "original_path": lineage["origin_path"],
                 "new_path": str(new_target),
@@ -2837,6 +2843,8 @@ class VideoNormalizer(_PluginBase):
                 return _fail("找不到对应的历史记录：%s" % record_id)
 
             record = dict(records[index])
+            if body.get("operation_id") and record.get("operation_id") != body["operation_id"]:
+                return _fail("记录已更新，请刷新后核对改名批次")
             if record.get("status") != "completed":
                 return _fail("该记录当前状态不可回滚（可能已回滚）")
             is_folder_record = _as_text(record.get("kind")) == "folder"
@@ -2861,8 +2869,8 @@ class VideoNormalizer(_PluginBase):
 
                 history_before = [dict(item) for item in records]
                 lineages = self._load_lineages()
-                new_prefix = str(new_path).rstrip("/") + "/"
-                old_prefix = str(original_path).rstrip("/") + "/"
+                new_prefix = str(new_path).rstrip(os.sep) + os.sep
+                old_prefix = str(original_path).rstrip(os.sep) + os.sep
 
                 def _restore_path(value: Any) -> Any:
                     text = _as_text(value)

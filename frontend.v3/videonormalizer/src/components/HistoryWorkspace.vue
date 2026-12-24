@@ -14,7 +14,7 @@ const records = ref([])
 const loading = ref(false)
 const error = ref('')
 const search = ref('')
-const groupBy = ref('date')
+const groupBy = ref('operation')
 const page = ref(1)
 const pageSize = ref(20)
 const collapsed = ref(new Set())
@@ -38,7 +38,7 @@ function notify(kind, text) {
 
 function statusLabel(status) {
   if (status === 'completed') return '已完成'
-  if (status === 'undone') return '已回滚'
+  if (status === 'undone') return '已撤销'
   return status || '未知状态'
 }
 function displayTime(ts) {
@@ -58,7 +58,7 @@ async function loadHistory() {
     // 不传 limit：后端返回全部记录（当前不做截断）。
     const data = await client.value.get('history')
     records.value = data && Array.isArray(data.items) ? data.items : []
-    const pageCountNow = Math.max(1, Math.ceil(filteredRecords.value.length / pageSize.value))
+    const pageCountNow = Math.max(1, Math.ceil(units.value.length / pageSize.value))
     if (page.value > pageCountNow) page.value = pageCountNow
   } catch (e) {
     error.value = errText(e)
@@ -85,17 +85,28 @@ const filteredRecords = computed(() => {
   return list.slice().sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')))
 })
 
-const pageCount = computed(() => Math.max(1, Math.ceil(filteredRecords.value.length / pageSize.value)))
+// Paginate whole operations so a bulk undo never spans invisible pages.
+const units = computed(() => {
+  if (groupBy.value !== 'operation') return filteredRecords.value
+  const map = new Map()
+  for (const record of filteredRecords.value) {
+    const key = groupKey(record)
+    if (!map.has(key)) map.set(key, [])
+    map.get(key).push(record)
+  }
+  return [...map.values()]
+})
+const pageCount = computed(() => Math.max(1, Math.ceil(units.value.length / pageSize.value)))
 const currentPage = computed(() => Math.min(Math.max(1, page.value), pageCount.value))
 const pagedRecords = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value
-  return filteredRecords.value.slice(start, start + pageSize.value)
+  return units.value.slice(start, start + pageSize.value).flat()
 })
 const pageStart = computed(() => {
   if (!filteredRecords.value.length) return 0
   return (currentPage.value - 1) * pageSize.value + 1
 })
-const pageEnd = computed(() => Math.min(currentPage.value * pageSize.value, filteredRecords.value.length))
+const pageEnd = computed(() => Math.min(currentPage.value * pageSize.value, units.value.length))
 const pageButtons = computed(() => {
   const total = pageCount.value
   const cur = currentPage.value
@@ -105,6 +116,7 @@ const pageButtons = computed(() => {
 })
 
 function groupKey(record) {
+  if (groupBy.value === 'operation') return record.operation_id || 'legacy:' + record.id
   if (groupBy.value === 'date') {
     const date = String(record.ts || '').slice(0, 10) || '未知日期'
     return `date:${date}`
@@ -118,6 +130,7 @@ function groupKey(record) {
   return 'all'
 }
 function groupLabel(key, record) {
+  if (groupBy.value === 'operation') return displayTime(record.ts)
   if (groupBy.value === 'date') return key.slice(5) || '未知日期'
   if (groupBy.value === 'title') {
     const title = record.title || '未知作品'
@@ -143,11 +156,18 @@ const groupedRecords = computed(() => {
     }
     group.items.push(record)
   }
+  for (const group of groups) {
+    group.pending = group.items.filter(r => r.status === 'completed')
+    if (groupBy.value !== 'operation') continue
+    const titles = [...new Set(group.items.map(r => r.title).filter(Boolean))]
+    group.label = (titles.length > 1 ? titles.length + ' 部作品' : titles[0] || group.items[0].new_name) + ' · ' + group.label
+  }
   return groups
 })
 
 function isCollapsed(group) {
-  return collapsed.value.has(group.key)
+  const folded = groupBy.value === 'operation' && group.items.length > 1 && !search.value
+  return folded !== collapsed.value.has(group.key)
 }
 function toggleGroup(group) {
   const next = new Set(collapsed.value)
@@ -169,16 +189,38 @@ function goPage(target) {
   page.value = Math.min(Math.max(1, target), pageCount.value)
 }
 
+async function undoOperation(group) {
+  if (rollingId.value || search.value || !group.pending.length) return
+  const items = [...group.pending].sort((a,b) =>
+    Number(b.kind === 'folder') - Number(a.kind === 'folder') || a.new_path.length - b.new_path.length)
+  if (!window.confirm('将恢复这批记录中 ' + items.length + ' 项的最初名称（包括此前的改名）。如遇冲突将停止，已恢复的项目会保留。继续吗？')) return
+  let done = 0
+  try {
+    for (const item of items) {
+      rollingId.value = item.id
+      await client.value.post('rollback', { id: item.id, operation_id: item.operation_id })
+      done++
+    }
+    notify('success', '已恢复 ' + done + ' 项')
+  } catch (e) {
+    notify('error', '已恢复 ' + done + ' 项，撤销停止：' + errText(e))
+  } finally {
+    await loadHistory()
+    rollingId.value = ''
+    if (done) emit('changed')
+  }
+}
+
 async function rollback(record) {
   if (!record || record.status !== 'completed' || rollingId.value) return
   rollingId.value = record.id
   try {
-    await client.value.post('rollback', { id: record.id })
-    notify('success', '已回滚：' + (record.new_name || record.new_path || record.id))
+    await client.value.post('rollback', { id: record.id, operation_id: record.operation_id })
+    notify('success', '已撤销：' + (record.new_name || record.new_path || record.id))
     await loadHistory()
     emit('changed')
   } catch (e) {
-    notify('error', '回滚失败：' + errText(e))
+    notify('error', '撤销失败：' + errText(e))
   } finally {
     rollingId.value = ''
   }
@@ -235,6 +277,7 @@ onBeforeUnmount(() => {
         <label class="vn-group-select">
           <span>分组</span>
           <select v-model="groupBy" class="vn-input vn-group-select-input" aria-label="记录分组方式" @change="onGroupChange">
+            <option value="operation">按操作</option>
             <option value="date">按日期</option>
             <option value="title">按作品</option>
             <option value="status">按状态</option>
@@ -252,17 +295,21 @@ onBeforeUnmount(() => {
     <div v-if="loading && !records.length" class="vn-history-empty">读取改名记录中…</div>
     <div v-else-if="!records.length" class="vn-history-empty">
       <strong>还没有改名记录</strong>
-      <span>在「文件管理」里完成一次规范重命名后，修改前后的路径会显示在这里。</span>
+      <span>在「文件浏览」里完成一次规范重命名后，修改前后的路径会显示在这里。</span>
     </div>
     <div v-else-if="!filteredRecords.length" class="vn-history-empty">没有匹配“{{ search }}”的改名记录。</div>
 
     <template v-else>
       <section v-for="group in groupedRecords" :key="group.key" class="vn-group">
+        <div class="vn-operation">
         <button type="button" class="vn-group-head" :aria-expanded="!isCollapsed(group)" @click="toggleGroup(group)">
           <span class="vn-group-chev" aria-hidden="true">{{ isCollapsed(group) ? '▸' : '▾' }}</span>
           <span class="vn-group-label">{{ group.label }}</span>
           <span class="vn-group-count">{{ group.items.length }} 条</span>
         </button>
+        <button v-if="groupBy === 'operation' && group.items.length > 1 && !search && group.pending.length" type="button" class="vn-btn vn-btn-sm" :disabled="!!rollingId || loading" @click="undoOperation(group)">撤销 {{ group.pending.length }} 项</button>
+        <small v-else-if="!group.pending.length">已撤销</small>
+        </div>
         <div v-if="!isCollapsed(group)" class="vn-record-list">
           <article v-for="r in group.items" :key="r.id" class="vn-record" :class="{ 'is-undone': r.status === 'undone' }">
             <div class="vn-record-avatar" aria-hidden="true">{{ avatarChar(r) }}</div>
@@ -284,7 +331,7 @@ onBeforeUnmount(() => {
                   <span class="vn-path-text vn-mono is-new" :title="r.new_path">{{ r.new_path || r.new_name }}</span>
                 </div>
               </div>
-              <div v-if="r.undone_at" class="vn-record-undone">回滚时间：{{ displayTime(r.undone_at) }}</div>
+              <div v-if="r.undone_at" class="vn-record-undone">撤销时间：{{ displayTime(r.undone_at) }}</div>
               <div v-if="r.origin_name && r.origin_name !== r.original_name" class="vn-record-origin">
                 最初文件名：<span class="vn-mono" :title="r.origin_path">{{ r.origin_name }}</span>
               </div>
@@ -293,8 +340,8 @@ onBeforeUnmount(() => {
               <span v-if="r.size !== null && r.size !== undefined" class="vn-record-size">{{ formatSize(r.size) }}</span>
               <span class="vn-record-time" :title="r.ts">{{ displayTime(r.ts) }}</span>
               <button v-if="canReopen(r)" type="button" class="vn-btn vn-btn-sm" @click="reopenRecord(r)">重新规范</button>
-              <button v-if="r.status === 'completed'" type="button" class="vn-btn vn-btn-sm" :disabled="rollingId === r.id" @click="rollback(r)">
-                {{ rollingId === r.id ? '回滚中…' : '回滚' }}
+              <button v-if="r.status === 'completed'" type="button" class="vn-btn vn-btn-sm" :disabled="!!rollingId || loading" @click="rollback(r)">
+                {{ rollingId === r.id ? '撤销中…' : '撤销' }}
               </button>
             </div>
           </article>
@@ -310,7 +357,7 @@ onBeforeUnmount(() => {
             <option :value="100">100</option>
           </select>
         </label>
-        <span class="vn-history-range">{{ pageStart }} - {{ pageEnd }} / {{ filteredRecords.length }}</span>
+        <span class="vn-history-range">{{ pageStart }} - {{ pageEnd }} / {{ units.length }} {{ groupBy === 'operation' ? '批' : '条' }}</span>
         <div class="vn-page-buttons" aria-label="改名记录分页">
           <button type="button" class="vn-page-btn" :disabled="currentPage <= 1" aria-label="上一页" @click="goPage(currentPage - 1)">‹</button>
           <button
@@ -423,4 +470,8 @@ onBeforeUnmount(() => {
   .vn-path-label { flex-basis: 38px; }
   .vn-history-search { flex-basis: 100%; }
 }
+.vn-operation { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:1px solid var(--vn-line); flex-wrap:wrap }
+.vn-operation .vn-group-head { flex:1; text-align:left; min-width:0; overflow-wrap:anywhere; align-self:center }
+.vn-operation .vn-group-label { white-space:normal }
+.vn-operation .vn-group-count { flex:none }
 </style>
