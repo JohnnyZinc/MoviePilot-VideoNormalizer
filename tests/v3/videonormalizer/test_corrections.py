@@ -376,6 +376,13 @@ def test_correction_refreshes_only_selected_folder(tmp_path):
     assert job["folders"] == []
 
 
+def test_resolution_detail_preserves_orientation():
+    info = dict(ok=True, video_format="1080p")
+    detail = plugin._ffprobe_comparison_values(dict(info, video_width=1080, video_height=1920))
+    assert detail["resolution"] == "1080p · 1080×1920（竖屏）"
+    assert plugin._ffprobe_comparison_values(info)["resolution"] == "1080p"
+
+
 def test_frame_rate_detail_shows_both_values():
     detail = plugin._ffprobe_comparison_values(dict(ok=True, fps=25, fps_source="r_frame_rate",
                                                     r_frame_rate="25", avg_frame_rate="89350/3657"))

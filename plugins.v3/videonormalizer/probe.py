@@ -277,6 +277,10 @@ def _height_to_video_format(height: Any = None, width: Any = None) -> str | None
     """
     w_int = _as_int(width)
     h_int = _as_int(height)
+    # Compare tiers in landscape orientation only. Keep the stream dimensions
+    # intact for inspection, including portrait encodes with no rotation tag.
+    if w_int is not None and h_int is not None and 0 < w_int < h_int:
+        w_int, h_int = h_int, w_int
 
     w_label = None
     if w_int is not None and w_int > 0:

@@ -308,6 +308,21 @@ def test_video_format_width_bucket_and_height_snap(overrides, expected):
     assert result["video_format"] == expected
 
 
+@pytest.mark.parametrize("long_edge, short_edge, tier", [
+    (1280, 720, "720p"),
+    (1920, 1080, "1080p"),
+    (2560, 1440, "1440p"),
+    (3840, 2160, "2160p"),
+    (3840, 1600, "2160p"),
+    (1440, 1080, "1080p"),
+])
+def test_resolution_tier_preserves_original_dimensions(long_edge, short_edge, tier):
+    for width, height in [(long_edge, short_edge), (short_edge, long_edge)]:
+        result = probe.parse_ffprobe(_doc(_video(width=width, height=height)))
+        assert result["video_format"] == tier
+        assert (result["video_width"], result["video_height"]) == (width, height)
+
+
 @pytest.mark.parametrize(
     "overrides, expected",
     [

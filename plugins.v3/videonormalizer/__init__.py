@@ -380,8 +380,13 @@ def _ffprobe_comparison_values(probe: Any) -> Dict[str, str]:
     if rates:
         fps_text = " · ".join(rates)
     audio_count = _to_int(probe.get("audio_count"))
+    resolution = _as_text(probe.get("video_format"))
+    width, height = _to_int(probe.get("video_width")), _to_int(probe.get("video_height"))
+    if width and height:
+        dimensions = f"{width}×{height}" + ("（竖屏）" if height > width else "")
+        resolution = f"{resolution} · {dimensions}" if resolution else dimensions
     return {
-        "resolution": _as_text(probe.get("video_format")),
+        "resolution": resolution,
         "video_codec": _as_text(probe.get("video_codec")),
         "video_bit": _as_text(probe.get("video_bit")),
         "effect": effect_text or _as_text(probe.get("dynamic_range")),
@@ -775,7 +780,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "1.3.0"
+    plugin_version = "1.3.1"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
