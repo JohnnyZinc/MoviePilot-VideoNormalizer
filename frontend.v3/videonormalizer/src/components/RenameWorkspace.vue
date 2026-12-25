@@ -465,6 +465,14 @@ onMounted(async () => {
 
 /* ----------------------------- preview / modal ----------------------------- */
 const modalOpen = ref(false)
+const inspecting = ref(false)
+function inspectRecords(items) {
+  const paths = items.map(r => r.path)
+  inspecting.value = true
+  beginPreview(() => client.value.post('preview_selected', { paths, exact: true }),
+    '只读 · 按当前文件重新检测，共 ' + paths.length + ' 项')
+  if (paths.length === 1) dirView.expanded = paths[0]
+}
 let requestVersion = 0
 const dialog = ref(null)
 let opener = null
@@ -833,7 +841,7 @@ const primaryPreviewRecognition = computed(() => {
   return (first && first.recognized) || null
 })
 // A wrong media type must never hide the user's way to correct it.
-const showBatchPanel = computed(() => !renamedAny.value && preview.value?.state === 'done' &&
+const showBatchPanel = computed(() => !inspecting.value && !renamedAny.value && preview.value?.state === 'done' &&
   !!preview.value.job_id && mediaItems.value.length > 0)
 const seriesSearch = reactive({ query: '', matches: [], busy: false, message: '' })
 function clearSeriesOptions() {
@@ -893,6 +901,7 @@ function fillBatchSharedFromItem(item) {
 }
 
 function syncBatchDefaults() {
+  if (inspecting.value) return
   const p = preview.value
   if (
     !p ||
@@ -1188,6 +1197,7 @@ function closeModal() {
   unlockBodyScroll()
   requestVersion++
   modalOpen.value = false
+  inspecting.value = false
   nextTick(() => opener?.focus?.({ preventScroll: true }))
   preview.value = null
   previewError.value = ''
@@ -1429,6 +1439,7 @@ async function enqueue(items) {
 
 /* ----------------------------- cleanup ----------------------------- */
 defineExpose({
+  inspectRecords,
   refresh: () => {
     if (currentPath.value) return loadDirectory(currentPath.value)
   },
@@ -1687,7 +1698,7 @@ onBeforeUnmount(() => {
             <PreviewHeading v-if="!isJobRunning && mediaItems.length" :items="mediaItems" :fallback="primaryPreviewRecognition">
               <button v-if="showBatchPanel" type="button" class="vn-btn vn-btn-sm" :aria-expanded="batchOpen" @click="batchOpen = !batchOpen">{{ batchOpen ? '收起编辑' : mediaItems.length > 1 ? '整批指定剧集 / TMDB' : '指定剧集 / TMDB' }}</button>
             </PreviewHeading>
-            <p v-if="batchConflictText && !batchOpen && !batch.applied" class="vn-batch-warning">{{ batchConflictText }}</p>
+            <p v-if="!inspecting && batchConflictText && !batchOpen && !batch.applied" class="vn-batch-warning">{{ batchConflictText }}</p>
             <section v-if="showBatchPanel && batchOpen" class="vn-batch-panel vn-batch-compact" aria-label="批量编辑">
 
               <div class="vn-cand-search">
@@ -1840,7 +1851,7 @@ onBeforeUnmount(() => {
                 <button v-if="filtering" type="button" class="vn-filter-btn" @click="dirView.query = ''; setDirFilter('all')">清除筛选</button>
               </div>
             </div>
-            <p v-if="filtering" class="vn-small">只处理筛选结果中勾选的文件，暂停文件夹改名。</p>
+            <p v-if="!inspecting && filtering" class="vn-small">只处理筛选结果中勾选的文件，暂停文件夹改名。</p>
 
             <div v-if="!isJobRunning && !actionItems.length" class="vn-empty">没有可预览的项目。</div>
             <div v-else-if="!isJobRunning && isMultiMode && !filteredItems.length" class="vn-empty">没有符合当前搜索或筛选条件的项目。</div>
@@ -1859,14 +1870,15 @@ onBeforeUnmount(() => {
                 :class="['vn-folder-' + (folder.status || 'error'), { 'vn-item-renamed': folder._renamed }]"
               >
                 <div class="vn-folder-main">
-                  <input type="checkbox" class="vn-pick" :aria-label="'同步改名文件夹 ' + folder.old_name" :checked="chosen(folder)" :disabled="!eligible(folder)" @change="choose(folder, $event.target.checked)" />
+                  <input v-if="!inspecting" type="checkbox" class="vn-pick" :aria-label="'同步改名文件夹 ' + folder.old_name" :checked="chosen(folder)" :disabled="!eligible(folder)" @change="choose(folder, $event.target.checked)" />
                   <v-icon icon="mdi-folder-outline" size="20" class="vn-folder-icon" />
                   <span class="vn-names">
-                    <small>文件夹</small>
+                    <small v-if="inspecting">当前　{{ folder.old_name }}</small>
+                    <small v-else>文件夹</small>
                     <strong>{{ effectiveNewName(folder) || folder.old_name }}</strong>
                   </span>
                   <span v-if="folder._renamed">已改名</span>
-                  <button v-else-if="folder.preview_token" type="button" class="vn-btn vn-btn-sm" :aria-expanded="!!folder._editing" @click="folder._editing = !folder._editing">{{ folder._editing ? '收起' : '编辑' }}</button>
+                  <button v-else-if="!inspecting && folder.preview_token" type="button" class="vn-btn vn-btn-sm" :aria-expanded="!!folder._editing" @click="folder._editing = !folder._editing">{{ folder._editing ? '收起' : '编辑' }}</button>
                 </div>
                 <div v-if="folder._editing" class="vn-original">原文件夹名　{{ folder.old_name }}</div>
                 <div v-if="folder._editing && !folder._renamed" class="vn-folder-edit">
@@ -1889,13 +1901,13 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <label v-if="isMultiMode && selectableFiles.length" class="vn-select-results">
+            <label v-if="!inspecting && isMultiMode && selectableFiles.length" class="vn-select-results">
               <input type="checkbox" class="vn-pick" :checked="chosenFiles.length === selectableFiles.length" :indeterminate="!!chosenFiles.length && chosenFiles.length < selectableFiles.length" @change="selectableFiles.forEach(it => choose(it, $event.target.checked))" />
               全选{{ filtering ? '匹配的' : '' }}可改名文件（{{ selectableFiles.length }}，含所有页）
             </label>
             <div class="vn-item-list">
               <div v-for="(item, idx) in displayedItems" :key="item.path || idx" class="vn-review-row">
-              <input v-if="hasMultipleActions" type="checkbox" class="vn-pick" :aria-label="'改名 ' + item.old_name" :checked="selectable(item) && chosen(item)" :disabled="!selectable(item)" @change="choose(item, $event.target.checked)" />
+              <input v-if="!inspecting && hasMultipleActions" type="checkbox" class="vn-pick" :aria-label="'改名 ' + item.old_name" :checked="selectable(item) && chosen(item)" :disabled="!selectable(item)" @change="choose(item, $event.target.checked)" />
               <details
 
                 class="vn-item"
@@ -1905,6 +1917,7 @@ onBeforeUnmount(() => {
               >
                 <summary class="vn-item-summary">
                   <span class="vn-names">
+                    <small v-if="inspecting && item.old_name !== effectiveNewName(item)">当前　{{ item.old_name }}<br>重新推算</small>
                     <strong v-if="difference(item)"><template v-for="(part, index) in difference(item).parts" :key="index">{{ part.prefix }}<span
                       :class="{ 'vn-changed': part.changed }"
                       :title="part.changed && part.expected ? '示例为 ' + part.expected : part.label">{{ part.text }}</span></template></strong>
@@ -1913,12 +1926,12 @@ onBeforeUnmount(() => {
                     <span v-if="item._renameError || item.error || item.needs_review" class="vn-issue">{{ item._renameError || item.error || item.batch_differences?.[0] || '请核对差异后单独确认' }}</span>
                   </span>
                   <span v-if="item._renamed || itemStatusKey(item) !== 'ready'" class="vn-status-badge" :class="'vn-st-' + itemStatusKey(item)">{{ itemStatusText(item) }}</span>
-                  <span class="vn-open-hint">{{ isDetailOpen(item) ? '收起' : isIssue(item) ? '处理' : '编辑' }}</span>
+                  <span class="vn-open-hint">{{ isDetailOpen(item) ? '收起' : inspecting ? '详情' : isIssue(item) ? '处理' : '编辑' }}</span>
 
                 </summary>
 
-                <div class="vn-original">原文件名　{{ item.old_name }}</div>
-                <div class="vn-item-head">
+                <div class="vn-original">{{ inspecting ? '当前名称' : '原文件名' }}　{{ item.old_name }}</div>
+                <div v-if="!inspecting" class="vn-item-head">
                   <div class="vn-item-actions">
                     <button v-if="!item._renamed" type="button" class="vn-btn vn-btn-sm" @click="toggleCandidates(item)">
                       {{ candState[item.path] && candState[item.path].open ? '收起候选' : '搜索作品' }}
@@ -1967,7 +1980,7 @@ onBeforeUnmount(() => {
                   <span class="vn-mono vn-lineage-name" :title="item.origin_path">{{ item.origin_name }}</span>
                 </div>
 
-                <div v-if="item.preview_token && !item._renamed" class="vn-manual-name">
+                <div v-if="!inspecting && item.preview_token && !item._renamed" class="vn-manual-name">
                   <label class="vn-manual-label" :for="'vn-manual-name-' + idx">新文件名</label>
                   <div class="vn-manual-row">
                     <input
@@ -2203,7 +2216,11 @@ onBeforeUnmount(() => {
           </template>
         </div>
 
-        <footer v-if="preview && actionItems.length" class="vn-modal-foot">
+        <footer v-if="inspecting" class="vn-modal-foot">
+          <span class="vn-summary">预览为实时推算结果，不会修改文件。</span>
+          <button type="button" class="vn-btn" @click="closeModal">返回记录</button>
+        </footer>
+        <footer v-else-if="preview && actionItems.length" class="vn-modal-foot">
           <div class="vn-summary" role="status">
             <span v-if="result">{{ result }}</span>
             <strong v-if="!batchRenaming">已选 {{ chosenFiles.length }} 个文件 · {{ chosenFolders.length }} 个文件夹</strong>

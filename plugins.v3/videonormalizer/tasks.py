@@ -506,7 +506,7 @@ class TaskQueue:
                 self.jobs.pop(job["id"])
 
     def listing(self):
-        # Each current file is shown only in its latest task. Older runs keep counts.
+        # Each current file is shown only in its latest task. Keep historical totals private once rows are superseded.
         records = {r["id"]: r for r in self.plugin._load_history() if r.get("status") == "completed"}
         seen = set()
         result = []
@@ -528,6 +528,10 @@ class TaskQueue:
                 public["items"].append(dict(path=path, original=rec.get("original_name") or Path(path).name,
                     folder=row["folder"], state=row["state"], error=row.get("error"),
                     exception=row.get("exception"), id=rid, operation_id=rec.get("operation_id")))
+            if not active:
+                if not public["items"]:
+                    continue
+                public.update(counts({"rows": public["items"]}))
             public["pending"] = sum(x["state"] == "failed" for x in public["items"])
             if public["state"] == "partial" and not public["pending"]:
                 public["state"] = "resolved"

@@ -440,12 +440,13 @@ def test_queue_persistence_and_restore(tmp_path):
         record = next(r for r in records if r["id"] == rid)
         assert record["original_name"] == "A.mp4" and record["new_name"] == "C.mp4"
         assert Path(record["new_path"]).exists()
-        assert not queue.listing()[1]["items"]
+        assert len(queue.listing()) == 1
         queue.submit(dict(mode="restore", records=records))
         await queue.worker
         assert video.read_bytes() == b"test"
         assert not api._load_history()
         assert not api._load_lineages()
+        assert not queue.listing()
         assert len(notices) == 3
 
     asyncio.run(check())
@@ -472,12 +473,13 @@ def test_queue_failure_reprocess_and_cancel(tmp_path):
         assert "失败 2" in notices[0]["text"]
         queue.submit(dict(mode="preview", items=[_approved(api, video, "C.mkv")]))
         await queue.worker
-        assert queue.listing()[1]["pending"] == 1
+        assert queue.listing()[1]["pending"] == queue.listing()[1]["total"] == 1
         path = folder / "C.mkv"
         stop = queue.submit(dict(mode="preview", items=[_approved(api, path, "D.mkv")]))
         queue.control(stop["id"], "cancel")
         await queue.worker
-        assert queue.listing()[0]["state"] == "cancelled"
+        assert queue.jobs[stop["id"]]["state"] == "cancelled"
+        assert all(j["id"] != stop["id"] for j in queue.listing())
         assert path.exists()
         queue.submit(dict(mode="preview", items=[_approved(api, path, "D.mkv")]))
         path.write_bytes(b"different")

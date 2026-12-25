@@ -96,6 +96,7 @@ function refreshRename() {
         :task-id="taskId"
         @changed="onHistoryChanged"
         @reopen="onHistoryReopen"
+        @inspect="renameRef.inspectRecords($event)"
       />
     </template>
   </div>

@@ -1,9 +1,10 @@
 <script setup>
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { historyTree, selectBranch } from '../historyTree.js'
 import { createClient, errText } from '../api.js'
 
 const props = defineProps({ api:Object, pluginId:String, taskId:String })
-const emit = defineEmits(['reopen','changed'])
+const emit = defineEmits(['reopen','changed','inspect'])
 const client = createClient(props.api, props.pluginId)
 const tasks = ref([])
 const error = ref('')
@@ -45,7 +46,25 @@ function defaults(j) {
   const files = failed.filter(r=>!r.folder)
   return files.length ? files : failed
 }
+const opened = ref(new Set())
+const roots = computed(() => historyTree(tasks.value.find(j => j.id === expanded.value)?.items || []))
+const rows = computed(() => {
+  const checked = new Set(selected.value)
+  function flatten(nodes) {
+    return nodes.flatMap(node => {
+      const open = opened.value.has(node.item.path)
+      const count = node.branch.filter(r => checked.has(r.path)).length
+      return [{ node, r:node.item, open, count }, ...(open ? flatten(node.children) : [])]
+    })
+  }
+  return flatten(roots.value)
+})
+function toggleFolder(path) {
+  if (opened.value.has(path)) opened.value.delete(path)
+  else opened.value.add(path)
+}
 function toggle(job) {
+  opened.value.clear()
   expanded.value = expanded.value === job.id ? '' : job.id
   selected.value = defaults(job).map(r=>r.path)
 }
@@ -157,26 +176,42 @@ function elapsed(j) {
       <small v-if="active(j) && j.current">{{ j.current }}</small>
       <p v-if="j.message" role="alert">{{ j.message }}</p>
       <div v-if="expanded===j.id" class="details">
-        <p v-if="!j.items.length">当前记录已更新或已恢复原名，仅保留任务统计。</p>
+        <p v-if="!j.items.length">正在准备任务…</p>
         <div v-else-if="!active(j)" class="tools">
-          <label><input type="checkbox" :checked="chosen(j).length===j.items.length" @change="selected=$event.target.checked?j.items.map(r=>r.path):[]" /> 全选 {{ j.items.length }} 项</label>
+          <label><input type="checkbox" :indeterminate="chosen(j).length>0 && chosen(j).length<j.items.length" :checked="chosen(j).length===j.items.length" @change="selected=$event.target.checked?j.items.map(r=>r.path):[]" /> 全选 {{ j.items.length }} 项</label>
           <button :disabled="!chosen(j).length" @click="reopen(chosen(j),j)">重新命名（{{ chosen(j).length }}）</button>
           <button :disabled="busy || !chosen(j).some(r=>r.id)" @click="restore(chosen(j))">恢复原名</button>
         </div>
-        <div class="row" v-for="r in j.items" :key="r.path">
-          <input v-if="!active(j)" type="checkbox" v-model="selected" :value="r.path" :aria-label="'选择 '+basename(r.path)" />
-          <div class="name">
-            <strong :title="r.path">{{ r.folder?'文件夹 · ':'' }}{{ basename(r.path) }}</strong>
-            <small v-if="r.original!==basename(r.path)">最初　{{ r.original }}</small>
-            <small v-if="r.state==='same'">无需修改</small>
-            <small v-if="r.exception" class="warning">规格例外</small>
-            <span class="warning" v-if="r.error">{{ r.error }}</span>
-          </div>
+        <div class="row" v-for="{node,r,open,count} in rows" :key="r.path"
+          :style="{ '--level': Math.min(node.depth, 5) }" :class="{ branch:r.folder }">
+          <input v-if="!active(j)" type="checkbox" :checked="count===node.branch.length"
+            :indeterminate="count>0 && count<node.branch.length" :aria-label="'选择 '+basename(r.path)"
+            @change="selected=selectBranch(selected,node,$event.target.checked)" />
+          <button class="entry" :title="r.path" :aria-expanded="node.children.length ? open : undefined"
+            :disabled="!node.children.length && active(j)"
+            @click="node.children.length ? toggleFolder(r.path) : emit('inspect',node.branch)">
+            <span class="arrow">{{ node.children.length ? (open?'▾':'▸') : '' }}</span>
+            <v-icon :icon="r.folder ? (open?'mdi-folder-open':'mdi-folder') : 'mdi-file-video-outline'"
+              :color="r.folder?'primary':undefined" size="20" />
+            <span class="name">
+              <strong>{{ basename(r.path) }}</strong>
+              <small v-if="r.original && r.original!==basename(r.path)">最初　{{ r.original }}</small>
+              <span class="warning" v-if="r.error">{{ r.error }}</span>
+            </span>
+          </button>
+          <span class="meta">
+            <span v-if="r.folder && node.files">{{ node.files }} 个视频</span>
+            <span v-if="r.state==='same'">无需修改</span>
+            <span v-if="node.failed" class="warning">失败 {{ node.failed }}</span>
+            <span v-if="node.exceptions" class="warning">规格例外 {{ node.exceptions }}</span>
+          </span>
           <template v-if="!active(j)">
-            <button class="link" @click="reopen([r])">重新命名</button>
+            <button class="link" @click="emit('inspect',node.branch)">预览</button>
+            <button class="link retry" @click="reopen(node.branch,j)">重新命名</button>
             <details>
               <summary aria-label="更多操作">•••</summary>
               <div class="menu">
+                <button class="mobile" @click="reopen(node.branch,j)">重新命名</button>
                 <button @click="emit('reopen',{directory:directory(r.path)})">打开所在目录</button>
                 <button v-if="r.id" @click="restore([r])">恢复原名</button>
                 <button v-if="r.id" @click="forget(r)">删除记录</button>
@@ -219,7 +254,14 @@ small,.stats,.arrow { font-size:12px; opacity:.72; font-weight:400 }
 progress { width:100%; height:7px; margin:12px 0 4px }
 .tools,.row { margin-top:12px; border-top:1px solid var(--vn-line); padding-top:12px }
 .tools { font-size:13px }
-.row { flex-wrap:nowrap; gap:12px }
+.row { flex-wrap:nowrap; gap:8px; margin:0; padding:7px 0 7px calc(var(--level) * 22px) }
+.tools { padding-bottom:12px }
+.entry { flex:1; display:flex; align-items:center; gap:8px; background:none; border:none; text-align:left; padding:4px; font-size:14px; overflow-wrap:anywhere }
+.entry .arrow { width:10px }
+.branch .entry strong { font-weight:700 }
+.meta { display:flex; gap:8px; font-size:12px; opacity:.85 }
+.meta:empty,.mobile { display:none }
+.row:hover { background:var(--vn-soft) }
 .row strong { font-weight:550 }
 .link { color:rgb(var(--v-theme-primary,105,65,210)); padding:5px; white-space:nowrap }
 details { position:relative }
@@ -229,7 +271,11 @@ footer,.empty { justify-content:center; text-align:center; padding:25px }
 @media(max-width:680px) {
   article { padding:12px }
   .heading { flex-basis:100% }
-  .row { gap:5px; font-size:13px }
+  .row { gap:3px; flex-wrap:wrap; padding-left:calc(var(--level) * 9px) }
+  .entry { gap:4px; font-size:13px }
+  .meta { order:1; width:100%; padding-left:48px }
+  .retry { display:none }
+  .mobile { display:block }
   .stats { margin-left:0; gap:10px }
 }
 </style>
