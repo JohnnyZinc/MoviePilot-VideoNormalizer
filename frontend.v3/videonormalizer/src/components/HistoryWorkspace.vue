@@ -101,8 +101,9 @@ function forget(r) {
   ask('仅删除该记录，文件保持原样。之后无法再按最初名称识别或恢复，确定继续？',
       () => send({action:'forget',id:r.id,operation_id:r.operation_id}))
 }
-function reopen(items) {
-  if (items.length) emit('reopen',{items})
+function reopen(items, job) {
+  const includeSeasons = items.length === job?.items.length && items.some(r=>r.folder)
+  if (items.length) emit('reopen',{items, includeSeasons})
 }
 function elapsed(j) {
   if (!j.finished) return ''
@@ -142,7 +143,7 @@ function elapsed(j) {
           <button :disabled="busy" v-else @click="control(j,'pause')">暂停</button>
           <button :disabled="busy" @click="control(j,'cancel')">取消</button>
         </div>
-        <button class="primary" v-else-if="defaults(j).length" @click="reopen(defaults(j))">重新命名</button>
+        <button class="primary" v-else-if="defaults(j).length" @click="reopen(defaults(j),j)">重新命名</button>
         <button @click="toggle(j)">{{ expanded===j.id?'收起':'详情' }}</button>
       </div>
       <div class="stats">
@@ -159,7 +160,7 @@ function elapsed(j) {
         <p v-if="!j.items.length">当前记录已更新或已恢复原名，仅保留任务统计。</p>
         <div v-else-if="!active(j)" class="tools">
           <label><input type="checkbox" :checked="chosen(j).length===j.items.length" @change="selected=$event.target.checked?j.items.map(r=>r.path):[]" /> 全选 {{ j.items.length }} 项</label>
-          <button :disabled="!chosen(j).length" @click="reopen(chosen(j))">重新命名（{{ chosen(j).length }}）</button>
+          <button :disabled="!chosen(j).length" @click="reopen(chosen(j),j)">重新命名（{{ chosen(j).length }}）</button>
           <button :disabled="busy || !chosen(j).some(r=>r.id)" @click="restore(chosen(j))">恢复原名</button>
         </div>
         <div class="row" v-for="r in j.items" :key="r.path">

@@ -6,19 +6,17 @@ const emit = defineEmits(['preview', 'submitted', 'dismiss'])
 const dialog = ref()
 const items = ref([])
 const form = ref({})
-const reprocessing = ref(false)
-const title = ref('')
+const includeSeasons = ref(false)
 const query = ref('')
 const matches = ref([])
 const error = ref('')
 const busy = ref(false)
 const files = computed(() => items.value.filter(x => !x.folder))
-const exact = computed(() => reprocessing.value && files.value.length > 0)
+const exact = computed(() => files.value.length > 0)
 const more = { en_title:'第二标题', release_group:'制作组', web_source:'平台', resource_type:'来源', edition:'剪辑版本', revision:'发布修订' }
-function open(rows, retry = false) {
+function open(rows, seasons = false) {
   items.value = rows
-  reprocessing.value = retry
-  title.value = retry ? '重新命名' : '直接命名'
+  includeSeasons.value = seasons
   form.value = { type:'' }
   query.value = error.value = ''
   matches.value = []
@@ -29,7 +27,7 @@ defineExpose({open})
 function dismiss() {
   if (busy.value) return
   dialog.value.close()
-  if (reprocessing.value) emit('dismiss')
+  emit('dismiss')
 }
 async function search() {
   if (!query.value.trim() || busy.value) return
@@ -56,7 +54,7 @@ async function submit(preview) {
     delete overrides.episode
   }
   const candidate = tmdb ? { media_id:String(tmdb), type:rest.type } : null
-  const body = {exact:exact.value, paths:items.value.map(r=>r.path), reset_correction:true, overrides, candidate}
+  const body = {include_seasons:includeSeasons.value, exact:exact.value, paths:items.value.map(r=>r.path), reset_correction:true, overrides, candidate}
   if (preview) {
     dialog.value.close()
     emit('preview', body)
@@ -76,7 +74,7 @@ async function submit(preview) {
 <template>
   <dialog ref="dialog" aria-labelledby="vn-setup-title" @cancel.prevent="dismiss">
     <form @submit.prevent="submit(true)">
-      <header><h3 id="vn-setup-title">{{ title }}</h3><button type="button" aria-label="关闭" :disabled="busy" @click="dismiss">×</button></header>
+      <header><h3 id="vn-setup-title">重新命名</h3><button type="button" aria-label="关闭" :disabled="busy" @click="dismiss">×</button></header>
       <main>
         <section>
           <template v-if="items.length === 1">
@@ -85,6 +83,7 @@ async function submit(preview) {
           </template>
           <b v-else>已选 {{ items.length }} 项</b>
           <p v-if="files.length < items.length && !exact">包含文件夹，会处理其全部媒体文件及文件夹本身。</p>
+          <p v-else-if="includeSeasons">整批处理时会同步命名分季文件夹。</p>
           <p>留空将按最初名称重新识别。填写的参数应用于全部选中项。</p>
         </section>
         <div class="search">

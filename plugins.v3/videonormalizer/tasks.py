@@ -23,6 +23,68 @@ def identity(path):
     return key
 
 
+# A season is an immediate child of a selected series directory. Avoid
+# treating arbitrary descendants (extras, individual episode folders) as seasons.
+_SEASON = re.compile(r"(?:s(?:eason)?[ ._-]*\d{1,3}(?!\d|e\d)|第[零一二三四五六七八九十百两\d]+季)", re.I)
+_EXTRAS = re.compile(r"^(?:extras?|bonus|samples?|trailers?|特典|花絮|预告)(?:$|[ ._-])", re.I)
+
+
+def season_folders(roots, files):
+    """Only infer season folders inside the requested roots, never loose files."""
+    roots = set(roots)
+    result = set()
+    episode_seasons = {}
+    for path in files:
+        for parent in path.parents:
+            if parent.parent not in roots or parent in roots or parent.parent == parent:
+                continue
+            if _EXTRAS.match(parent.name) or re.search(r"S\d+E\d+", parent.name, re.I) or parent.is_symlink():
+                continue
+            if _SEASON.search(parent.name) or re.fullmatch(r"\d{1,3}", parent.name):
+                result.add(parent)
+            if parent == path.parent:
+                match = re.search(r"(?<![A-Za-z0-9])S(\d{1,3})E\d+", path.name, re.I)
+                if match:
+                    episode_seasons.setdefault(parent, set()).add(int(match[1]))
+    # A title/year-only directory may also be a season. Require sibling
+    # evidence, then verify the actual work and season after recognition.
+    for parent, seasons in episode_seasons.items():
+        if len(seasons) == 1 and any(other.parent == parent.parent and len(values) == 1 and values != seasons
+                                     for other, values in episode_seasons.items()):
+            result.add(parent)
+    return sorted(result, key=str)
+
+
+def single_season(items):
+    series = set()
+    for item in items:
+        rec = item.get("recognized") or {}
+        if rec.get("type") != "电视剧" or rec.get("season") is None:
+            return False
+        series.add((rec.get("tmdb_id") or rec.get("media_id") or rec.get("title"), rec["season"]))
+    return len(series) == 1
+
+
+def notification_names(job):
+    """Capture root names before compacting rows. Never report a failed target as applied."""
+    rows = job["rows"]
+    folders = {Path(r["path"]) for r in rows if r["folder"]}
+    roots = [r for r in rows if not any(p in folders for p in Path(r["path"]).parents)]
+    lines = []
+    for row in roots[:5]:
+        before = Path(row["path"]).name
+        original = row.get("initial") or before
+        current = row["target"] if row["state"] == "ok" else before
+        kind = "文件夹" if row["folder"] else "文件"
+        if original != before:
+            lines.append(f"最初{kind}：{original}")
+        lines.append(f"原{kind}：{before}")
+        lines.append(f"现{kind}：{current}" + ("（未改名）" if before == current else ""))
+    if len(roots) > 5:
+        lines.append(f"另有 {len(roots) - 5} 项，详见任务记录")
+    return lines
+
+
 def options(body):
     from . import _normalise_candidate_spec, _normalise_recognition_overrides
     overrides = _normalise_recognition_overrides(body.get("overrides"))
@@ -140,7 +202,7 @@ class TaskQueue:
             if old.get("identity") and old["identity"] != stamp:
                 raise ValueError(f"文件身份已变化：{path.name}")
             rows[key] = dict(path=key, folder=folder, state="pending", identity=stamp,
-                             record_id=old.get("id"), **fields)
+                             record_id=old.get("id"), initial=old.get("original_name"), **fields)
 
         if mode == "preview":
             for spec in body.get("items") or []:
@@ -170,6 +232,11 @@ class TaskQueue:
                 add(path)
                 if len(rows) > 2 * DIRECTORY_MAX_FILES:
                     raise ValueError("选中的项目过多，请分批处理")
+            roots = [Path(key) for key, row in rows.items() if row["folder"]]
+            files = [Path(key) for key, row in rows.items() if not row["folder"]]
+            if not body.get("exact") or body.get("include_seasons"):
+                for season in season_folders(roots, files):
+                    add(season, inferred=True)
         elif mode == "restore":
             for spec in body.get("records") or []:
                 old = history.get(spec["id"])
@@ -246,7 +313,7 @@ class TaskQueue:
                 raise ValueError("缺少可用的子文件，已保留文件夹")
             works = {(c["recognized"].get("type"), c["recognized"].get("tmdb_id")
                       or c["recognized"].get("media_id") or c["recognized"].get("title")) for c in children}
-            if len(works) > 1:
+            if len(works) > 1 or (row.get("inferred") and not single_season(children)):
                 row.update(state="same", target=path.name)
                 return
             item = await self.plugin._preview_folder(path, children=children)
@@ -371,33 +438,46 @@ class TaskQueue:
         stats = counts(job)
         errors = [r for r in job["rows"] if r["state"] == "failed"]
         state = "cancelled" if job.get("cancel") else "partial" if errors else "completed"
+        names = notification_names(job)
         self.retire_previous_rows(job)
+        # Rows without a history ID (e.g. already-normalized episodes) also
+        # follow their renamed ancestors, deepest first.
+        for parent in job["rows"]:
+            if not parent["folder"] or parent["state"] != "ok":
+                continue
+            src = Path(parent["path"])
+            for child in job["rows"]:
+                if child.get("record_id"):
+                    continue
+                path = Path(child["path"])
+                if src in path.parents:
+                    child["path"] = str(src.with_name(parent["target"]) / path.relative_to(src))
         job.update(state=state, finished=_now_iso(), current="", stats=stats)
         job.pop("settings", None)
         for row in job["rows"]:
-            for key in ("child", "plan", "target", "operation", "identity", "pos"):
+            for key in ("child", "plan", "target", "operation", "identity", "pos", "initial"):
                 row.pop(key, None)
             if row.get("record_id") or row["state"] == "cancelled":
                 row.pop("path", None)
         self.save(job)
         try:
             self.prune()
-            await self.notify(job, errors, stats, state)
+            await self.notify(job, errors, stats, state, names)
         except Exception as exc:
             log.warning("改名通知未发送：%s", exc)
             job["message"] = "通知发送失败：" + str(exc)
             self.save(job)
 
-    async def notify(self, job, errors, stats, state):
+    async def notify(self, job, errors, stats, state, names):
         title = ("恢复原名" if job["mode"] == "restore" else "视频规范命名") + {
             "completed": "完成", "partial": "有待处理项", "cancelled": "已取消"}[state]
-        text = [job["title"], f'成功 {stats["success"]} · 无需修改 {stats["same"]} · 失败 {stats["failed"]} · 规格例外 {stats["exceptions"]}']
+        text = [*names, f'成功 {stats["success"]} · 无需修改 {stats["same"]} · 失败 {stats["failed"]} · 规格例外 {stats["exceptions"]}']
         records = {r["id"]: r for r in self.plugin._load_history()}
         if stats["exceptions"]:
-            names = [records.get(r.get("record_id"), {}).get("new_name") or Path(r.get("path") or "").name
+            exception_names = [records.get(r.get("record_id"), {}).get("new_name") or Path(r.get("path") or "").name
                      for r in job["rows"] if r.get("exception")]
             text.append("规格例外：" + "、".join(
-                m.group() if (m := re.search(r"\bS\d+E\d+\b", name, re.I)) else name for name in names[:8]))
+                m.group() if (m := re.search(r"\bS\d+E\d+\b", name, re.I)) else name for name in exception_names[:8]))
         for row in errors[:4]:
             record = records.get(row.get("record_id"), {})
             name = Path(row.get("path") or record.get("new_path") or "文件").name

@@ -577,3 +577,95 @@ def test_direct_folder_exception_and_notification(tmp_path, monkeypatch):
         assert len(notices) == 1
 
     asyncio.run(check())
+
+
+def test_dark_seasons_and_root_notification(tmp_path, monkeypatch):
+    import asyncio
+    import re
+    api, notices = _local_queue(tmp_path)
+    root = tmp_path / "暗黑S01-S03.Dark.2017-2020"
+    root.mkdir()
+    for season, count in [(1, 10), (2, 8), (3, 8)]:
+        folder = root / f"暗黑S{season:02}.Dark.WEBrip"
+        folder.mkdir()
+        (folder / "poster.jpg").write_bytes(b"cover")
+        for n in range(1, count + 1):
+            (folder / f"Dark.S{season:02}E{n:02}.mkv").write_bytes(b"video")
+
+    async def recognize(self, path, **kwargs):
+        found = re.search(r"S(\d+)E(\d+)", str(path))
+        if not found:
+            return {}
+        season, episode = map(int, found.groups())
+        return dict(media_info=dict(title="暗黑", en_title="Dark", year=2017, type="电视剧", tmdb_id=70523),
+                    meta_info=dict(begin_season=season, begin_episode=episode))
+
+    monkeypatch.setattr(plugin.MediaChain, "async_recognize_by_path", recognize, raising=False)
+    monkeypatch.setattr(plugin.probe_mod, "probe_media", lambda path: dict(
+        ok=True, video_format="2160p", video_codec="H265", video_bit="10bit", audio_codec="DDP",
+        atmos="S01E" in path))
+
+    async def check():
+        queue = api._queue()
+        response = await api.api_preview_selected(plugin.task_mod.Payload(paths=[str(root)], reset_correction=True))
+        jid = response["data"]["job_id"]
+        await api._job_tasks()[jid]
+        assert len(api._jobs()[jid]["folders"]) == 4
+        task = queue.submit(dict(mode="direct", paths=[str(root)]))
+        assert task["total"] == 30
+        await queue.worker
+        result = queue.listing()[0]
+        assert result["success"] == 30, result
+        top = next(r for r in result["items"] if r["folder"] and Path(r["path"]).parent == tmp_path)
+        parent = Path(top["path"])
+        assert "S01" not in parent.name and "Atmos" not in parent.name
+        notice = notices[0]["text"]
+        assert f"原文件夹：{root.name}" in notice and f"现文件夹：{parent.name}" in notice
+        assert notice.count("原文件夹") == 1
+        assert "S02" not in notice and "S03E" not in notice
+        for season in range(1, 4):
+            child, = parent.glob(f"*.S{season:02}.*")
+            assert child.is_dir() and (child / "poster.jpg").exists()
+            assert ("Atmos" in child.name) == (season == 1)
+        assert all(Path(r["path"]).exists() for r in result["items"])
+        queue.submit(dict(mode="restore", records=api._load_history()))
+        await queue.worker
+        assert len(list(root.rglob("Dark.S*.mkv"))) == 26
+        assert not api._load_history()
+        # Reproduce the old task records: one S01 task, then S02+S03
+        # files and the series root only. Reprocess only the latter group.
+        season1 = root / "暗黑S01.Dark.WEBrip"
+        queue.submit(dict(mode="direct", paths=[str(season1)]))
+        await queue.worker
+        legacy = [str(path) for path in root.rglob("*.mkv") if "S01" not in path.name]
+        queue.submit(dict(mode="direct", paths=legacy + [str(root)], exact=True))
+        await queue.worker
+        group, other = queue.listing()[:2]
+        assert (group["success"], other["success"]) == (17, 11)
+        paths = [r["path"] for r in group["items"]]
+        before = [r["path"] for r in other["items"]]
+        task = queue.submit(dict(mode="direct", paths=paths, exact=True, include_seasons=True))
+        assert task["total"] == 19
+        await queue.worker
+        repaired = queue.listing()[0]
+        assert (repaired["success"], repaired["same"]) == (2, 17), repaired
+        assert all(Path(p).exists() for p in before)
+        assert all(Path(r["path"]).exists() for r in repaired["items"])
+        assert all("WEBrip" not in r["path"] for r in repaired["items"])
+        assert f"最初文件夹：{root.name}" in notices[-1]["text"]
+
+
+    asyncio.run(check())
+
+
+def test_season_scope_and_failed_root_notice(tmp_path):
+    tasks = plugin.task_mod
+    names = ["Season 02", "暗黑S03.Dark", "第二季", "花絮", "Extras", "S01E02", "预告"]
+    files = [tmp_path / name / "clip.mkv" for name in names]
+    assert set(tasks.season_folders([tmp_path], files)) == {file.parent for file in files[:3]}
+    assert not tasks.season_folders([], files)
+    unnamed = [tmp_path / "Dark.2019" / "Dark.S02E01.mkv", tmp_path / "Dark.2020" / "Dark.S03E01.mkv"]
+    assert tasks.season_folders([tmp_path], unnamed) == [f.parent for f in unnamed]
+    failed = dict(path=str(tmp_path / "before"), folder=True, target="wrong", state="failed")
+    lines = tasks.notification_names({"rows": [failed]})
+    assert lines == ["原文件夹：before", "现文件夹：before（未改名）"]

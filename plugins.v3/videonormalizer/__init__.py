@@ -776,12 +776,12 @@ class VideoNormalizer(_PluginBase):
     """手动选择文件/目录 → 识别 → 预览 → 确认改名 → 历史与回滚。"""
 
     plugin_name = "视频规范命名"
-    plugin_desc = "预览或直接提交本地后台改名任务，完成后通知，支持按最初名称重新识别和恢复。"
+    plugin_desc = "一键提交后台命名，自动处理分季目录，通知列出改名前后名称，支持重新识别和恢复。"
     plugin_icon = (
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "1.4.0"
+    plugin_version = "1.4.1"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1224,7 +1224,7 @@ class VideoNormalizer(_PluginBase):
         return self._job_public(job)
 
     def _start_selection_job(
-        self, files: List[Path], folder_paths: Optional[List[Path]] = None, settings=None
+        self, files: List[Path], folder_paths: Optional[List[Path]] = None, settings=None, include_seasons=True
     ) -> Dict[str, Any]:
         """Start a background preview for selected files and selected folders."""
         self._prune_jobs()
@@ -1240,6 +1240,7 @@ class VideoNormalizer(_PluginBase):
             "items": [],
             "folders": [],
             "_settings": settings,
+            "_include_seasons": include_seasons,
             "_folder_targets": [str(path) for path in (folder_paths or [])],
             "directory_recognition": None,
             "batch_limit": DIRECTORY_MAX_FILES,
@@ -1336,7 +1337,9 @@ class VideoNormalizer(_PluginBase):
                 )
             all_items = [slot for slot in slots if isinstance(slot, dict)]
             folder_items: List[Dict[str, Any]] = []
-            for raw_folder in job.get("_folder_targets") or []:
+            targets = [Path(p) for p in job.get("_folder_targets") or []]
+            inferred = task_mod.season_folders(targets, files) if job.get("_include_seasons") else []
+            for raw_folder in targets + inferred:
                 try:
                     folder_path = Path(raw_folder)
                     prefix = str(folder_path).rstrip(os.sep) + os.sep
@@ -1345,6 +1348,8 @@ class VideoNormalizer(_PluginBase):
                         for it in all_items
                         if _as_text(it.get("path")).startswith(prefix)
                     ]
+                    if folder_path in inferred and not task_mod.single_season(child_items):
+                        continue
                     folder_items.append(
                         await self._preview_folder(folder_path, children=child_items)
                     )
@@ -1450,6 +1455,10 @@ class VideoNormalizer(_PluginBase):
                     children=job.get("items") or [],
                 )
             ]
+            for season in task_mod.season_folders([directory], files):
+                children = [it for it in job["items"] if season in Path(it["path"]).parents]
+                if task_mod.single_season(children):
+                    job["folders"].append(await self._preview_folder(season, children=children))
             job["_base_items"] = copy.deepcopy(job.get("items") or [])
             job["batch_analysis"] = batch_mod.analyze_batch(job["_base_items"])
             job["state"] = "done"
@@ -2024,7 +2033,9 @@ class VideoNormalizer(_PluginBase):
             if not files and not folder_paths:
                 return _fail("所选目录或文件中没有可处理的媒体文件")
             settings = task_mod.options(body) if body.get("reset_correction") else None
-            return _ok(self._start_selection_job(files, folder_paths, settings))
+            return _ok(self._start_selection_job(
+                files, folder_paths, settings, not body.get("exact") or body.get("include_seasons")
+            ))
         except ValueError as exc:
             return _fail(str(exc))
         except Exception as exc:

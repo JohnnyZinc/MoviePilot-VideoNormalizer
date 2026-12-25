@@ -350,7 +350,7 @@ function handleRowClick(entry, event) {
     return
   }
   if (entry.type === 'file' && entry.is_media) {
-    openFile(entry)
+    toggleSelect(entry, event.shiftKey)
   }
 }
 
@@ -444,16 +444,6 @@ async function toggleTreeNode(dir) {
 
 function navigateTreeRoot() {
   loadDirectory('/')
-}
-
-function previewEntry(entry) {
-
-  if (!entry) return
-  if (entry.type === 'dir') {
-    previewDirectoryPath(entry.path)
-  } else if (entry.is_media) {
-    openFile(entry)
-  }
 }
 
 function onDocumentKeydown(event) {
@@ -622,12 +612,6 @@ async function beginPreview(requestFactory, label, fresh = true) {
   } finally {
     if (version === requestVersion) previewLoading.value = false
   }
-}
-
-async function previewSinglePath(path, candidate = null, fresh = true) {
-  const body = { path }
-  if (candidate) body.candidate = candidate
-  return beginPreview(() => client.value.post('preview', body), path, fresh)
 }
 
 async function reviseItem(item, options = {}) {
@@ -1198,38 +1182,6 @@ function batchMappingLabel(item) {
   return `${src} → ${dst}`
 }
 
-function openFile(entry) {
-  if (!entry || entry.type !== 'file') return
-  if (!entry.is_media) {
-    notify('warning', '不是受支持的媒体文件')
-    return
-  }
-  previewSinglePath(entry.path)
-}
-
-function previewSelected() {
-  const paths = selected.value.slice()
-  if (!paths.length) return
-  beginPreview(
-    () => client.value.post('preview_selected', { paths }),
-    `已选择 ${paths.length} 项`,
-    true,
-  )
-}
-
-function previewDirectoryPath(path) {
-  if (!path) return
-  beginPreview(
-    () => client.value.post('preview', { path }),
-    path,
-    true,
-  )
-}
-
-function previewCurrentDir() {
-  previewDirectoryPath(currentPath.value)
-}
-
 function closeModal() {
   if (batchRenaming.value || batch.busy || renamingPath.value || correcting.value) return
   stopJobPolling()
@@ -1440,10 +1392,20 @@ function submitted() {
   emit('changed')
   emit('history')
 }
-function setupSelection() {
-  namingDialog.value.open(selected.value.map(path => ({
-    path, folder: entries.value.find(e => e.path === path)?.type === 'dir'
-  })))
+const submitting = ref(false)
+async function submitDirect(paths) {
+  if (submitting.value || !paths.length) return
+  submitting.value = true
+  try {
+    const result = await client.value.post('task', { mode: 'direct', paths: [...paths] })
+    clearSelection()
+    notify('success', '已提交后台命名 · ' + result.total + ' 项，完成后将发送通知')
+    emit('changed')
+  } catch (e) {
+    notify('error', errText(e))
+  } finally {
+    submitting.value = false
+  }
 }
 function previewOptions(body) {
   beginPreview(() => client.value.post('preview_selected', body), '重新识别 · ' + body.paths.length + ' 项', true)
@@ -1472,10 +1434,8 @@ defineExpose({
   },
   openRecord: (payload) => {
     if (payload.directory) return loadDirectory(payload.directory)
-    if (payload.items) return namingDialog.value.open(payload.items, true)
-    const path = payload && typeof payload === 'object' ? payload.path : payload
-    if (!path) return
-    return previewSinglePath(String(path), null, true)
+    if (payload.items) return namingDialog.value.open(payload.items, payload.includeSeasons)
+
   },
 })
 
@@ -1494,6 +1454,7 @@ onBeforeUnmount(() => {
     <NamingDialog ref="namingDialog" :client="client" @preview="previewOptions" @submitted="submitted" @dismiss="emit('history')" />
     <div v-if="flash" class="vn-flash" :class="'vn-flash-' + flash.kind" role="status">
       <span>{{ flash.text }}</span>
+      <button v-if="flash.kind === 'success'" type="button" class="vn-fm-text-btn" @click="showHistory">查看任务</button>
       <button type="button" class="vn-flash-close" aria-label="关闭提示" @click="flash = null">×</button>
     </div>
 
@@ -1573,7 +1534,8 @@ onBeforeUnmount(() => {
           title="忽略大小写"
           @click="ignoreCase = !ignoreCase; lastSelectedIndex = -1"
         ><v-icon icon="mdi-format-letter-case" size="20" /></button>
-        <button type="button" class="vn-fm-outline-btn" :disabled="browsing || !currentPath" @click="previewCurrentDir">预览当前目录</button>
+        <button v-if="!selectionCount" type="button" class="vn-fm-outline-btn" :disabled="browsing || !currentPath || currentPath === '/' || submitting"
+          title="在后台命名当前文件夹、分季目录及其中的媒体文件" @click="submitDirect([currentPath])">命名当前目录</button>
       </div>
 
       <div v-if="selectionCount" class="vn-fm-selection-bar">
@@ -1581,10 +1543,9 @@ onBeforeUnmount(() => {
 
         <span class="vn-fm-selected-count num">已选 {{ selectionCount }} 项</span>
         <div class="vn-fm-selection-actions">
-          <button type="button" class="vn-fm-outline-btn" @click="setupSelection">直接命名</button>
-          <button type="button" class="vn-fm-outline-btn vn-fm-batch-btn" :disabled="!selected.length" @click="previewSelected">
+          <button type="button" class="vn-fm-outline-btn vn-fm-batch-btn" :disabled="submitting" @click="submitDirect(selected)">
             <v-icon icon="mdi-rename-box" size="18" />
-            <span>预览改名</span>
+            <span>{{ submitting ? '提交中…' : '直接命名' }}</span>
           </button>
         </div>
       </div>
@@ -1677,7 +1638,8 @@ onBeforeUnmount(() => {
                   <span class="vn-fm-time num">{{ formatTime(entry.mtime) }}</span>
                   <span class="vn-fm-row-actions" @click.stop>
                     <button v-if="entry.type === 'dir' || entry.is_media" type="button" class="vn-fm-menu-btn"
-                      :aria-label="'预览 ' + entry.name" @click.stop="previewEntry(entry)">预览</button>
+                      :disabled="submitting" :aria-label="'直接命名 ' + entry.name" title="提交后台命名"
+                      @click.stop="submitDirect([entry.path])">命名</button>
 
                   </span>
                 </div>
@@ -1737,7 +1699,7 @@ onBeforeUnmount(() => {
                 <button v-for="match in seriesSearch.matches" :key="match.tmdb_id" type="button" class="vn-btn vn-btn-sm" @click="selectSeries(match)">{{ match.title }} {{ match.year }} · TMDB {{ match.tmdb_id }}</button>
               </div>
               <p v-if="mediaItems.length > 1" class="vn-small">更新整批预览会覆盖单项编辑，包含未勾选文件。默认保留各集原集号。</p>
-              <p v-else-if="!folderItems.length" class="vn-small">只预览当前文件。需要同步目录名时，请从作品文件夹进入预览。</p>
+              <p v-else-if="!folderItems.length" class="vn-small">只处理当前文件。需要同步目录名时，请选择作品文件夹。</p>
               <div class="vn-batch-grid">
                 <label v-if="mediaItems.length > 1" class="vn-edit-field vn-batch-baseline">
                   <span>参考剧集</span>
