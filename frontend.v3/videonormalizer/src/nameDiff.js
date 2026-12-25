@@ -1,4 +1,4 @@
-const episode = /\bS\d+E\d+\b/i
+const episode = /\b(S\d+)E\d+\b/i
 const pattern = name => name.replace(episode, '{季集}')
 
 // Keep dotted titles, channel layouts and release groups intact. Never render
@@ -30,11 +30,12 @@ function tokenDiff(sample, name) {
       lengths[i][j] = a[i] === b[j] ? 1 + lengths[i+1][j+1] : Math.max(lengths[i+1][j], lengths[i][j+1])
   const missing = []
   let i = 0, j = 0
-  let removed = [], added = 0
+  let removed = [], added = []
   function flushGap() {
-    missing.push(...removed.slice(added))
+    for (const part of added) part.expected = removed.shift()
+    missing.push(...removed)
     removed = []
-    added = 0
+    added = []
   }
   while (i < a.length || j < b.length) {
     if (a[i] === b[j]) {
@@ -46,15 +47,18 @@ function tokenDiff(sample, name) {
       if (!['.', '-'].includes(a[i])) removed.push(original[i].text)
       i++
     } else {
-      if (!['.', '-'].includes(b[j])) added++
-      parts[j++].changed = true
+      if (!['.', '-'].includes(b[j])) {
+        parts[j].changed = true
+        added.push(parts[j])
+      }
+      j++
     }
   }
   flushGap()
   return { parts, missing }
 }
 
-export function compareEpisodes(items, nameOf) {
+function compareSeason(items, nameOf) {
   const groups = new Map()
   const exceptions = new Map()
   for (const item of items) {
@@ -86,5 +90,40 @@ export function compareEpisodes(items, nameOf) {
       exceptions.set(row.item, { parts, missing })
     }
   }
-  return { sample: fields || tokens(name), exceptions }
+  return { sample: fields || tokens(name), exceptions, name }
+}
+
+// Compare within the same directory and season before pagination or filtering.
+export function compareEpisodes(items, nameOf) {
+  const seasons = new Map()
+  const exceptions = new Map()
+  const samples = []
+  for (const item of items) {
+    const name = nameOf(item)
+    if (!name || item.folder) continue
+    const season = (name.match(episode) || item.new_name?.match(episode))?.[1]?.toUpperCase()
+    if (!season) continue
+    const path = item.path || ''
+    const key = path.slice(0, path.lastIndexOf('/') + 1) + season
+    if (!seasons.has(key)) seasons.set(key, { season, rows: [] })
+    seasons.get(key).rows.push(item)
+  }
+  for (const { season, rows } of seasons.values()) {
+    const result = compareSeason(rows, nameOf)
+    if (!result.sample) continue
+    samples.push({ season, parts:result.sample, count:result.exceptions.size })
+    for (const [item, diff] of result.exceptions) {
+      exceptions.set(item, { ...diff, reference:result.name })
+    }
+  }
+  return { samples, sample:samples.length === 1 ? samples[0].parts : null, exceptions }
+}
+
+export function compareRecords(job) {
+  const result = compareEpisodes(job.items.filter(r => r.state !== 'failed'), r => r.path.split('/').pop())
+  job.exceptions = result.exceptions.size
+  for (const r of job.items) {
+    r.diff = result.exceptions.get(r)
+    r.exception = !!r.diff
+  }
 }

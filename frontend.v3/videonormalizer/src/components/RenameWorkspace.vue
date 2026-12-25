@@ -466,7 +466,9 @@ onMounted(async () => {
 /* ----------------------------- preview / modal ----------------------------- */
 const modalOpen = ref(false)
 const inspecting = ref(false)
+const recordedDiffs = ref(new Map())
 function inspectRecords(items) {
+  recordedDiffs.value = new Map(items.filter(r => r.diff).map(r => [r.path, r.diff]))
   const paths = items.map(r => r.path)
   inspecting.value = true
   beginPreview(() => client.value.post('preview_selected', { paths, exact: true }),
@@ -1198,6 +1200,7 @@ function closeModal() {
   requestVersion++
   modalOpen.value = false
   inspecting.value = false
+  recordedDiffs.value.clear()
   nextTick(() => opener?.focus?.({ preventScroll: true }))
   preview.value = null
   previewError.value = ''
@@ -1287,7 +1290,12 @@ const displayedItems = computed(() => {
   return filteredItems.value.slice(start, start + dirView.pageSize)
 })
 const comparison = computed(() => compareEpisodes(mediaItems.value, effectiveNewName))
-const difference = item => comparison.value.exceptions.get(item)
+const difference = item => {
+  if (inspecting.value && mediaItems.value.length === 1 && item.old_name === effectiveNewName(item)) {
+    return recordedDiffs.value.get(item.path)
+  }
+  return comparison.value.exceptions.get(item)
+}
 const excluded = reactive(new Set())
 const batchOpen = ref(false)
 const correcting = ref(false)
@@ -1839,7 +1847,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="vn-filter-row">
                 <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'all' }" @click="setDirFilter('all')">全部 {{ dirStatusCounts.all }}</button>
-                <button v-if="comparison.sample || dirView.status === 'exceptions'" type="button"
+                <button v-if="comparison.samples.length || dirView.status === 'exceptions'" type="button"
                   class="vn-filter-btn vn-exceptions" :class="{ 'vn-has-diff': comparison.exceptions.size }"
                   :aria-pressed="dirView.status === 'exceptions'" @click="setDirFilter(dirView.status === 'exceptions' ? 'all' : 'exceptions')">
                   只看例外 <b>{{ comparison.exceptions.size }}</b>
@@ -1856,11 +1864,14 @@ onBeforeUnmount(() => {
             <div v-if="!isJobRunning && !actionItems.length" class="vn-empty">没有可预览的项目。</div>
             <div v-else-if="!isJobRunning && isMultiMode && !filteredItems.length" class="vn-empty">没有符合当前搜索或筛选条件的项目。</div>
 
-            <div v-if="comparison.sample" class="vn-example vn-names">
-              <small>剧集命名示例</small>
-              <strong><template v-for="(part, index) in comparison.sample" :key="index">{{ part.prefix }}<span
-                :class="['vn-segment', 'vn-tone-' + (index % 5)]" :title="part.label">{{ part.text }}</span></template></strong>
-            </div>
+            <details v-if="comparison.samples.length" :open="comparison.samples.length === 1" class="vn-details">
+              <summary>{{ comparison.samples.length > 1 ? '分季命名示例（' + comparison.samples.length + ' 组）' : '剧集命名示例' }}</summary>
+              <div v-for="(example,i) in comparison.samples" :key="i" class="vn-example vn-names">
+                <small v-if="comparison.samples.length > 1">{{ example.season }} · 例外 {{ example.count }}</small>
+                <strong><template v-for="(part, index) in example.parts" :key="index">{{ part.prefix }}<span
+                  :class="['vn-segment', 'vn-tone-' + (index % 5)]" :title="part.label">{{ part.text }}</span></template></strong>
+              </div>
+            </details>
 
             <div v-if="folderItems.length && !filtering" class="vn-folder-list">
               <div

@@ -671,3 +671,14 @@ def test_season_scope_and_failed_root_notice(tmp_path):
     failed = dict(path=str(tmp_path / "before"), folder=True, target="wrong", state="failed")
     lines = tasks.notification_names({"rows": [failed]})
     assert lines == ["原文件夹：before", "现文件夹：before（未改名）"]
+
+
+def test_exception_baseline_per_season_in_shared_directory():
+    rows = [
+        dict(path=f"/show/{season}-{i}.mkv", folder=False,
+             target=f"Office.S0{season}E{i:02}.DDP.{channels}.mkv")
+        for season, specs in [(3, ("2.0", "5.1", "2.0")), (4, ("5.1", "2.0", "5.1"))]
+        for i, channels in enumerate(specs, 1)
+    ]
+    plugin.task_mod.mark_exceptions(rows)
+    assert [r["exception"] for r in rows] == [False, True, False] * 2

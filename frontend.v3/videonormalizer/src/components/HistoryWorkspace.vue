@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { compareRecords } from '../nameDiff.js'
 import { historyTree, selectBranch } from '../historyTree.js'
 import { createClient, errText } from '../api.js'
 
@@ -39,7 +40,15 @@ const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / 20)))
 const visible = computed(() => filtered.value.slice((page.value-1)*20,page.value*20))
 const basename = path => path.split('/').pop()
 const directory = path => path.slice(0,path.lastIndexOf('/')) || '/'
-const chosen = j => j.items.filter(r=>selected.value.includes(r.path))
+const onlyExceptions = ref(false)
+const collapsed = ref(new Set())
+const scope = j => onlyExceptions.value ? j.items.filter(r => r.exception) : j.items
+const chosen = j => scope(j).filter(r=>selected.value.includes(r.path))
+function filterExceptions(job) {
+  if (expanded.value !== job.id) toggle(job)
+  onlyExceptions.value = !onlyExceptions.value
+  collapsed.value.clear()
+}
 function defaults(j) {
   if (!j.pending) return j.items
   const failed = j.items.filter(r=>r.state==='failed')
@@ -52,7 +61,8 @@ const rows = computed(() => {
   const checked = new Set(selected.value)
   function flatten(nodes) {
     return nodes.flatMap(node => {
-      const open = opened.value.has(node.item.path)
+      if (onlyExceptions.value && !node.exceptions) return []
+      const open = onlyExceptions.value ? !collapsed.value.has(node.item.path) : opened.value.has(node.item.path)
       const count = node.branch.filter(r => checked.has(r.path)).length
       return [{ node, r:node.item, open, count }, ...(open ? flatten(node.children) : [])]
     })
@@ -60,10 +70,12 @@ const rows = computed(() => {
   return flatten(roots.value)
 })
 function toggleFolder(path) {
-  if (opened.value.has(path)) opened.value.delete(path)
-  else opened.value.add(path)
+  const set = onlyExceptions.value ? collapsed.value : opened.value
+  if (set.has(path)) set.delete(path)
+  else set.add(path)
 }
 function toggle(job) {
+  onlyExceptions.value = false
   opened.value.clear()
   expanded.value = expanded.value === job.id ? '' : job.id
   selected.value = defaults(job).map(r=>r.path)
@@ -75,7 +87,10 @@ async function refresh() {
   try {
     const data = await client.get('tasks')
     if (id !== version) return
-    tasks.value = data.items || []
+    const jobs = data.items || []
+    for (const job of jobs) if (!active(job)) compareRecords(job)
+    tasks.value = jobs
+    if (!jobs.find(j => j.id === expanded.value)?.exceptions) onlyExceptions.value = false
     if (loading.value && expanded.value) {
       const index = tasks.value.findIndex(j=>j.id===expanded.value)
       if (index>=0) {
@@ -170,7 +185,8 @@ function elapsed(j) {
         <span>成功 {{ j.success }}</span>
         <span v-if="j.same">无需修改 {{ j.same }}</span>
         <span v-if="j.failed" :class="{warning:j.pending}">失败 {{ j.failed }} · 待处理 {{ j.pending }}</span>
-        <span v-if="j.exceptions">规格例外 {{ j.exceptions }}</span>
+        <button v-if="j.exceptions && !active(j)" class="exceptions" :aria-pressed="expanded===j.id && onlyExceptions"
+          @click="filterExceptions(j)">{{ expanded===j.id && onlyExceptions ? '显示全部' : '只看例外' }} · {{ j.exceptions }}</button>
       </div>
       <progress v-if="active(j)" :value="j.mode==='direct' ? j.done+j.prepared : j.done" :max="j.mode==='direct' ? 2*j.total : j.total" />
       <small v-if="active(j) && j.current">{{ j.current }}</small>
@@ -178,13 +194,15 @@ function elapsed(j) {
       <div v-if="expanded===j.id" class="details">
         <p v-if="!j.items.length">正在准备任务…</p>
         <div v-else-if="!active(j)" class="tools">
-          <label><input type="checkbox" :indeterminate="chosen(j).length>0 && chosen(j).length<j.items.length" :checked="chosen(j).length===j.items.length" @change="selected=$event.target.checked?j.items.map(r=>r.path):[]" /> 全选 {{ j.items.length }} 项</label>
+          <label><input type="checkbox" :indeterminate="chosen(j).length>0 && chosen(j).length<scope(j).length"
+            :checked="chosen(j).length===scope(j).length" @change="selected=$event.target.checked?scope(j).map(r=>r.path):[]" />
+            {{ onlyExceptions ? '全选例外' : '全选' }} {{ scope(j).length }} 项</label>
           <button :disabled="!chosen(j).length" @click="reopen(chosen(j),j)">重新命名（{{ chosen(j).length }}）</button>
           <button :disabled="busy || !chosen(j).some(r=>r.id)" @click="restore(chosen(j))">恢复原名</button>
         </div>
         <div class="row" v-for="{node,r,open,count} in rows" :key="r.path"
           :style="{ '--level': Math.min(node.depth, 5) }" :class="{ branch:r.folder }">
-          <input v-if="!active(j)" type="checkbox" :checked="count===node.branch.length"
+          <input v-if="!active(j) && !(onlyExceptions && r.folder)" type="checkbox" :checked="count===node.branch.length"
             :indeterminate="count>0 && count<node.branch.length" :aria-label="'选择 '+basename(r.path)"
             @change="selected=selectBranch(selected,node,$event.target.checked)" />
           <button class="entry" :title="r.path" :aria-expanded="node.children.length ? open : undefined"
@@ -194,7 +212,10 @@ function elapsed(j) {
             <v-icon :icon="r.folder ? (open?'mdi-folder-open':'mdi-folder') : 'mdi-file-video-outline'"
               :color="r.folder?'primary':undefined" size="20" />
             <span class="name">
-              <strong>{{ basename(r.path) }}</strong>
+              <strong v-if="r.diff"><template v-for="(part,i) in r.diff.parts" :key="i">{{ part.prefix }}<mark
+                v-if="part.changed" :title="part.expected ? '本季常见规格为 ' + part.expected : '本集新增'">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></strong>
+              <strong v-else>{{ basename(r.path) }}</strong>
+              <small v-if="r.diff?.missing.length"><mark class="missing">缺少 {{ r.diff.missing.join('、') }}</mark></small>
               <small v-if="r.original && r.original!==basename(r.path)">最初　{{ r.original }}</small>
               <span class="warning" v-if="r.error">{{ r.error }}</span>
             </span>
@@ -203,9 +224,9 @@ function elapsed(j) {
             <span v-if="r.folder && node.files">{{ node.files }} 个视频</span>
             <span v-if="r.state==='same'">无需修改</span>
             <span v-if="node.failed" class="warning">失败 {{ node.failed }}</span>
-            <span v-if="node.exceptions" class="warning">规格例外 {{ node.exceptions }}</span>
+            <span v-if="r.folder && node.exceptions" class="warning">规格例外 {{ node.exceptions }}</span>
           </span>
-          <template v-if="!active(j)">
+          <template v-if="!active(j) && !(onlyExceptions && r.folder)">
             <button class="link" @click="emit('inspect',node.branch)">预览</button>
             <button class="link retry" @click="reopen(node.branch,j)">重新命名</button>
             <details>
@@ -246,6 +267,11 @@ article { padding:16px 18px; border:1px solid var(--vn-line); border-radius:12px
 .heading:hover { background:transparent; color:rgb(var(--v-theme-primary,105,65,210)) }
 .name { flex:1; min-width:0; display:grid; gap:4px }
 small,.stats,.arrow { font-size:12px; opacity:.72; font-weight:400 }
+mark,.exceptions { color:inherit; background:rgba(242,163,24,.21); border:1px solid #d9951a; border-radius:4px; padding:1px 4px; font-weight:700 }
+mark { box-decoration-break:clone; -webkit-box-decoration-break:clone }
+mark.missing { border-style:dashed }
+button.exceptions { padding:3px 9px; border-radius:14px }
+button.exceptions[aria-pressed=true],button.exceptions:hover { background:#ffc459; color:#382300 }
 .stats { margin:9px 0 0 20px; gap:16px; font-size:13px }
 .status { background:rgba(30,170,119,.14); border-radius:20px; padding:4px 10px; font-size:12px; font-weight:600 }
 .status.live { background:var(--vn-accent-soft) }

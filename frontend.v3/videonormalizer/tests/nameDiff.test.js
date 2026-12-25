@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { compareEpisodes } from '../src/nameDiff.js'
+import { compareEpisodes, compareRecords } from '../src/nameDiff.js'
 
 const nameOf = item => item.manual ?? item.new_name
 const render = parts => parts.map(p => p.prefix + p.text).join('')
@@ -42,4 +42,42 @@ test('ties use first pattern, movies and empty names stay outside the comparison
   assert.equal(render(result.sample), first.new_name)
   assert.equal(result.exceptions.size, 1)
   assert.equal(compareEpisodes(rows.slice(2), nameOf).sample, null)
+})
+
+test('The Office: each season uses its own channels in history, full preview and season preview', () => {
+  const items = []
+  const counts = [6,22,25,19,28,26,27,24,27]
+  counts.forEach((count,i) => {
+    const season = i+1
+    for (let e=1; e<=count; e++) {
+      const odd = season===3 && e<=9 || season===4 && e<=8
+      const stereo = [1,2,3,5].includes(season) !== odd
+      const name = 'The.Office.S0'+season+'E'+e+'.1080p.DDP.'+(stereo?'2.0':'5.1')+'-Group.mkv'
+      items.push({path:'/show/S0'+season+'/'+name, new_name:name})
+    }
+  })
+  const job = {items}
+  compareRecords(job)
+  assert.equal(job.exceptions,17)
+  const all = compareEpisodes(items,nameOf)
+  assert.deepEqual(all.samples.map(s=>s.count),[0,0,9,8,0,0,0,0,0])
+  for (const row of items) {
+    assert.deepEqual(all.exceptions.get(row),row.diff)
+    if (!row.diff) continue
+    const changed = row.diff.parts.filter(p=>p.changed)
+    assert.deepEqual(changed.map(p=>p.text),[row.path.includes('/S03/')?'5.1':'2.0'])
+    assert.equal(changed[0].expected,changed[0].text==='5.1'?'2.0':'5.1')
+    assert.equal(render(row.diff.parts),row.new_name)
+  }
+  const third = items.filter(r=>r.path.includes('/S03/'))
+  assert.equal(compareEpisodes(third,nameOf).exceptions.size,9)
+  const mixed = items.map(r=>({...r,path:'/show/'+r.new_name}))
+  assert.equal(compareEpisodes(mixed,nameOf).exceptions.size,17)
+})
+
+test('same season in different directories stays independent', () => {
+  const items = ['a','b'].flatMap(dir => [1,2,3].map(n=>({
+    path:'/'+dir+'/'+n,new_name:'Test.S01E'+n+'.'+(dir==='a'?'720p':'1080p')+'.mkv'
+  })))
+  assert.equal(compareEpisodes(items,nameOf).exceptions.size,0)
 })

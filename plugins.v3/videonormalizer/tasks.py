@@ -121,10 +121,12 @@ def mark_exceptions(rows):
     groups = {}
     for row in rows:
         name = row.get("target", "")
-        if row["folder"] or not re.search(r"\bS\d+E\d+\b", name, re.I):
+        match = re.search(r"\b(S\d+)E\d+\b", name, re.I)
+        if row["folder"] or not match:
             continue
         pattern = re.sub(r"\bS\d+E\d+\b", "{}", name, count=1, flags=re.I)
-        groups.setdefault(str(Path(row["path"]).parent), []).append((row, pattern))
+        key = (Path(row["path"]).parent, match.group(1).upper())
+        groups.setdefault(key, []).append((row, pattern))
     for group in groups.values():
         common = Counter(pattern for _, pattern in group).most_common(1)[0][0]
         for row, pattern in group:
