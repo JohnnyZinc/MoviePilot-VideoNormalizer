@@ -387,3 +387,193 @@ def test_frame_rate_detail_shows_both_values():
     detail = plugin._ffprobe_comparison_values(dict(ok=True, fps=25, fps_source="r_frame_rate",
                                                     r_frame_rate="25", avg_frame_rate="89350/3657"))
     assert detail["fps"] == "基础 25（采用） · 平均 24.4326"
+
+
+
+def _local_queue(tmp_path):
+    import copy
+    api = plugin.VideoNormalizer()
+    data, notices = {}, []
+    api.get_data = lambda k: copy.deepcopy(data.get(k))
+    api.save_data = lambda k, v: data.update({k: copy.deepcopy(v)})
+    api.get_data_path = lambda: tmp_path
+    api.post_message = lambda **kw: notices.append(kw)
+    return api, notices
+
+
+def _approved(api, path, target):
+    token = api._issue_preview_token(dict(path=str(path), old_name=path.name,
+                                         new_name=target, is_folder=path.is_dir()), {"title": "测试"})
+    return dict(path=str(path), new_name=target, preview_token=token)
+
+
+def test_queue_persistence_and_restore(tmp_path):
+    import asyncio
+    api, notices = _local_queue(tmp_path)
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    video = folder / "A.mp4"
+    video.write_bytes(b"test")
+
+    async def check():
+        queue = api._queue()
+        first = queue.submit(dict(mode="preview", items=[
+            _approved(api, video, "B.mp4"), _approved(api, folder, "renamed")]))
+        queue.control(first["id"], "pause")
+        await queue.worker
+        assert video.exists()
+        queue.control(first["id"], "resume")
+        queue.worker.cancel()
+        queue = plugin.task_mod.TaskQueue(api)
+        assert queue.listing()[0]["state"] == "interrupted"
+        queue.control(first["id"], "resume")
+        await queue.worker
+        assert queue.listing()[0]["success"] == 2
+        assert len(notices) == 1
+        next_path = tmp_path / "renamed" / "B.mp4"
+        rid = next(r["id"] for r in api._load_history() if r["new_name"] == "B.mp4")
+        queue.submit(dict(mode="preview", items=[_approved(api, next_path, "C.mp4"),
+                                                 _approved(api, next_path.parent, "final")]))
+        await queue.worker
+        records = api._load_history()
+        assert len(records) == 2
+        record = next(r for r in records if r["id"] == rid)
+        assert record["original_name"] == "A.mp4" and record["new_name"] == "C.mp4"
+        assert Path(record["new_path"]).exists()
+        assert not queue.listing()[1]["items"]
+        queue.submit(dict(mode="restore", records=records))
+        await queue.worker
+        assert video.read_bytes() == b"test"
+        assert not api._load_history()
+        assert not api._load_lineages()
+        assert len(notices) == 3
+
+    asyncio.run(check())
+
+
+def test_queue_failure_reprocess_and_cancel(tmp_path):
+    import asyncio
+    api, notices = _local_queue(tmp_path)
+    folder = tmp_path / "series"
+    folder.mkdir()
+    video = folder / "A.mkv"
+    video.write_bytes(b"test")
+    conflict = folder / "B.mkv"
+    conflict.write_bytes(b"other")
+
+    async def check():
+        queue = api._queue()
+        queue.submit(dict(mode="preview", items=[_approved(api, video, conflict.name),
+                                                 _approved(api, folder, "new")]))
+        await queue.worker
+        assert queue.listing()[0]["pending"] == 2
+        assert conflict.read_bytes() == b"other"
+        assert video.exists() and not api._load_history()
+        assert "失败 2" in notices[0]["text"]
+        queue.submit(dict(mode="preview", items=[_approved(api, video, "C.mkv")]))
+        await queue.worker
+        assert queue.listing()[1]["pending"] == 1
+        path = folder / "C.mkv"
+        stop = queue.submit(dict(mode="preview", items=[_approved(api, path, "D.mkv")]))
+        queue.control(stop["id"], "cancel")
+        await queue.worker
+        assert queue.listing()[0]["state"] == "cancelled"
+        assert path.exists()
+        queue.submit(dict(mode="preview", items=[_approved(api, path, "D.mkv")]))
+        path.write_bytes(b"different")
+        await queue.worker
+        assert queue.listing()[0]["failed"] == 1
+        assert path.exists()
+
+    asyncio.run(check())
+
+
+def test_direct_recognition_and_reprocess(tmp_path, monkeypatch):
+    import asyncio
+    api, notices = _local_queue(tmp_path)
+    source = tmp_path / "old.S01E01.mp4"
+    source.write_bytes(b"video")
+    origins = []
+
+    async def recognize(self, path, **kwargs):
+        origins.append(path)
+        return dict(media_info=dict(title="测试", year=2020, type="电视剧", tmdb_id=123),
+                    meta_info=dict(begin_season=1, begin_episode=1))
+
+    monkeypatch.setattr(plugin.MediaChain, "async_recognize_by_path", recognize, raising=False)
+    monkeypatch.setattr(plugin.probe_mod, "probe_media", lambda path: dict(
+        ok=True, video_format="1080p", video_codec="H265", video_bit="8bit", audio_codec="AAC"))
+
+    async def check():
+        queue = api._queue()
+        queue.submit(dict(mode="direct", paths=[str(source)],
+                          overrides=dict(title="其他", season=4, episode=6)))
+        await queue.worker
+        assert queue.listing()[0]["success"] == 1, queue.listing()
+        current = api._load_history()[0]["new_path"]
+        assert "S04E06" in current
+        queue.submit(dict(mode="direct", paths=[current]))
+        await queue.worker
+        assert origins == [str(source), str(source)]
+        assert queue.listing()[0]["success"] == 1, queue.listing()
+        assert len(api._load_history()) == 1
+        assert "S01E01" in api._load_history()[0]["new_name"]
+        assert "其他" not in api._load_history()[0]["new_name"]
+        assert len(notices) == 2
+
+    asyncio.run(check())
+
+
+def test_task_crash_after_write_and_before_checkpoint(tmp_path):
+    import asyncio
+    api, notices = _local_queue(tmp_path)
+    source = tmp_path / "A.mp4"
+    source.write_bytes(b"video")
+
+    async def check():
+        queue = api._queue()
+        result = queue.submit(dict(mode="preview", items=[_approved(api, source, "B.mp4")]))
+        queue.worker.cancel()
+        job = queue.jobs[result["id"]]
+        job["state"] = "running"
+        await queue.apply(job, job["rows"][0])
+        # Filesystem and MP history updated, SQLite still says "writing".
+        assert (tmp_path / "B.mp4").exists()
+        resumed = plugin.task_mod.TaskQueue(api)
+        resumed.control(result["id"], "resume")
+        await resumed.worker
+        assert resumed.listing()[0]["success"] == 1
+        assert len(api._load_history()) == len(notices) == 1
+
+    asyncio.run(check())
+
+
+def test_direct_folder_exception_and_notification(tmp_path, monkeypatch):
+    import asyncio
+    api, notices = _local_queue(tmp_path)
+    folder = tmp_path / "series"
+    folder.mkdir()
+    for n in [1, 2, 3]:
+        (folder / f"show.S01E0{n}.mp4").write_bytes(b"video")
+
+    async def recognize(self, path, **kwargs):
+        return dict(media_info=dict(title="测试", year=2020, type="电视剧", tmdb_id=123),
+                    meta_info=dict(begin_season=1, begin_episode=int(Path(path).stem[-1])))
+
+    monkeypatch.setattr(plugin.MediaChain, "async_recognize_by_path", recognize, raising=False)
+    monkeypatch.setattr(plugin.probe_mod, "probe_media", lambda path: dict(
+        ok=True, video_format="1080p", video_codec="H265",
+        video_bit="8bit" if "E02" in path else "10bit", audio_codec="AAC"))
+
+    async def check():
+        queue = api._queue()
+        queue.submit(dict(mode="direct", paths=[str(folder)]))
+        await queue.worker
+        result = queue.listing()[0]
+        assert result["success"] == 4, result
+        assert result["exceptions"] == 1
+        assert all(Path(item["path"]).exists() for item in result["items"])
+        assert "S01E02" in notices[0]["text"]
+        assert len(notices) == 1
+
+    asyncio.run(check())

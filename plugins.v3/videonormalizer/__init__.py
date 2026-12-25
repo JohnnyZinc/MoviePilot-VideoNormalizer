@@ -41,6 +41,7 @@ except Exception:  # pragma: no cover - 仅本地隔离测试时
 
     logger = _logging.getLogger("videonormalizer")
 
+from . import tasks as task_mod
 from . import naming as naming_mod
 from . import batch as batch_mod
 from . import probe as probe_mod
@@ -775,12 +776,12 @@ class VideoNormalizer(_PluginBase):
     """手动选择文件/目录 → 识别 → 预览 → 确认改名 → 历史与回滚。"""
 
     plugin_name = "视频规范命名"
-    plugin_desc = "手动选择文件或目录，按统一规范预览改名前后的字段与来源，确认后执行规范化重命名。"
+    plugin_desc = "预览或直接提交本地后台改名任务，完成后通知，支持按最初名称重新识别和恢复。"
     plugin_icon = (
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "1.3.1"
+    plugin_version = "1.4.0"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -802,6 +803,9 @@ class VideoNormalizer(_PluginBase):
         return bool(getattr(self, "_enabled", False))
 
     def stop_service(self) -> None:
+        if getattr(self, "_rename_queue", None):
+            self._rename_queue.stop()
+            self._rename_queue = None
         cache = getattr(self, "_preview_cache", None)
         if isinstance(cache, dict):
             cache.clear()
@@ -843,6 +847,14 @@ class VideoNormalizer(_PluginBase):
 
     def get_api(self) -> List[Dict[str, Any]]:
         return [
+            {
+                "path": "/tasks", "methods": ["GET"], "endpoint": self.api_tasks,
+                "auth": "bear", "summary": "查询后台改名任务",
+            },
+            {
+                "path": "/task", "methods": ["POST"], "endpoint": self.api_task,
+                "auth": "bear", "summary": "提交或管理本地改名任务",
+            },
             {
                 "path": "/config",
                 "endpoint": self.api_config,
@@ -925,6 +937,47 @@ class VideoNormalizer(_PluginBase):
     # ------------------------------------------------------------------
     # 路径解析 / 文件浏览（所有插件进程可达的绝对路径）
     # ------------------------------------------------------------------
+
+    def _queue(self):
+        if getattr(self, "_rename_queue", None) is None:
+            self._rename_queue = task_mod.TaskQueue(self)
+        return self._rename_queue
+
+    async def api_tasks(self) -> Dict[str, Any]:
+        try:
+            return _ok({"items": self._queue().listing()})
+        except Exception as exc:
+            return _fail("读取任务失败：%s" % exc)
+
+    async def api_task(self, request: Request) -> Dict[str, Any]:
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                return _fail("请求必须为对象")
+            queue = self._queue()
+            action = body.get("action")
+            if action == "forget":
+                if any(j["state"] in task_mod.ACTIVE for j in queue.jobs.values()):
+                    return _fail("请先结束未完成的任务")
+                rid = body.get("id")
+                records = self._load_history()
+                record = next((r for r in records if r["id"] == rid), None)
+                if not record or record.get("operation_id") != body.get("operation_id"):
+                    return _fail("记录已变化，请刷新")
+                lineages = self._load_lineages()
+                self._save_lineages([r for r in lineages if r.get("record_id") != rid])
+                try:
+                    self._save_history([r for r in records if r["id"] != rid])
+                except Exception:
+                    self._save_lineages(lineages)
+                    raise
+                return _ok()
+            if action:
+                queue.control(body.get("id"), action)
+                return _ok()
+            return _ok(queue.submit(body))
+        except Exception as exc:
+            return _fail("任务操作失败：%s" % exc)
 
     def _resolve_allowed(self, raw_path: Any) -> Path:
         """把用户给的路径规范化为绝对路径；不再受根目录白名单限制。"""
@@ -1051,7 +1104,9 @@ class VideoNormalizer(_PluginBase):
         cache = self._cache()
         self._prune_preview_cache()
         token = uuid.uuid4().hex
+        path = Path(item["path"])
         cache[token] = {
+            "identity": task_mod.identity(path) if path.exists() else None,
             "created_at": time.time(),
             "path": item.get("path"),
             "old_name": item.get("old_name"),
@@ -1169,7 +1224,7 @@ class VideoNormalizer(_PluginBase):
         return self._job_public(job)
 
     def _start_selection_job(
-        self, files: List[Path], folder_paths: Optional[List[Path]] = None
+        self, files: List[Path], folder_paths: Optional[List[Path]] = None, settings=None
     ) -> Dict[str, Any]:
         """Start a background preview for selected files and selected folders."""
         self._prune_jobs()
@@ -1184,6 +1239,7 @@ class VideoNormalizer(_PluginBase):
             "processed": 0,
             "items": [],
             "folders": [],
+            "_settings": settings,
             "_folder_targets": [str(path) for path in (folder_paths or [])],
             "directory_recognition": None,
             "batch_limit": DIRECTORY_MAX_FILES,
@@ -1244,7 +1300,8 @@ class VideoNormalizer(_PluginBase):
                         item = await self._preview_one(
                             file_path,
                             probe_enabled=True,
-                            fallback_media=parent_media.get(str(file_path.parent)),
+                            fallback_media=None if job.get("_settings") else parent_media.get(str(file_path.parent)),
+                            **(task_mod.for_index(job["_settings"], index) if job.get("_settings") else {}),
                         )
                     except Exception as exc:
                         logger.exception(
@@ -1574,6 +1631,8 @@ class VideoNormalizer(_PluginBase):
             if candidate_spec is not None:
                 media = await self._recognize_candidate(meta, candidate_spec)
 
+                if media is None:
+                    raise ValueError("未找到指定作品，请核对 TMDB ID 与类型")
             if media is None and fallback_media is not None:
                 media = fallback_media
 
@@ -1924,7 +1983,7 @@ class VideoNormalizer(_PluginBase):
                 return _fail("paths 必须是文件路径数组")
             if not raw_paths:
                 return _fail("请至少选择一个文件或目录")
-            if len(raw_paths) > DIRECTORY_MAX_FILES:
+            if len(raw_paths) > (2 if body.get("exact") else 1) * DIRECTORY_MAX_FILES:
                 return _fail("一次最多选择 %d 项" % DIRECTORY_MAX_FILES)
 
             files: List[Path] = []
@@ -1939,6 +1998,8 @@ class VideoNormalizer(_PluginBase):
                     if str(target) not in seen_folders:
                         seen_folders.add(str(target))
                         folder_paths.append(target)
+                    if body.get("exact"):
+                        continue
                     found = self._collect_media_files(target, DIRECTORY_MAX_FILES + 1)
                     if len(files) + len(found) > DIRECTORY_MAX_FILES:
                         return _fail(
@@ -1958,9 +2019,12 @@ class VideoNormalizer(_PluginBase):
                     continue
                 seen.add(str(target))
                 files.append(target)
+            if len(files) > DIRECTORY_MAX_FILES:
+                return _fail("所选媒体文件过多，请分批处理")
             if not files and not folder_paths:
                 return _fail("所选目录或文件中没有可处理的媒体文件")
-            return _ok(self._start_selection_job(files, folder_paths))
+            settings = task_mod.options(body) if body.get("reset_correction") else None
+            return _ok(self._start_selection_job(files, folder_paths, settings))
         except ValueError as exc:
             return _fail(str(exc))
         except Exception as exc:
@@ -2480,19 +2544,13 @@ class VideoNormalizer(_PluginBase):
     # ------------------------------------------------------------------
 
     def _load_lineages(self) -> List[Dict[str, Any]]:
-        try:
-            raw = self.get_data(LINEAGE_KEY)
-        except Exception:
-            return []
+        raw = self.get_data(LINEAGE_KEY)
         if raw is None:
             return []
         if isinstance(raw, str):
-            try:
-                raw = json.loads(raw)
-            except Exception:
-                return []
+            raw = json.loads(raw)
         if not isinstance(raw, list):
-            return []
+            raise ValueError("改名数据格式异常，已停止操作")
         return [dict(item) for item in raw if isinstance(item, dict)]
 
     def _save_lineages(self, lineages: List[Dict[str, Any]]) -> None:
@@ -2513,19 +2571,13 @@ class VideoNormalizer(_PluginBase):
         return dict(max(matches, key=lambda item: _as_text(item.get("updated_at"))))
 
     def _load_history(self) -> List[Dict[str, Any]]:
-        try:
-            raw = self.get_data(HISTORY_KEY)
-        except Exception:
-            return []
+        raw = self.get_data(HISTORY_KEY)
         if raw is None:
             return []
         if isinstance(raw, str):
-            try:
-                raw = json.loads(raw)
-            except Exception:
-                return []
+            raw = json.loads(raw)
         if not isinstance(raw, list):
-            return []
+            raise ValueError("改名数据格式异常，已停止操作")
         return [dict(item) for item in raw if isinstance(item, dict)]
 
     def _save_history(self, records: List[Dict[str, Any]]) -> None:
@@ -2627,7 +2679,9 @@ class VideoNormalizer(_PluginBase):
                 return _fail("源路径不是目录：%s" % current)
             if not is_folder and not current.is_file():
                 return _fail("源路径不是普通文件：%s" % current)
-            if new_target.exists():
+            if record.get("identity") and task_mod.identity(current) != record["identity"]:
+                return _fail("源文件身份已变化，请重新预览")
+            if os.path.lexists(new_target):
                 return _fail(("目标目录已存在，拒绝覆盖：%s" if is_folder else "目标文件已存在，拒绝覆盖：%s") % new_target)
             if new_target == current:
                 return _fail("新名称与旧名称相同，无需改名")
@@ -2639,14 +2693,20 @@ class VideoNormalizer(_PluginBase):
                 except OSError:
                     file_size = None
 
+            records = self._load_history()
+            history_snapshot = copy.deepcopy(records)
+            lineages = self._load_lineages()
+            old_record = next((r for r in records if r.get("new_path") == str(current)
+                               and r.get("status") == "completed"), None)
+            stamp = task_mod.identity(current)
+            if old_record and old_record.get("identity") and old_record["identity"] != stamp:
+                return _fail("同名文件已被替换，请核对并清理旧记录")
             try:
                 current.rename(new_target)
             except OSError as exc:
                 return _fail("重命名失败：%s" % exc)
 
-            records = self._load_history()
             now = _now_iso()
-            lineages = self._load_lineages()
             if is_folder:
                 old_prefix = str(current).rstrip(os.sep) + os.sep
                 new_prefix = str(new_target).rstrip(os.sep) + os.sep
@@ -2685,15 +2745,19 @@ class VideoNormalizer(_PluginBase):
                         if cached_new != cached.get("new_path"):
                             cached["new_path"] = cached_new
 
-                entry_id = uuid.uuid4().hex
+                if old_record:
+                    records.remove(old_record)
+                entry_id = old_record["id"] if old_record else uuid.uuid4().hex
+                origin = Path(old_record["original_path"]) if old_record else current
                 new_record: Dict[str, Any] = {
                     "id": entry_id,
+                    "identity": stamp,
                     "operation_id": operation_id,
                     "ts": now,
-                    "original_path": str(current),
+                    "original_path": str(origin),
                     "new_path": str(new_target),
-                    "original_name": old_name,
-                    "old_name": old_name,
+                    "original_name": origin.name,
+                    "old_name": origin.name,
                     "new_name": new_name,
                     "title": record.get("title") or "",
                     "tmdb_id": record.get("tmdb_id"),
@@ -2707,9 +2771,9 @@ class VideoNormalizer(_PluginBase):
                     "warnings": [],
                     "kind": "folder",
                     "lineage_id": None,
-                    "origin_path": str(current),
-                    "origin_name": old_name,
-                    "origin_directory": str(current.parent),
+                    "origin_path": str(origin),
+                    "origin_name": origin.name,
+                    "origin_directory": str(origin.parent),
                     "lineage_step": 1,
                 }
                 records.insert(0, new_record)
@@ -2718,6 +2782,7 @@ class VideoNormalizer(_PluginBase):
                     try:
                         self._save_lineages(lineages)
                     except Exception:
+                        self._save_history(history_snapshot)
                         raise
                 except Exception as exc:
                     try:
@@ -2738,7 +2803,7 @@ class VideoNormalizer(_PluginBase):
                         "lineage_id": None,
                         "origin_path": new_record["origin_path"],
                         "origin_name": new_record["origin_name"],
-                        "updated": False,
+                        "updated": bool(old_record),
                     }
                 )
             matches = [
@@ -2815,6 +2880,7 @@ class VideoNormalizer(_PluginBase):
             )
             new_record: Dict[str, Any] = {
                 "id": entry_id,
+                "identity": stamp,
                 "operation_id": operation_id,
                 "ts": now,
                 "original_path": lineage["origin_path"],
@@ -2849,6 +2915,7 @@ class VideoNormalizer(_PluginBase):
                 try:
                     self._save_lineages(lineages)
                 except Exception:
+                    self._save_history(history_snapshot)
                     raise
             except Exception as exc:
                 try:
@@ -2909,13 +2976,15 @@ class VideoNormalizer(_PluginBase):
             is_folder_record = _as_text(record.get("kind")) == "folder"
 
             try:
-                original_path = self._resolve_allowed(record.get("original_path"))
                 new_path = self._resolve_allowed(record.get("new_path"))
+                if str(new_path) != record["new_path"] or (record.get("identity") and task_mod.identity(new_path) != record["identity"]):
+                    return _fail("目标已被替换，无法恢复")
+                original_path = new_path.with_name(Path(record["original_path"]).name)
             except ValueError as exc:
                 return _fail(str(exc))
 
             if is_folder_record:
-                if original_path.exists():
+                if os.path.lexists(original_path):
                     return _fail("原始目录已存在，无法回滚：%s" % original_path)
                 if not new_path.exists():
                     return _fail("改名后的目录不存在，无法回滚：%s" % new_path)
@@ -2956,7 +3025,7 @@ class VideoNormalizer(_PluginBase):
 
                 record["status"] = "undone"
                 record["undone_at"] = _now_iso()
-                records[index] = record
+                records.pop(index)
                 try:
                     self._save_history(records)
                     try:
@@ -2976,7 +3045,7 @@ class VideoNormalizer(_PluginBase):
                     return _fail("回滚后写历史或谱系失败，已尝试恢复：%s" % exc)
                 return _ok(record)
 
-            if original_path.exists():
+            if os.path.lexists(original_path):
                 return _fail("原始路径已存在，无法回滚：%s" % original_path)
             if not new_path.exists():
                 return _fail("改名后的文件不存在，无法回滚：%s" % new_path)
@@ -3013,31 +3082,11 @@ class VideoNormalizer(_PluginBase):
                         lineage_index = i
                         break
             if lineage_index is not None:
-                lineage = dict(lineages[lineage_index])
-                origin_path_text = _as_text(
-                    lineage.get("origin_path") or record.get("origin_path")
-                )
-                if str(original_path) == origin_path_text:
-                    # 已回滚到插件第一次接手时的最初文件，移除谱系；历史记录保留。
-                    lineages.pop(lineage_index)
-                else:
-                    lineage["current_path"] = str(original_path)
-                    lineage["current_name"] = original_path.name
-                    lineage["updated_at"] = _now_iso()
-                    lineage["rename_count"] = max(
-                        1, int(lineage.get("rename_count") or 1) - 1
-                    )
-                    if "lineage_correction_before" in record:
-                        before = record.get("lineage_correction_before")
-                        if isinstance(before, Mapping):
-                            lineage["correction"] = dict(before)
-                        else:
-                            lineage.pop("correction", None)
-                    lineages[lineage_index] = lineage
+                lineages.pop(lineage_index)
 
             record["status"] = "undone"
             record["undone_at"] = _now_iso()
-            records[index] = record
+            records.pop(index)
             try:
                 self._save_history(records)
                 try:

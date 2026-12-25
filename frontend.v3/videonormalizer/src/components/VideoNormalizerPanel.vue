@@ -12,7 +12,8 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['action'])
-const tab = ref('rename')
+const taskId = new URLSearchParams(location.hash.split('?')[1] || location.search).get('task')
+const tab = ref(taskId ? 'history' : 'rename')
 const renameRef = ref(null)
 const hasApi = computed(() => !!(props.api && typeof props.api.get === 'function' && typeof props.api.post === 'function'))
 
@@ -31,7 +32,6 @@ function selectTab(next) {
 function onHistoryReopen(payload) {
   tab.value = 'rename'
   nextTick(() => {
-    renameRef.value?.refresh?.()
     renameRef.value?.openRecord?.(payload)
   })
 }
@@ -66,7 +66,7 @@ function refreshRename() {
               role="tab"
               :aria-selected="tab === 'history'"
               @click="selectTab('history')"
-            >改名记录</button>
+            >任务记录</button>
           </div>
           <button
             v-if="tab === 'rename'"
@@ -93,6 +93,7 @@ function refreshRename() {
         v-if="tab === 'history'"
         :api="props.api"
         :plugin-id="props.pluginId"
+        :task-id="taskId"
         @changed="onHistoryChanged"
         @reopen="onHistoryReopen"
       />

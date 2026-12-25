@@ -1,5 +1,6 @@
 <script setup>
 import { compareEpisodes } from '../nameDiff.js'
+import NamingDialog from './NamingDialog.vue'
 import PreviewHeading from './PreviewHeading.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { createClient, errText, formatSize } from '../api.js'
@@ -502,7 +503,7 @@ const previewLabel = ref('')
 const renamedAny = ref(false)
 const renamingPath = ref('')
 const batchRenaming = ref(false)
-const batchState = reactive({ done: 0, total: 0 })
+const namingDialog = ref()
 const candState = reactive({})
 const editState = reactive({})
 const batch = reactive({
@@ -1433,98 +1434,35 @@ async function useCandidate(item, candidate) {
 }
 
 /* ----------------------------- rename ----------------------------- */
-async function confirmRename(item, opts = {}) {
-  const silent = !!opts.silent
-  if (!item || !canRenameNow(item)) return false
-  if (renamingPath.value || (batchRenaming.value && !silent)) return false
-  renamingPath.value = item.path
-  try {
-    const requestedName = String(effectiveNewName(item) || '').trim()
-    const data = await client.value.post('rename', {
-      path: item.path,
-      operation_id: opts.operationId,
-      preview_token: item.preview_token,
-      new_name: requestedName,
-    })
-    const actualName = (data && data.new_name) || requestedName
-    const actualPath = (data && data.new_path) || ''
-    if (item.is_folder && actualPath) {
-      if (currentPath.value === item.path) currentPath.value = actualPath
-      const oldPrefix = String(item.path || '').replace(/\/+$/, '') + '/'
-      const newPrefix = String(actualPath).replace(/\/+$/, '') + '/'
-      for (const other of actionItems.value) {
-        if (other === item || other._renamed) continue
-        if (typeof other.path === 'string' && other.path.startsWith(oldPrefix)) {
-          const skipped = excluded.delete(other.path)
-          other.path = newPrefix + other.path.slice(oldPrefix.length)
-          if (skipped) excluded.add(other.path)
-          if (typeof other.directory === 'string' && other.directory.startsWith(oldPrefix.replace(/\/$/, ''))) {
-            other.directory = other.directory === oldPrefix.replace(/\/$/, '')
-              ? String(actualPath)
-              : newPrefix + other.directory.slice(oldPrefix.length)
-          }
-          if (typeof other.new_path === 'string' && other.new_path.startsWith(oldPrefix)) {
-            other.new_path = newPrefix + other.new_path.slice(oldPrefix.length)
-          }
-        }
-      }
-      item.path = actualPath
-      item.directory = actualPath.replace(/\/[^/]+$/, '')
-    }
-    item.new_name = actualName
-    if (actualPath) item.new_path = actualPath
-    delete item._manual_name
-    item._renamed = true
-    item.preview_token = ''
-    delete item._renameError
-    renamedAny.value = true
-    if (!silent) {
-      result.value = '已改名 1 项，可在改名记录中撤销。'
-      notify('success', `已改名：${actualName}`)
-      emit('changed')
-    }
-    return true
-  } catch (e) {
-    const message = errText(e)
-    item._renameError = message
-    if (!silent) notify('error', '改名失败：' + message)
-    return false
-  } finally {
-    // 文件夹改名后 item.path 会切到新目录，不能再用它判断是否清理进行中的标记。
-    renamingPath.value = ''
-  }
+function submitted() {
+  clearSelection()
+  if (modalOpen.value) closeModal()
+  emit('changed')
+  emit('history')
 }
-
-async function confirmAllReady() {
-  if (batchRenaming.value || isJobRunning.value) return
-  const items = readyItems.value.slice()
-  if (!items.length) return
+function setupSelection() {
+  namingDialog.value.open(selected.value.map(path => ({
+    path, folder: entries.value.find(e => e.path === path)?.type === 'dir'
+  })))
+}
+function previewOptions(body) {
+  beginPreview(() => client.value.post('preview_selected', body), '重新识别 · ' + body.paths.length + ' 项', true)
+}
+async function enqueue(items) {
+  if (!items.length || batchRenaming.value || isJobRunning.value) return
   batchRenaming.value = true
-  const operationId = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8,'0')).join('')
-  batchState.done = 0
-  batchState.total = items.length
-  let success = 0
-  let failed = 0
+  result.value = ''
   try {
-    for (const item of items) {
-      const ok = await confirmRename(item, { silent: true, operationId })
-      if (ok) success += 1
-      else failed += 1
-      batchState.done += 1
-    }
-    result.value = failed ? '已改名 ' + success + ' 项，失败 ' + failed + ' 项，请展开查看原因。' : '已改名 ' + success + ' 项，可在改名记录中撤销。'
-    if (success) {
-      notify(failed ? 'warning' : 'success', failed
-        ? `改名完成：成功 ${success} 项，失败 ${failed} 项`
-        : `已改名 ${success} 项`)
-      emit('changed')
-    } else if (failed) {
-      const firstError = items.find((x) => x._renameError && x._renameError) || {}
-      notify('error', `改名失败 ${failed} 项：${firstError._renameError || '请重试'}`)
-    }
+    await client.value.post('task', { mode:'preview', items:items.map(item => ({
+      path:item.path, preview_token:item.preview_token, new_name:effectiveNewName(item)
+    })) })
+  } catch (e) {
+    result.value = errText(e)
+    return
   } finally {
     batchRenaming.value = false
   }
+  submitted()
 }
 
 /* ----------------------------- cleanup ----------------------------- */
@@ -1533,6 +1471,8 @@ defineExpose({
     if (currentPath.value) return loadDirectory(currentPath.value)
   },
   openRecord: (payload) => {
+    if (payload.directory) return loadDirectory(payload.directory)
+    if (payload.items) return namingDialog.value.open(payload.items, true)
     const path = payload && typeof payload === 'object' ? payload.path : payload
     if (!path) return
     return previewSinglePath(String(path), null, true)
@@ -1551,6 +1491,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="vn-rename">
+    <NamingDialog ref="namingDialog" :client="client" @preview="previewOptions" @submitted="submitted" @dismiss="emit('history')" />
     <div v-if="flash" class="vn-flash" :class="'vn-flash-' + flash.kind" role="status">
       <span>{{ flash.text }}</span>
       <button type="button" class="vn-flash-close" aria-label="关闭提示" @click="flash = null">×</button>
@@ -1640,6 +1581,7 @@ onBeforeUnmount(() => {
 
         <span class="vn-fm-selected-count num">已选 {{ selectionCount }} 项</span>
         <div class="vn-fm-selection-actions">
+          <button type="button" class="vn-fm-outline-btn" @click="setupSelection">直接命名</button>
           <button type="button" class="vn-fm-outline-btn vn-fm-batch-btn" :disabled="!selected.length" @click="previewSelected">
             <v-icon icon="mdi-rename-box" size="18" />
             <span>预览改名</span>
@@ -2027,7 +1969,7 @@ onBeforeUnmount(() => {
                       type="button"
                       class="vn-btn vn-btn-sm vn-btn-primary"
                       :disabled="!canRenameNow(item) || renamingPath === item.path || isJobRunning || batchRenaming"
-                      @click="confirmRename(item)"
+                      @click="enqueue([item])"
                     >{{ renamingPath === item.path ? '改名中…' : '已核对，仅改此项' }}</button>
                     <span v-if="item._renamed" class="vn-done-mark">✓ 已改名</span>
                   </div>
@@ -2311,8 +2253,8 @@ onBeforeUnmount(() => {
             v-if="!renamedAny || readyItems.length || batchRenaming"
             class="vn-btn vn-btn-primary"
             :disabled="!readyItems.length || batchOpen || correcting || batch.busy || !!renamingPath || isJobRunning || batchRenaming"
-            @click="confirmAllReady"
-          >{{ batchOpen ? '请先更新预览或收起编辑' : batchRenaming ? '改名中 ' + batchState.done + '/' + batchState.total : '确认改名（' + readyItems.length + '）' }}</button>
+            @click="enqueue(readyItems)"
+          >{{ batchOpen ? '请先更新预览或收起编辑' : batchRenaming ? '提交中…' : '确认改名（' + readyItems.length + '）' }}</button>
 
         </footer>
       </section>
@@ -4302,4 +4244,5 @@ onBeforeUnmount(() => {
   .vn-item-summary .vn-names { flex-basis:65% }
   .vn-example { padding:0 }
 }
+.vn-fm-selection-bar { flex-wrap:wrap; height:auto }
 </style>

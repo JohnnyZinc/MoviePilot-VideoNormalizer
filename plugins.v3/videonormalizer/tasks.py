@@ -1,0 +1,467 @@
+"""Serial local rename queue. Only unfinished tasks keep an execution plan."""
+import asyncio
+import json
+import logging
+import re
+import sqlite3
+import time
+import uuid
+from collections import Counter
+from contextlib import closing
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+ACTIVE = {"queued", "running", "paused", "interrupted"}
+DONE = {"ok", "failed", "same", "cancelled"}
+
+
+def identity(path):
+    st = path.stat()
+    key = [st.st_dev, st.st_ino]
+    if not path.is_dir():
+        key.extend([st.st_size, st.st_mtime_ns])
+    return key
+
+
+def options(body):
+    from . import _normalise_candidate_spec, _normalise_recognition_overrides
+    overrides = _normalise_recognition_overrides(body.get("overrides"))
+    candidate = _normalise_candidate_spec(body.get("candidate"))
+    return dict(overrides=overrides, candidate=candidate, reset_correction=True,
+                overrides_provided=True)
+
+
+def for_index(settings, index):
+    args = dict(settings)
+    overrides = dict(args["overrides"])
+    if overrides.get("episode") is not None:
+        overrides["episode"] += index
+    args["overrides"] = overrides
+    return args
+
+
+class Payload:
+    def __init__(self, **data):
+        self.data = data
+
+    async def json(self):
+        return self.data
+
+
+def counts(job):
+    states = Counter(row["state"] for row in job["rows"])
+    return dict(total=len(job["rows"]), done=sum(states[k] for k in DONE),
+                success=states["ok"], failed=states["failed"], same=states["same"],
+                exceptions=sum(bool(row.get("exception")) for row in job["rows"]))
+
+
+def mark_exceptions(rows):
+    groups = {}
+    for row in rows:
+        name = row.get("target", "")
+        if row["folder"] or not re.search(r"\bS\d+E\d+\b", name, re.I):
+            continue
+        pattern = re.sub(r"\bS\d+E\d+\b", "{}", name, count=1, flags=re.I)
+        groups.setdefault(str(Path(row["path"]).parent), []).append((row, pattern))
+    for group in groups.values():
+        common = Counter(pattern for _, pattern in group).most_common(1)[0][0]
+        for row, pattern in group:
+            row["exception"] = pattern != common
+
+
+def auto_error(item, settings):
+    if item.get("status") not in ("ready", "same", "collection"):
+        return item.get("error") or "未识别到作品，请指定 TMDB 或手动填写"
+    rec = item.get("recognized") or {}
+    probe = item.get("probe") or {}
+    if not probe.get("ok") or not probe.get("video_format") or not probe.get("video_codec"):
+        return probe.get("error") or "无法确认视频规格，请预览核对"
+    if not rec.get("title") or rec.get("type") not in ("电视剧", "电影"):
+        return "无法确认作品标题或类型"
+    if not (rec.get("tmdb_id") or rec.get("media_id") or settings["overrides"].get("title")):
+        return "缺少作品 ID，请手动指定作品"
+    if rec["type"] == "电视剧" and (rec.get("season") is None or rec.get("episode") is None):
+        return "缺少季号或集号"
+    if item.get("needs_review") or len(item.get("candidates") or []) > 1:
+        return "存在多个候选或识别冲突，请预览核对"
+    return ""
+
+
+class TaskQueue:
+    def __init__(self, plugin):
+        self.plugin = plugin
+        self.worker = None
+        self.path = plugin.get_data_path() / "rename-tasks.sqlite3"
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS steps (job TEXT, pos INTEGER, body TEXT NOT NULL, PRIMARY KEY(job,pos))")
+            self.jobs = {key: dict(json.loads(body), rows=[]) for key, body in db.execute("SELECT id,body FROM jobs ORDER BY rowid")}
+            for key, body in db.execute("SELECT job,body FROM steps ORDER BY job,pos"):
+                self.jobs[key]["rows"].append(json.loads(body))
+        for job in self.jobs.values():
+            if job["state"] in ("queued", "running"):
+                job.update(state="interrupted", message="服务重启，请核对后继续")
+                self.save(job)
+
+    def save(self, job, step=None):
+        # Checkpoint one item at a time. A 500-file job must not rewrite 500
+        # serialized preview plans on every progress update.
+        header = {k: v for k, v in job.items() if k != "rows"}
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("INSERT INTO jobs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+                       (job["id"], json.dumps(header, ensure_ascii=False)))
+            if step is None:
+                db.execute("DELETE FROM steps WHERE job=?", (job["id"],))
+                steps = enumerate(job["rows"])
+            else:
+                steps = [(step["pos"], step)]
+            db.executemany("INSERT OR REPLACE INTO steps VALUES (?,?,?)",
+                           ((job["id"], pos, json.dumps(row, ensure_ascii=False)) for pos, row in steps))
+
+    def submit(self, body):
+        from . import DIRECTORY_MAX_FILES, PREVIEW_TTL_SECONDS, _is_media_path, _now_iso
+        mode = body.get("mode")
+        rows = {}
+        settings = {}
+        history = {r["id"]: r for r in self.plugin._load_history() if r.get("status") == "completed"}
+        by_path = {r["new_path"]: r for r in history.values()}
+
+        def add(path, **fields):
+            if path == path.parent:
+                raise ValueError("不能命名根目录")
+            if path.is_symlink() or not path.exists() or path.resolve() != path:
+                raise ValueError(f"路径已失效或为链接：{path}")
+            folder = path.is_dir()
+            if not folder and (not path.is_file() or not _is_media_path(path)):
+                raise ValueError(f"不支持的媒体文件：{path.name}")
+            key = str(path)
+            old = by_path.get(key, {})
+            stamp = identity(path)
+            if old.get("identity") and old["identity"] != stamp:
+                raise ValueError(f"文件身份已变化：{path.name}")
+            rows[key] = dict(path=key, folder=folder, state="pending", identity=stamp,
+                             record_id=old.get("id"), **fields)
+
+        if mode == "preview":
+            for spec in body.get("items") or []:
+                token = spec.get("preview_token")
+                cached = self.plugin._cache().get(token)
+                if not cached or time.time() - cached["created_at"] > PREVIEW_TTL_SECONDS:
+                    raise ValueError("预览已过期，请重新预览")
+                path = Path(cached["path"])
+                if str(path) != spec.get("path") or (cached.get("identity") and identity(path) != cached["identity"]):
+                    raise ValueError(f"预览后文件已变化：{path.name}")
+                add(path, plan=dict(cached), target=spec["new_name"].strip())
+        elif mode == "direct":
+            settings = options(body)
+            paths = body.get("paths")
+            if not isinstance(paths, list) or not 1 <= len(paths) <= 2 * DIRECTORY_MAX_FILES:
+                raise ValueError("请选择文件或文件夹")
+            for raw in paths:
+                path = self.plugin._resolve_allowed(raw)
+                if Path(raw).is_symlink():
+                    raise ValueError("不能直接处理符号链接")
+                if path.is_dir() and not body.get("exact"):
+                    children = self.plugin._collect_media_files(path, DIRECTORY_MAX_FILES + 1)
+                    if not children or len(children) > DIRECTORY_MAX_FILES:
+                        raise ValueError(f"目录没有媒体文件或超过 {DIRECTORY_MAX_FILES} 个文件：{path.name}")
+                    for child in children:
+                        add(child)
+                add(path)
+                if len(rows) > 2 * DIRECTORY_MAX_FILES:
+                    raise ValueError("选中的项目过多，请分批处理")
+        elif mode == "restore":
+            for spec in body.get("records") or []:
+                old = history.get(spec["id"])
+                if not old or old.get("operation_id") != spec.get("operation_id"):
+                    raise ValueError("记录已更新，请刷新后重试")
+                add(Path(old["new_path"]), operation=old.get("operation_id"), target=old["original_name"])
+        else:
+            raise ValueError("未知任务类型")
+        if not rows or sum(not x["folder"] for x in rows.values()) > DIRECTORY_MAX_FILES or len(rows) > 2 * DIRECTORY_MAX_FILES:
+            raise ValueError(f"请选择 1 至 {DIRECTORY_MAX_FILES} 个媒体文件")
+        for existing in self.jobs.values():
+            if existing["state"] in ACTIVE:
+                for row in existing["rows"]:
+                    p = Path(row["path"])
+                    if any(p == q or p in q.parents or q in p.parents for q in map(Path, rows)):
+                        raise ValueError("已有任务正在处理这些路径，请先完成或取消该任务")
+        ordered = sorted(rows.values(), key=lambda r: (r["folder"], -len(Path(r["path"]).parts) if r["folder"] else 0))
+        for pos, row in enumerate(ordered):
+            row["pos"] = pos
+        job = dict(id=uuid.uuid4().hex, state="queued", mode=mode, created=_now_iso(),
+                   title=Path(next(iter(rows))).name, rows=ordered, settings=settings)
+        self.save(job)
+        self.jobs[job["id"]] = job
+        self.start()
+        return {"id": job["id"], "total": len(ordered)}
+
+    def start(self):
+        if not self.worker or self.worker.done():
+            self.worker = asyncio.create_task(self.run())
+
+    def stop(self):
+        if self.worker and not self.worker.done():
+            self.worker.cancel()
+        for job in self.jobs.values():
+            if job["state"] in ("queued", "running"):
+                job["state"] = "interrupted"
+                self.save(job)
+
+    def control(self, key, action):
+        job = self.jobs.get(key)
+        if not job or job["state"] not in ACTIVE:
+            raise ValueError("任务已结束，请刷新")
+        if action == "pause" and job["state"] in ("queued", "running"):
+            job["state"] = "paused"
+        elif action == "resume" and job["state"] in ("paused", "interrupted"):
+            job.update(state="queued", message="")
+        elif action == "cancel":
+            job.update(cancel=True, state="queued")
+        else:
+            raise ValueError("操作与任务状态不匹配")
+        self.save(job)
+        self.start()
+
+    async def run(self):
+        while True:
+            job = next((j for j in self.jobs.values() if j["state"] == "queued"), None)
+            if not job:
+                return
+            try:
+                job["state"] = "running"
+                await self.execute(job)
+            except Exception as exc:
+                log.exception("后台改名中断")
+                job.update(state="interrupted", message=str(exc))
+                self.save(job)
+
+    async def prepare(self, job, row, index):
+        path = Path(row["path"])
+        if identity(path) != row["identity"]:
+            raise ValueError("提交后源文件已变化")
+        if row["folder"]:
+            children = [r["child"] for r in job["rows"] if "child" in r and path in Path(r["path"]).parents]
+            if not children:
+                raise ValueError("缺少可用的子文件，已保留文件夹")
+            works = {(c["recognized"].get("type"), c["recognized"].get("tmdb_id")
+                      or c["recognized"].get("media_id") or c["recognized"].get("title")) for c in children}
+            if len(works) > 1:
+                row.update(state="same", target=path.name)
+                return
+            item = await self.plugin._preview_folder(path, children=children)
+            if item["status"] not in ("ready", "same", "collection"):
+                raise ValueError(item.get("error") or "文件夹识别失败")
+        else:
+            item = await self.plugin._preview_one(path, probe_enabled=True, **for_index(job["settings"], index))
+            error = auto_error(item, job["settings"])
+            if error:
+                raise ValueError(error)
+            row["child"] = {k: item[k] for k in ("recognized", "new_name", "path")}
+        row["target"] = item["new_name"]
+        if item["status"] in ("same", "collection"):
+            row["state"] = "same"
+        else:
+            row["plan"] = self.plugin._cache().pop(item["preview_token"])
+
+    async def execute(self, job):
+        rows = job["rows"]
+        if job["mode"] == "direct":
+            for index, row in enumerate(rows):
+                if job["state"] != "running":
+                    return
+                if job.get("cancel") or row["state"] != "pending" or "plan" in row:
+                    continue
+                job["current"] = "识别 " + Path(row["path"]).name
+                try:
+                    await self.prepare(job, row, index)
+                except Exception as exc:
+                    row.update(state="failed", error=str(exc))
+                self.save(job, row)
+                await asyncio.sleep(0)
+        if job["state"] != "running":
+            return
+        if job["mode"] != "restore":
+            mark_exceptions(rows)
+            titles = {r["plan"].get("title") for r in rows if r.get("plan") and r["plan"].get("title")}
+            if len(titles) == 1:
+                job["title"] = next(iter(titles))
+            elif len(titles) > 1:
+                job["title"] = f"{len(titles)} 部作品"
+        targets = Counter(str(Path(r["path"]).parent / r["target"]) for r in rows if r.get("target"))
+        for row in rows:
+            if job["state"] != "running":
+                return
+            if row["state"] in DONE:
+                continue
+            path = Path(row["path"])
+            job["current"] = path.name
+            if job.get("cancel") and (row["state"] != "writing" or path.exists()):
+                row["state"] = "cancelled"
+                continue
+            try:
+                if row["folder"] and any(r["state"] == "failed" and path in Path(r["path"]).parents for r in rows):
+                    raise ValueError("子项未完成，已暂缓文件夹改名")
+                if targets[str(path.parent / row["target"])] > 1:
+                    raise ValueError("批次内有多个同名目标，已跳过")
+                await self.apply(job, row)
+            except (OSError, ValueError) as exc:
+                row.update(state="failed", error=str(exc))
+            self.save(job, row)
+            await asyncio.sleep(0.01)
+        if job["state"] == "running":
+            await self.finish(job)
+
+    async def apply(self, job, row):
+        path = Path(row["path"])
+        restore = job["mode"] == "restore"
+        if row["state"] == "writing":
+            # A restart may have happened after the rename but before checkpoint.
+            dest = path.with_name(row["target"])
+            if not path.exists() and dest.exists() and identity(dest) == row["identity"]:
+                records = self.plugin._load_history()
+                if restore and not any(r["id"] == row["record_id"] for r in records):
+                    row.update(state="ok")
+                    return
+                record = next((r for r in records if r.get("operation_id") == job["id"]
+                               and r.get("new_path") == str(dest)), None)
+                if record and not restore:
+                    row.update(state="ok", record_id=record["id"])
+                    return
+                raise ValueError("中断时已发生改名但缺少记录，请先核实磁盘状态")
+        if path.resolve() != path or identity(path) != row["identity"]:
+            raise ValueError("源文件已变化，已停止处理此项")
+        row["state"] = "writing"
+        self.save(job, row)
+        if restore:
+            result = await self.plugin.api_rollback(Payload(id=row["record_id"], operation_id=row["operation"]))
+        else:
+            token = uuid.uuid4().hex
+            cache = self.plugin._cache()
+            cache[token] = dict(row["plan"], created_at=time.time())
+            try:
+                result = await self.plugin.api_rename(Payload(path=str(path), preview_token=token,
+                                                            new_name=row["target"], operation_id=job["id"]))
+            finally:
+                cache.pop(token, None)
+        if not result["success"]:
+            raise ValueError(result["message"])
+        if not restore:
+            row["record_id"] = result["data"]["id"]
+        row["state"] = "ok"
+
+    def retire_previous_rows(self, job):
+        # Keep task totals but drop superseded references, including failures
+        # before the first successful rename (these do not yet have record IDs).
+        handled = [r for r in job["rows"] if r["state"] != "cancelled"]
+        ids = {r["record_id"] for r in handled if r.get("record_id")}
+        paths = {r["path"] for r in handled}
+        for previous in self.jobs.values():
+            if previous is job or previous["state"] in ACTIVE:
+                continue
+            keep = [r for r in previous["rows"] if r.get("record_id") not in ids and r.get("path") not in paths]
+            if len(keep) != len(previous["rows"]):
+                previous["rows"] = keep
+                if previous["state"] == "partial" and not any(r["state"] == "failed" for r in keep):
+                    previous["state"] = "resolved"
+                self.save(previous)
+
+    async def finish(self, job):
+        from . import _now_iso
+        stats = counts(job)
+        errors = [r for r in job["rows"] if r["state"] == "failed"]
+        state = "cancelled" if job.get("cancel") else "partial" if errors else "completed"
+        self.retire_previous_rows(job)
+        job.update(state=state, finished=_now_iso(), current="", stats=stats)
+        job.pop("settings", None)
+        for row in job["rows"]:
+            for key in ("child", "plan", "target", "operation", "identity", "pos"):
+                row.pop(key, None)
+            if row.get("record_id") or row["state"] == "cancelled":
+                row.pop("path", None)
+        self.save(job)
+        try:
+            self.prune()
+            await self.notify(job, errors, stats, state)
+        except Exception as exc:
+            log.warning("改名通知未发送：%s", exc)
+            job["message"] = "通知发送失败：" + str(exc)
+            self.save(job)
+
+    async def notify(self, job, errors, stats, state):
+        title = ("恢复原名" if job["mode"] == "restore" else "视频规范命名") + {
+            "completed": "完成", "partial": "有待处理项", "cancelled": "已取消"}[state]
+        text = [job["title"], f'成功 {stats["success"]} · 无需修改 {stats["same"]} · 失败 {stats["failed"]} · 规格例外 {stats["exceptions"]}']
+        records = {r["id"]: r for r in self.plugin._load_history()}
+        if stats["exceptions"]:
+            names = [records.get(r.get("record_id"), {}).get("new_name") or Path(r.get("path") or "").name
+                     for r in job["rows"] if r.get("exception")]
+            text.append("规格例外：" + "、".join(
+                m.group() if (m := re.search(r"\bS\d+E\d+\b", name, re.I)) else name for name in names[:8]))
+        for row in errors[:4]:
+            record = records.get(row.get("record_id"), {})
+            name = Path(row.get("path") or record.get("new_path") or "文件").name
+            text.append(f'{name}：{row["error"]}')
+        if errors:
+            text.append("在「视频规范命名 → 任务记录」中选择重新命名。")
+        from app.schemas import types
+        kwargs = {}
+        if hasattr(types, "MessageType"):
+            kwargs["mtype"] = types.MessageType.Plugin
+        try:
+            from app.sdk.config import settings
+            kwargs["link"] = settings.MP_DOMAIN(f'#/plugin-app/VideoNormalizer/main?task={job["id"]}')
+        except (ImportError, AttributeError, TypeError):
+            pass
+        await asyncio.to_thread(self.plugin.post_message, title=title, text="\n".join(text), **kwargs)
+
+    def prune(self):
+        finished = [j for j in self.jobs.values() if j["state"] in ("completed", "cancelled", "resolved")]
+        if len(finished) <= 100:
+            return
+        with closing(sqlite3.connect(self.path)) as db, db:
+            for job in finished[:-100]:
+                db.execute("DELETE FROM steps WHERE job=?", (job["id"],))
+                db.execute("DELETE FROM jobs WHERE id=?", (job["id"],))
+                self.jobs.pop(job["id"])
+
+    def listing(self):
+        # Each current file is shown only in its latest task. Older runs keep counts.
+        records = {r["id"]: r for r in self.plugin._load_history() if r.get("status") == "completed"}
+        seen = set()
+        result = []
+        for job in reversed(list(self.jobs.values())):
+            public = {k: v for k, v in job.items() if k not in ("settings", "rows")}
+            public.update(job.get("stats") or counts(job))
+            public["prepared"] = sum("plan" in r or r["state"] in DONE for r in job["rows"])
+            public["items"] = []
+            active = job["state"] in ACTIVE
+            for row in job["rows"]:
+                rid = row.get("record_id")
+                rec = records.get(rid, {})
+                if row["state"] == "cancelled" or (rid and not rec and not active):
+                    continue
+                path = rec.get("new_path") or row.get("path")
+                if not path or path in seen:
+                    continue
+                seen.add(path)
+                public["items"].append(dict(path=path, original=rec.get("original_name") or Path(path).name,
+                    folder=row["folder"], state=row["state"], error=row.get("error"),
+                    exception=row.get("exception"), id=rid, operation_id=rec.get("operation_id")))
+            public["pending"] = sum(x["state"] == "failed" for x in public["items"])
+            if public["state"] == "partial" and not public["pending"]:
+                public["state"] = "resolved"
+            result.append(public)
+        legacy = {}
+        for rec in records.values():
+            path = rec["new_path"]
+            if path in seen:
+                continue
+            key = rec.get("operation_id") or rec["id"]
+            group = legacy.setdefault(key, dict(id=key, created=rec["ts"], title=rec.get("title") or rec["new_name"],
+                state="completed", mode="preview", items=[], total=0, success=0, failed=0, pending=0, same=0, exceptions=0))
+            group["items"].append(dict(path=path, original=rec["original_name"], folder=rec.get("kind") == "folder",
+                state="ok", id=rec["id"], operation_id=rec.get("operation_id")))
+            group["success"] += 1
+            group["total"] += 1
+        return result + sorted(legacy.values(), key=lambda x: x["created"], reverse=True)
