@@ -1,0 +1,90 @@
+const episode = /\bS\d+E\d+\b/i
+const pattern = name => name.replace(episode, '{季集}')
+
+// Keep dotted titles, channel layouts and release groups intact. Never render
+// reconstructed text if the user has edited the generated name.
+function fieldsFor(item, name) {
+  const parts = []
+  for (const field of item.fields || []) {
+    if (!field.value) continue
+    const prefix = !parts.length || field.key === 'file_ext' ? '' : field.key === 'release_group' ? '-' : '.'
+    parts.push({ prefix, key: field.key, label: field.label, text: String(field.value) })
+  }
+  return parts.map(p => p.prefix + p.text).join('') === name ? parts : null
+}
+
+// Manual names may have no field metadata. Align unchanged tokens on either
+// side of insertions/deletions instead of marking the whole suffix.
+function tokens(name) {
+  return name.match(/WEB-DL|\d+\.\d+(?:fps)?(?=[.-]|$)|[^.-]+|[.-]/gi).map(text => ({ text, prefix: '' }))
+}
+
+function tokenDiff(sample, name) {
+  const original = tokens(sample)
+  const a = original.map(p => pattern(p.text))
+  const parts = tokens(name)
+  const b = parts.map(p => pattern(p.text))
+  const lengths = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1))
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      lengths[i][j] = a[i] === b[j] ? 1 + lengths[i+1][j+1] : Math.max(lengths[i+1][j], lengths[i][j+1])
+  const missing = []
+  let i = 0, j = 0
+  let removed = [], added = 0
+  function flushGap() {
+    missing.push(...removed.slice(added))
+    removed = []
+    added = 0
+  }
+  while (i < a.length || j < b.length) {
+    if (a[i] === b[j]) {
+      flushGap()
+      i++
+      j++
+    }
+    else if (j === b.length || (i < a.length && lengths[i+1][j] >= lengths[i][j+1])) {
+      if (!['.', '-'].includes(a[i])) removed.push(original[i].text)
+      i++
+    } else {
+      if (!['.', '-'].includes(b[j])) added++
+      parts[j++].changed = true
+    }
+  }
+  flushGap()
+  return { parts, missing }
+}
+
+export function compareEpisodes(items, nameOf) {
+  const groups = new Map()
+  const exceptions = new Map()
+  for (const item of items) {
+    const name = nameOf(item)
+    if (!name || (!episode.test(name) && !episode.test(item.new_name))) continue
+    const key = pattern(name)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push({ item, name })
+  }
+  // Stable ties use the first encountered format, independent of page/filter.
+  const common = [...groups.values()].sort((a, b) => b.length - a.length)[0]
+  if (!common || (groups.size === 1 && common.length < 2)) return { sample: null, exceptions }
+  const { item, name } = common[0]
+  const fields = fieldsFor(item, name)
+  const values = new Map(fields?.map(p => [p.key, pattern(p.text)]))
+  for (const group of groups.values()) {
+    if (group === common) continue
+    for (const row of group) {
+      const parts = fields && fieldsFor(row.item, row.name)
+      if (!parts) {
+        exceptions.set(row.item, tokenDiff(name, row.name))
+        continue
+      }
+      for (const p of parts) {
+        p.changed = values.get(p.key) !== pattern(p.text)
+        p.expected = fields.find(f => f.key === p.key)?.text
+      }
+      const missing = fields.filter(f => !parts.some(p => p.key === f.key)).map(f => f.text)
+      exceptions.set(row.item, { parts, missing })
+    }
+  }
+  return { sample: fields || tokens(name), exceptions }
+}

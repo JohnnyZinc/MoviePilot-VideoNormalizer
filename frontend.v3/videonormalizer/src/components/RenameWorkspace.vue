@@ -1,4 +1,5 @@
 <script setup>
+import { compareEpisodes } from '../nameDiff.js'
 import PreviewHeading from './PreviewHeading.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { createClient, errText, formatSize } from '../api.js'
@@ -596,7 +597,6 @@ async function beginPreview(requestFactory, label, fresh = true) {
   previewLabel.value = label || ''
   if (fresh) {
     Object.assign(seriesSearch, { query: '', matches: [], busy: false, message: '' })
-    fullNames.value = false
     excluded.clear()
     batchOpen.value = false
     result.value = ''
@@ -1303,6 +1303,7 @@ const filteredItems = computed(() => {
   if (!isMultiMode.value) return items
   const q = dirView.query.trim().toLowerCase()
   return items.filter((it) => {
+    if (dirView.status === 'exceptions' && !difference(it) && !isDetailOpen(it)) return false
     if (dirView.status === 'issues' && !isIssue(it)) return false
     if (dirView.status === 'ready' && (!canRenameNow(it) || it.needs_review)) return false
     if (dirView.status === 'review' && (!canRenameNow(it) || !it.needs_review)) return false
@@ -1322,47 +1323,18 @@ const displayedItems = computed(() => {
   const start = (currentPage.value - 1) * dirView.pageSize
   return filteredItems.value.slice(start, start + dirView.pageSize)
 })
-// Only elide identical portions of names. Mixed encodes and exceptions stay explicit.
-const fullNames = ref(false)
-function episodeKey(item) {
-  return effectiveNewName(item).match(/\bS\d+E\d+\b/i)?.[0] || ''
-}
-function pattern(item) {
-  return effectiveNewName(item).replace(episodeKey(item), '{季集}')
-}
-const example = computed(() => {
-  const groups = new Map()
-  for (const item of mediaItems.value) {
-    if (!episodeKey(item) || !eligible(item) || isIssue(item)) continue
-    const key = pattern(item)
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key).push(item)
-  }
-  const most = [...groups.values()].sort((a,b) => b.length - a.length)[0]
-  return most?.length >= 3 ? most[0] : null
-})
-function exampleDifference(item) {
-  if (filtering.value || fullNames.value || !example.value || !eligible(item) || isIssue(item) || !episodeKey(item)) return ''
-  const current = pattern(item)
-  const common = pattern(example.value)
-  if (current === common) return ''
-  const fps = /\b\d+fps\b/i
-  const rate = current.match(fps)?.[0]
-  const reference = common.match(fps)?.[0]
-  if (rate && reference && rate !== reference) return '本集 ' + rate + ' · 示例 ' + reference
-  return '命名与示例不同'
-}
-function abbreviated(item) {
-  return !filtering.value && example.value && !fullNames.value && !isDetailOpen(item) && !isIssue(item) &&
-    eligible(item) && episodeKey(item) && pattern(item) === pattern(example.value)
-}
+const comparison = computed(() => compareEpisodes(mediaItems.value, effectiveNewName))
+const difference = item => comparison.value.exceptions.get(item)
 const excluded = reactive(new Set())
 const batchOpen = ref(false)
 const correcting = ref(false)
 const result = ref('')
 const filtering = computed(() => !!dirView.query.trim() || dirView.status !== 'all')
 const eligible = item => canRenameNow(item) && !item.needs_review
-const selectableFiles = computed(() => filteredItems.value.filter(eligible))
+// Keep the editor mounted when a correction removes the last difference,
+// but never submit that row as an exception.
+const selectable = item => eligible(item) && (dirView.status !== 'exceptions' || !!difference(item))
+const selectableFiles = computed(() => filteredItems.value.filter(selectable))
 const chosen = item => eligible(item) && !excluded.has(item.path)
 const chosenFiles = computed(() => selectableFiles.value.filter(chosen))
 const chosenFolders = computed(() => filtering.value ? [] : folderItems.value.filter(chosen))
@@ -1952,6 +1924,11 @@ onBeforeUnmount(() => {
               </div>
               <div class="vn-filter-row">
                 <button type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'all' }" @click="setDirFilter('all')">全部 {{ dirStatusCounts.all }}</button>
+                <button v-if="comparison.sample || dirView.status === 'exceptions'" type="button"
+                  class="vn-filter-btn vn-exceptions" :class="{ 'vn-has-diff': comparison.exceptions.size }"
+                  :aria-pressed="dirView.status === 'exceptions'" @click="setDirFilter(dirView.status === 'exceptions' ? 'all' : 'exceptions')">
+                  只看例外 <b>{{ comparison.exceptions.size }}</b>
+                </button>
                 <button v-if="issues.length || dirView.status === 'issues'" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'issues' }" @click="setDirFilter('issues')">待处理 {{ issues.length }}</button>
                 <button v-if="dirStatusCounts.ready" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'ready' }" @click="setDirFilter('ready')">可改名 {{ dirStatusCounts.ready }}</button>
 
@@ -1964,6 +1941,12 @@ onBeforeUnmount(() => {
             <div v-if="!isJobRunning && !actionItems.length" class="vn-empty">没有可预览的项目。</div>
             <div v-else-if="!isJobRunning && isMultiMode && !filteredItems.length" class="vn-empty">没有符合当前搜索或筛选条件的项目。</div>
 
+            <div v-if="comparison.sample" class="vn-example vn-names">
+              <small>剧集命名示例</small>
+              <strong><template v-for="(part, index) in comparison.sample" :key="index">{{ part.prefix }}<span
+                :class="['vn-segment', 'vn-tone-' + (index % 5)]" :title="part.label">{{ part.text }}</span></template></strong>
+            </div>
+
             <div v-if="folderItems.length && !filtering" class="vn-folder-list">
               <div
                 v-for="(folder, fi) in folderItems"
@@ -1975,12 +1958,13 @@ onBeforeUnmount(() => {
                   <input type="checkbox" class="vn-pick" :aria-label="'同步改名文件夹 ' + folder.old_name" :checked="chosen(folder)" :disabled="!eligible(folder)" @change="choose(folder, $event.target.checked)" />
                   <v-icon icon="mdi-folder-outline" size="20" class="vn-folder-icon" />
                   <span class="vn-names">
-                    <small>文件夹 · {{ folder.old_name }}</small>
-                    <strong>{{ effectiveNewName(folder) || '保留原名' }}</strong>
+                    <small>文件夹</small>
+                    <strong>{{ effectiveNewName(folder) || folder.old_name }}</strong>
                   </span>
                   <span v-if="folder._renamed">已改名</span>
                   <button v-else-if="folder.preview_token" type="button" class="vn-btn vn-btn-sm" :aria-expanded="!!folder._editing" @click="folder._editing = !folder._editing">{{ folder._editing ? '收起' : '编辑' }}</button>
                 </div>
+                <div v-if="folder._editing" class="vn-original">原文件夹名　{{ folder.old_name }}</div>
                 <div v-if="folder._editing && !folder._renamed" class="vn-folder-edit">
 
                   <label :for="'vn-folder-name-' + fi">文件夹新名</label>
@@ -2001,17 +1985,13 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div v-if="example && !filtering" class="vn-example">
-              <span class="vn-names"><small>剧集命名示例{{ fullNames ? '' : ' · 仅季集号不同的文件已精简显示' }}</small><strong>{{ effectiveNewName(example) }}</strong></span>
-              <button type="button" class="vn-btn vn-btn-sm" @click="fullNames = !fullNames">{{ fullNames ? '精简显示' : '显示全名' }}</button>
-            </div>
             <label v-if="isMultiMode && selectableFiles.length" class="vn-select-results">
               <input type="checkbox" class="vn-pick" :checked="chosenFiles.length === selectableFiles.length" :indeterminate="!!chosenFiles.length && chosenFiles.length < selectableFiles.length" @change="selectableFiles.forEach(it => choose(it, $event.target.checked))" />
               全选{{ filtering ? '匹配的' : '' }}可改名文件（{{ selectableFiles.length }}，含所有页）
             </label>
             <div class="vn-item-list">
               <div v-for="(item, idx) in displayedItems" :key="item.path || idx" class="vn-review-row">
-              <input v-if="hasMultipleActions" type="checkbox" class="vn-pick" :aria-label="'改名 ' + item.old_name" :checked="chosen(item)" :disabled="!eligible(item)" @change="choose(item, $event.target.checked)" />
+              <input v-if="hasMultipleActions" type="checkbox" class="vn-pick" :aria-label="'改名 ' + item.old_name" :checked="selectable(item) && chosen(item)" :disabled="!selectable(item)" @change="choose(item, $event.target.checked)" />
               <details
 
                 class="vn-item"
@@ -2020,13 +2000,12 @@ onBeforeUnmount(() => {
                 @toggle="onItemToggle(item, $event)"
               >
                 <summary class="vn-item-summary">
-                  <span v-if="abbreviated(item)" class="vn-episode" :title="effectiveNewName(item)">
-                    <strong>{{ episodeKey(item) }}</strong><span>{{ item.old_name }}</span>
-                  </span>
-                  <span v-else class="vn-names">
-                    <small>{{ item.old_name }}</small>
-                    <span v-if="exampleDifference(item)" class="vn-difference">{{ exampleDifference(item) }}</span>
-                    <strong>{{ effectiveNewName(item) || '未生成新文件名' }}</strong>
+                  <span class="vn-names">
+                    <strong v-if="difference(item)"><template v-for="(part, index) in difference(item).parts" :key="index">{{ part.prefix }}<span
+                      :class="{ 'vn-changed': part.changed }"
+                      :title="part.changed && part.expected ? '示例为 ' + part.expected : part.label">{{ part.text }}</span></template></strong>
+                    <strong v-else>{{ effectiveNewName(item) || '未生成新文件名' }}</strong>
+                    <span v-if="difference(item)?.missing.length" class="vn-missing">缺少 {{ difference(item).missing.join('、') }}</span>
                     <span v-if="item._renameError || item.error || item.needs_review" class="vn-issue">{{ item._renameError || item.error || item.batch_differences?.[0] || '请核对差异后单独确认' }}</span>
                   </span>
                   <span v-if="item._renamed || itemStatusKey(item) !== 'ready'" class="vn-status-badge" :class="'vn-st-' + itemStatusKey(item)">{{ itemStatusText(item) }}</span>
@@ -2034,6 +2013,7 @@ onBeforeUnmount(() => {
 
                 </summary>
 
+                <div class="vn-original">原文件名　{{ item.old_name }}</div>
                 <div class="vn-item-head">
                   <div class="vn-item-actions">
                     <button v-if="!item._renamed" type="button" class="vn-btn vn-btn-sm" @click="toggleCandidates(item)">
@@ -4282,7 +4262,6 @@ onBeforeUnmount(() => {
 .vn-modal .vn-review-row .vn-item { flex:1; min-width:0; padding:14px 0; border:none; background:none; border-radius:0 }
 .vn-modal .vn-folder-card { border:0; border-radius:10px; padding:12px; background:var(--vn-soft) }
 .vn-names { display:grid; flex:1; min-width:0; gap:4px; line-height:1.55; overflow-wrap:anywhere; white-space:normal; user-select:text }
-.vn-difference { color:rgb(var(--v-theme-on-surface,33,33,33)); font-size:13px; font-weight:600; background:var(--vn-soft); padding:2px 8px; border-radius:5px; justify-self:start }
 .vn-names small { opacity:.68; font-size:13px }
 .vn-names strong { font-size:14px; font-weight:600 }
 .vn-modal .vn-open-hint { color:var(--vn-accent); opacity:1; font-size:13px }
@@ -4300,15 +4279,27 @@ onBeforeUnmount(() => {
   .vn-modal .vn-folder-input { flex-basis:100% }
   .vn-modal .vn-btn { min-height:38px }
 }
-.vn-example,.vn-episode { display:flex; align-items:center; gap:12px; flex:1; min-width:0 }
-.vn-example { margin:12px 0 3px; padding-inline:12px }
-.vn-episode strong { font-size:14px; font-variant-numeric:tabular-nums }
-.vn-episode span { opacity:.72; font-size:13px; overflow-wrap:anywhere }
+.vn-example { margin:12px 0; padding-inline:12px }
+.vn-example strong { line-height:2.1 }
+.vn-segment, .vn-changed, .vn-missing {
+  padding:2px 4px; border-radius:4px; box-decoration-break:clone; -webkit-box-decoration-break:clone;
+}
+.vn-tone-0 { background:rgba(139,112,244,.21) }
+.vn-tone-1 { background:rgba(32,179,190,.2) }
+.vn-tone-2 { background:rgba(224,148,59,.19) }
+.vn-tone-3 { background:rgba(218,94,161,.19) }
+.vn-tone-4 { background:rgba(74,173,109,.21) }
+.vn-changed, .vn-missing, .vn-filter-btn.vn-has-diff {
+  background:rgba(242,163,24,.21); border:1px solid #d9951a; font-weight:700;
+}
+.vn-filter-btn.vn-exceptions[aria-pressed=true] { background:#ffc459; color:#382300 }
+.vn-filter-btn.vn-exceptions:hover { border-color:currentColor }
+.vn-missing { justify-self:start; border-style:dashed; font-size:12px }
+.vn-original { font-size:13px; opacity:.76; overflow-wrap:anywhere; margin:6px 0; user-select:text }
 .vn-streams summary { cursor:pointer }
 .vn-review-row .vn-item-summary .vn-open-hint { margin-inline-start:auto }
 @media(max-width:640px) {
   .vn-item-summary .vn-names { flex-basis:65% }
-  .vn-episode { flex-wrap:wrap; gap:4px 10px }
   .vn-example { padding:0 }
 }
 </style>
