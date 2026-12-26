@@ -1,6 +1,7 @@
 """Read-only range sampling via MoviePilot's own u115 storage instance."""
 from collections import OrderedDict
 from copy import deepcopy
+from math import isfinite
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -29,10 +30,22 @@ def identity(body):
     if not (isinstance(store, str) and 0 < len(store) <= 128 and isinstance(path, str)
             and path.startswith("/") and not path.startswith("//") and len(path) <= 4096
             and "\\" not in path and not any(ord(c) < 32 for c in path)
-            and str(PurePosixPath(path)) == path and ".." not in PurePosixPath(path).parts
-            and isinstance(fid, str) and fid.isdecimal() and len(fid) <= 32
-            and type(size) is int and 0 < size <= 16 * 1024**4 and type(stamp) is int and stamp > 0):
-        raise ValueError
+            and str(PurePosixPath(path)) == path and ".." not in PurePosixPath(path).parts):
+        raise ValueError("网盘存储或路径无效")
+    name = PurePosixPath(path).name
+    if not isinstance(fid, str) or not fid.isdecimal() or len(fid) > 32:
+        raise ValueError(f"{name}：网盘文件 ID 缺失或无效")
+    if type(size) is not int or not 0 < size <= 16 * 1024**4:
+        raise ValueError(f"{name}：文件大小缺失或超出支持范围")
+    # MP FileItem.modify_time is a float. JSON from the browser may use
+    # an integer for the same instant. Preserve any fractional precision.
+    if type(stamp) is float and isfinite(stamp):
+        if stamp.is_integer():
+            stamp = int(stamp)
+    elif type(stamp) is not int:
+        raise ValueError(f"{name}：修改时间缺失或无效")
+    if stamp <= 0:
+        raise ValueError(f"{name}：修改时间缺失或无效")
     return store, path, fid, size, stamp
 
 
@@ -115,7 +128,7 @@ def fetch(key):
     if not item:
         raise ProbeFailure("MP 无法读取 115 文件信息，请检查授权", 60)
     if (item.type != "file" or str(item.fileid) != fid or item.size != size or
-            item.name != Path(path).name or int(item.modify_time or 0) != stamp):
+            item.name != Path(path).name or item.modify_time != stamp):
         raise ProbeFailure("文件信息已变化，请刷新目录")
     item.storage = store
     stream = chain.get_file_stream_url(item)

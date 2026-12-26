@@ -4,7 +4,7 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v2.0.0-beta.1 操作指南
+## v2.0.0-beta.2 操作指南
 
 ### 多音轨命名
 
@@ -172,5 +172,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 245 个测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=2.0.0-beta.1）
+package.v3.json               # V3 插件市场索引（version=2.0.0-beta.2）
 ```

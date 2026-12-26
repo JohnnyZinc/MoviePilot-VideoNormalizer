@@ -41,14 +41,15 @@ def make_row(store, spec, previous=None):
     if folder:
         cloud_probe.identity(dict(storage=store, path=path, fileid=fid, size=1, mtime=1))
     else:
-        cloud_probe.identity(dict(storage=store, path=path, fileid=fid, size=spec["size"], mtime=spec["mtime"]))
+        key = cloud_probe.identity(dict(storage=store, path=path, fileid=fid,
+                                        size=spec.get("size"), mtime=spec.get("mtime")))
         if not _is_media_path(P(path)):
             raise ValueError("请选择视频文件")
     if not valid_name(P(path).name) or not int(fid):
         raise ValueError("不能处理网盘根目录或无效项目")
     origin = (previous or {}).get("origin", path)
     return dict(path=path, fileid=fid, folder=folder, origin=origin, initial=P(origin).name,
-                size=None if folder else spec["size"], mtime=None if folder else spec["mtime"],
+                size=None if folder else spec["size"], mtime=None if folder else key[4],
                 state="pending")
 
 
@@ -139,7 +140,7 @@ def matches(item, row, path, stamp=False):
     return (item is not None and str(item.fileid) == row["fileid"] and item.name == path.name
             and item.type == ("dir" if row["folder"] else "file")
             and (row["folder"] or (item.size == row["size"] and
-                 (not stamp or int(item.modify_time or 0) == row["mtime"]))))
+                 (not stamp or item.modify_time == row["mtime"]))))
 
 
 async def scan(queue, job):
@@ -237,7 +238,7 @@ async def prepare(queue, job, row, index):
 def confirmed(row, item):
     row["state"] = "ok"
     if not row["folder"]:
-        row["mtime"] = int(item.modify_time or row["mtime"])
+        row["mtime"] = item.modify_time or row["mtime"]
 
 
 async def apply(queue, job, row):

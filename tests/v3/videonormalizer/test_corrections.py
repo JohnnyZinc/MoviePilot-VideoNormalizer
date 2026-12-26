@@ -843,7 +843,7 @@ def drive(tmp_path, monkeypatch):
 
         def add(self, path, fid, folder=False):
             self.files[path] = types.SimpleNamespace(name=P(path).name, path=path, fileid=str(fid),
-                type="dir" if folder else "file", size=None if folder else 100, modify_time=2)
+                type="dir" if folder else "file", size=None if folder else 100, modify_time=2.0)
             return dict(path=path, fileid=str(fid), folder=folder, size=100, mtime=2)
 
         def get_file_item_strict(self, storage, path):
@@ -1046,3 +1046,28 @@ def test_native_pause_and_cancel_before_write(drive):
         await queue.worker
         assert not queue.listing() and not drive.calls
     asyncio.run(check())
+
+def test_native_mp_float_time_scan_and_retry(drive):
+    import asyncio
+
+    async def check():
+        root = drive.add("/犯罪都市3", 10, True)
+        drive.add("/犯罪都市3/Movie.mkv", 11)
+        child = drive.files["/犯罪都市3/Movie.mkv"]
+        child.modify_time = None
+        failed = await drive.run(mode="direct", items=[root])
+        assert failed["failed"] == 1 and not drive.calls
+        assert "Movie.mkv" in failed["items"][0]["error"] and "修改时间" in failed["items"][0]["error"]
+        child.modify_time = 1798300000.0
+        retry = await drive.run(mode="direct", records=drive.records(failed))
+        assert retry["success"] == 2
+        assert [c[0] for c in drive.calls] == ["11", "10"]
+        assert len(drive.api._queue().listing()) == 1
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("invalid", [True, None, "123", -1.0, 0, float("nan"), float("inf")])
+def test_native_invalid_time_is_not_a_valid_identity(invalid):
+    spec = dict(storage="native", path="/A.mkv", fileid="1", size=123, mtime=invalid)
+    with pytest.raises(ValueError):
+        plugin.cloud_probe.identity(spec)
