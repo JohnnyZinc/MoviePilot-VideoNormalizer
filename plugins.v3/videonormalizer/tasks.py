@@ -296,9 +296,25 @@ class TaskQueue:
         self.save(job)
         self.start()
 
+    def cloud_holds(self):
+        # Only an uncertain remote operation stops unrelated work on that
+        # drive. A normal user pause applies to the selected task alone.
+        return {j["storage"]: j["id"] for j in self.jobs.values()
+                if j.get("hold_storage") and j["state"] in ACTIVE}
+
+    @staticmethod
+    def blocked(job, holds):
+        owner = holds.get(job.get("storage"))
+        if not owner or owner == job["id"]:
+            return False
+        # Cancelling untouched work requires no provider calls.
+        return not job.get("cancel") or any(r["state"] == "writing" for r in job["rows"])
+
     async def run(self):
         while True:
-            job = next((j for j in self.jobs.values() if j["state"] == "queued"), None)
+            holds = self.cloud_holds()
+            job = next((j for j in self.jobs.values()
+                        if j["state"] == "queued" and not self.blocked(j, holds)), None)
             if not job:
                 return
             try:
@@ -318,7 +334,7 @@ class TaskQueue:
             await cloud_tasks.execute(self, job)
         except Exception as exc:
             message = str(exc) if isinstance(exc, cloud_tasks.Uncertain) else "网盘操作中断，请核对存储状态"
-            job.update(state="interrupted", message=message)
+            job.update(state="interrupted", message=message, hold_storage=True)
             self.save(job)
             try:
                 await asyncio.to_thread(self.plugin.post_message, title="115 视频规范命名中断",
@@ -480,6 +496,7 @@ class TaskQueue:
                     if src in path.parents:
                         child["path"] = str(src.with_name(parent["target"]) / path.relative_to(src))
         job.update(state=state, finished=_now_iso(), current="", stats=stats)
+        job.pop("hold_storage", None)
         job.pop("settings", None)
         for row in job["rows"]:
             for key in ("child", "plan", "target", "operation", "identity", "pos", "initial"):
@@ -546,8 +563,11 @@ class TaskQueue:
         records = {r["id"]: r for r in self.plugin._load_history() if r.get("status") == "completed"}
         seen = set()
         result = []
+        holds = self.cloud_holds()
         for job in reversed(list(self.jobs.values())):
-            public = {k: v for k, v in job.items() if k not in ("settings", "rows", "admin", "scan")}
+            public = {k: v for k, v in job.items() if k not in ("settings", "rows", "admin", "scan", "hold_storage")}
+            if job["state"] == "queued" and self.blocked(job, holds):
+                public["message"] = "等待同一网盘的中断任务核对结果，请先继续或取消该任务"
             public.update(job.get("stats") or counts(job))
             public["prepared"] = sum("plan" in r or (job.get("storage") and "target" in r) or r["state"] in DONE for r in job["rows"])
             public["items"] = []

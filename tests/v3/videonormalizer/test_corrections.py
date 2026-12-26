@@ -1196,3 +1196,60 @@ def test_115_partial_probe_keeps_measured_fields_without_guessing(monkeypatch, s
     monkeypatch.setattr(mod, "_inspect", lambda path: next(results))
     assert mod.sample_stream("https://example.invalid/video", len(data), suffix) == partial
     assert list(results) == []
+
+
+def test_native_queue_fifo_and_conflicts(drive):
+    import asyncio
+
+    async def check():
+        queue = drive.api._queue()
+
+        def submit(item):
+            return drive.mod.submit(queue, dict(storage="native", mode="direct", items=[item]), True)["id"]
+
+        a = drive.add("/A/video.mkv", 1)
+        b = drive.add("/AB/video.mkv", 2)
+        first = submit(a)
+        second = submit(b)
+        worker = queue.worker
+        assert [j["state"] for j in queue.listing()] == ["queued", "queued"]
+        await asyncio.sleep(0)
+        assert queue.jobs[first]["state"] == "running"
+        assert queue.jobs[second]["state"] == "queued"
+        for conflict in [a, b, dict(a, path="/other.mkv"), dict(b, fileid="42"), drive.add("/A", 3, True)]:
+            with pytest.raises(ValueError, match="重复提交"):
+                submit(conflict)
+        folder = submit(drive.add("/series", 4, True))
+        with pytest.raises(ValueError, match="重复提交"):
+            submit(drive.add("/series/season/video.mkv", 5))
+        queue.control(folder, "cancel")
+        assert queue.worker is worker
+        await worker
+        assert [c[0] for c in drive.calls] == ["1", "2"]
+        assert queue.jobs[first]["state"] == queue.jobs[second]["state"] == "completed"
+        assert queue.jobs[folder]["state"] == "cancelled"
+    asyncio.run(check())
+
+
+def test_native_queue_waits_for_uncertain_write(drive):
+    import asyncio
+
+    async def check():
+        queue = drive.api._queue()
+        drive.refused = True
+        ids = [drive.mod.submit(queue, dict(storage="native", mode="direct",
+               items=[drive.add(f"/{i}/video.mkv", i)]), True)["id"] for i in (1, 2, 3)]
+        await queue.worker
+        assert [queue.jobs[k]["state"] for k in ids] == ["interrupted", "queued", "queued"]
+        assert "等待" in queue.listing()[0]["message"]
+        queue.control(ids[2], "cancel")
+        await queue.worker
+        assert queue.jobs[ids[2]]["state"] == "cancelled"
+        assert len(drive.calls) == 1
+        drive.refused = False
+        queue.control(ids[0], "resume")
+        await queue.worker
+        assert [c[0] for c in drive.calls] == ["1", "2"]
+        assert queue.jobs[ids[1]]["state"] == "completed"
+        assert not queue.cloud_holds()
+    asyncio.run(check())

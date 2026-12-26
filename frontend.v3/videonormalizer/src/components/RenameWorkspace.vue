@@ -1524,9 +1524,8 @@ async function sendDirect(endpoint, body) {
   submitting.value = true
   try {
     const result = await client.value.post(endpoint, body)
-    if (body.storage) { submitted(); return }
     clearSelection()
-    notify('success', '已提交后台命名 · ' + result.total + ' 项，完成后将发送通知')
+    notify('success', (body.storage ? '已加入 115 命名队列 · ' : '已提交后台命名 · ') + result.total + ' 项，完成后将发送通知')
     emit('changed')
   } catch (e) {
     notify('error', errText(e))
@@ -1586,7 +1585,7 @@ onBeforeUnmount(() => {
         <p v-if="cloudRequest.items.some(r => r.folder)">将递归处理所选目录中的视频，并命名分季目录和所选目录。</p>
         <p>仅在实测规格并确认作品后改名。同名目标会跳过，可在任务记录里恢复原名。</p>
         <div><button class="vn-btn" @click="cloudConfirm.close()">取消</button>
-          <button class="vn-btn vn-btn-primary" :disabled="submitting" @click="cloudConfirm.close(); sendDirect('cloud_task', cloudRequest)">开始命名</button></div>
+          <button class="vn-btn vn-btn-primary" :disabled="submitting" @click="cloudConfirm.close(); sendDirect('cloud_task', cloudRequest)">加入队列</button></div>
       </template>
     </dialog>
     <NamingDialog ref="namingDialog" :client="client" @preview="previewOptions" @submitted="submitted" @dismiss="emit('history')" />

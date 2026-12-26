@@ -2631,12 +2631,8 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			submitting.value = true;
 			try {
 				const result = await client.value.post(endpoint, body);
-				if (body.storage) {
-					submitted();
-					return;
-				}
 				clearSelection();
-				notify("success", "已提交后台命名 · " + result.total + " 项，完成后将发送通知");
+				notify("success", (body.storage ? "已加入 115 命名队列 · " : "已提交后台命名 · ") + result.total + " 项，完成后将发送通知");
 				emit("changed");
 			} catch (e) {
 				notify("error", errText(e));
@@ -2708,7 +2704,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 							cloudConfirm.value.close();
 							sendDirect("cloud_task", cloudRequest.value);
 						})
-					}, "开始命名", 8, _hoisted_3$2)])
+					}, "加入队列", 8, _hoisted_3$2)])
 				], 64)) : __mf_82("", true)], 512),
 				__mf_91(NamingDialog_default, {
 					ref_key: "namingDialog",
@@ -3826,7 +3822,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			]);
 		};
 	}
-}, [["__scopeId", "data-v-7189f580"]]);
+}, [["__scopeId", "data-v-8c4d77c3"]]);
 // src/historyTree.js
 var order = new Intl.Collator("zh-CN", { numeric: true });
 function historyTree(items) {

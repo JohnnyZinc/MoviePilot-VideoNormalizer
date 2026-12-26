@@ -63,14 +63,26 @@ def existing(queue, store):
     return result
 
 
+def check_conflicts(queue, store, rows):
+    ids = {r["fileid"] for r in rows}
+    paths = {P(r["path"]) for r in rows}
+    parents = {p for path in paths for p in path.parents}
+    for job in queue.jobs.values():
+        if job.get("storage") != store or job["state"] not in tasks.ACTIVE:
+            continue
+        for row in job["rows"]:
+            path = P(row["path"])
+            if (row["fileid"] in ids or path in paths or path in parents
+                    or any(p in paths for p in path.parents)):
+                raise ValueError("已有任务包含相同网盘项目或上、下级目录，请勿重复提交")
+
+
 def submit(queue, body, admin):
     from . import DIRECTORY_MAX_FILES, _now_iso
     store = body.get("storage")
     mode = body.get("mode")
     if not isinstance(store, str) or not store or not cloud_probe.resolve_store(store):
         raise ValueError("请选择 MP 原生 115 存储")
-    if any(j.get("storage") == store and j["state"] in tasks.ACTIVE for j in queue.jobs.values()):
-        raise ValueError("该网盘已有未完成任务，请先完成或取消")
     records = body.get("records")
     specs = records if records is not None else body.get("items")
     if mode not in ("direct", "restore") or (mode == "restore" and not records):
@@ -96,6 +108,7 @@ def submit(queue, body, admin):
         raise ValueError("存在重复项目，请刷新目录")
     if sum(not r["folder"] for r in rows) > DIRECTORY_MAX_FILES:
         raise ValueError("单次最多处理 500 个视频")
+    check_conflicts(queue, store, rows)
     job = dict(id=uuid.uuid4().hex, created=_now_iso(), title=P(rows[0]["path"]).name,
                storage=store, admin=admin, mode=mode, settings=tasks.options(body),
                scan=mode == "direct" and any(r["folder"] for r in rows)
@@ -353,7 +366,7 @@ def compact(queue, job):
              if r["folder"] and r["state"] == "ok"]
     updates = []
     for previous in queue.jobs.values():
-        if previous.get("storage") != job["storage"]:
+        if previous.get("storage") != job["storage"] or (previous is not job and previous["state"] in tasks.ACTIVE):
             continue
         changed = False
         if previous is not job:
