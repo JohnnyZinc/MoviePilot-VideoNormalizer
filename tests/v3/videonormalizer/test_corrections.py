@@ -1124,3 +1124,29 @@ def test_native_failed_video_and_folder_retry_together(drive, monkeypatch):
         assert [fid for fid, _ in drive.calls] == ["11", "10"]
         assert plugin.task_mod.TaskQueue(drive.api).listing() == [retried]
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("size,offset", [
+    (986541609, 977908902), (1747001677, 1736343007), (6 * 1024**3, 6 * 1024**3 - 1234567),
+])
+def test_115_mp4_skip_mdat_to_index(size, offset):
+    mod = plugin.cloud_probe
+    span = offset - 40
+    header = (span.to_bytes(4, "big") + b"mdat" if span < 2**32 else
+              (1).to_bytes(4, "big") + b"mdat" + span.to_bytes(8, "big"))
+    head = (32).to_bytes(4, "big") + b"ftyp" + bytes(24) + (8).to_bytes(4, "big") + b"free"
+    head = (head + header + b"moov").ljust(mod.HEAD, b"x")
+    assert mod._mp4_extra_range(head, size) == (offset, size)
+    assert len(head) + size - offset <= mod.MP4_LIMIT
+
+
+def test_115_mp4_large_faststart_and_malformed_headers():
+    mod = plugin.cloud_probe
+    size = 10 * mod.MP4_LIMIT
+    end = 2 * mod.HEAD
+    assert mod._mp4_extra_range((end.to_bytes(4, "big") + b"moov").ljust(mod.HEAD), size) == (
+        mod.HEAD, end + mod.HEAD)
+    with pytest.raises(mod.ProbeFailure, match="上限"):
+        mod._mp4_extra_range((mod.MP4_LIMIT + 1).to_bytes(4, "big") + b"moov", size)
+    for span in (0, 1, 3, 5000000, size + 1):
+        assert mod._mp4_extra_range(span.to_bytes(4, "big") + b"mdat", size) == (size - mod.TAIL, size)

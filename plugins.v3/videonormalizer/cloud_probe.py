@@ -12,6 +12,7 @@ from . import probe
 
 HEAD = 4 * 1024 * 1024
 TAIL = 8 * 1024 * 1024
+MP4_LIMIT = 32 * 1024 * 1024
 MATROSKA_LIMIT = 16 * 1024 * 1024
 TTL = 6 * 3600
 INTERVAL = 3
@@ -96,6 +97,42 @@ def _inspect(sample):
     return None
 
 
+def _mp4_extra_range(head, size):
+    """Return one non-overlapping [start, stop) range using top-level ISO BMFF boxes."""
+    length = len(head)
+    budget = MP4_LIMIT - length
+    offset = 0
+    # Only follow declared boundaries. An mdat payload may itself contain "moov".
+    for _ in range(256):
+        if offset + 8 > length:
+            break
+        span = int.from_bytes(head[offset:offset + 4], "big")
+        kind = head[offset + 4:offset + 8]
+        header = 8
+        if span == 1:
+            header = 16
+            if offset + header > length:
+                break
+            span = int.from_bytes(head[offset + 8:offset + 16], "big")
+        elif span == 0:
+            span = size - offset
+        end = offset + span
+        if span < header or end > size:
+            break
+        if kind == b"moov" and end > length:
+            if end > MP4_LIMIT:
+                raise ProbeFailure("MP4 片头索引超出 32 MiB 探测上限")
+            # Include initial packets after a large fast-start index.
+            return length, min(size, end + HEAD, MP4_LIMIT)
+        if end >= length:
+            if kind == b"mdat" and 0 < size - end <= budget:
+                return end, size
+            break
+        offset = end
+    # Unknown layout, fragmented video or malformed header: bounded legacy fallback.
+    return max(length, size - min(TAIL, budget)), size
+
+
 def sample_stream(url, size, suffix):
     if urlsplit(url).scheme not in ("http", "https"):
         raise ProbeFailure("MP 未提供可用的 HTTP 视频流", 60)
@@ -117,12 +154,15 @@ def sample_stream(url, size, suffix):
                 raise ProbeFailure(f"ffprobe 读取前 {end / 1024**2:g} MiB 仍未识别视频规格，可能是片头过大或封装异常")
         # Non-faststart MP4 often stores moov at EOF. Keep original offsets via a sparse file.
         if not result and suffix in (".mp4", ".mov", ".m4v") and size > length:
-            offset = max(length, size - TAIL)
-            tail = _read_range(url, offset, size - 1, size)
+            offset, stop = _mp4_extra_range(head, size)
+            tail = _read_range(url, offset, stop - 1, size)
             with sample.open("r+b") as out:
                 out.seek(offset)
                 out.write(tail)
             result = _inspect(sample)
+            if not result:
+                amount = (length + len(tail)) / 1024**2
+                raise ProbeFailure(f"MP4 已分段读取 {amount:.2f} MiB，仍无法确认视频规格，请检查索引或封装")
         if not result:
             raise ProbeFailure("有限分段不足以识别视频规格")
         return result

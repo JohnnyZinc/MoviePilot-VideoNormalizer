@@ -4,7 +4,7 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v2.0.0-beta.4 操作指南
+## v2.0.0-beta.5 操作指南
 
 ### 多音轨命名
 
@@ -19,7 +19,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 3. 在「任务记录」查看通知对应的任务，支持暂停、继续、取消剩余项目和抽查视频预览。服务重启或网盘响应不明时任务会中断，点击「继续」先核对写入结果，未确认成功的请求不会自动重发。已成功的改名不会因取消而回滚。
 4. 任务有失败项时，「重新命名」默认选中所有失败的视频和文件夹，先处理视频，再处理目录。留空按最初名称重试，也可以指定作品、季集等。按存储实例和文件 ID 保存最初名称和当前路径。「恢复原名」在当前父目录中执行，恢复整个目录树请勾选目录及其子项。恢复不需要重新探测视频，重名仍会跳过。删除插件数据会失去恢复依据。
 
-默认勾选「预览时探测视频规格」。浏览目录不会探测。预览时通过 MP 取得临时视频流，先读取开头最多 4 MiB。带有 Matroska 文件头的 MKV、WebM 首次探测失败时只补读一次，最多累计读取前 16 MiB。部分 MP4、MOV、M4V 必要时再读取尾部最多 8 MiB。临时分段在检测后清理。不支持的格式、读取失败或暂停期间会标为名称推断。取消勾选可直接按名称推断。
+默认勾选「预览时探测视频规格」。浏览目录不会探测。预览时通过 MP 取得临时视频流，先读取开头最多 4 MiB。带有 Matroska 文件头的 MKV、WebM 首次探测失败时只补读一次，最多累计读取前 16 MiB。MP4、MOV、M4V 在首次探测失败时按文件结构定位索引，最多补读一次，累计上限 32 MiB。无法定位时回退到末尾最多 8 MiB。临时分段在检测后清理。不支持的格式、读取失败或暂停期间会标为名称推断。取消勾选可直接按名称推断。
 
 每个插件进程串行探测，未命中缓存的文件至少间隔 3 秒启动。网络错误通常暂停 60 秒，分段读取收到 401、403、429 时暂停 5 分钟，不自动重试。缓存按存储实例、路径、文件 ID、大小、修改时间区分，最多 512 项，6 小时有效，重启清空。限流能减少请求，无法保证不触发平台风控。
 
@@ -172,5 +172,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 245 个测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=2.0.0-beta.4）
+package.v3.json               # V3 插件市场索引（version=2.0.0-beta.5）
 ```
