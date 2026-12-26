@@ -119,11 +119,12 @@ def _mp4_extra_range(head, size):
         end = offset + span
         if span < header or end > size:
             break
-        if kind == b"moov" and end > length:
+        if kind == b"moov":
             if end > MP4_LIMIT:
                 raise ProbeFailure("MP4 片头索引超出 32 MiB 探测上限")
-            # Include initial packets after a large fast-start index.
-            return length, min(size, end + HEAD, MP4_LIMIT)
+            # Even a complete fast-start index can leave too little of the
+            # first video packet for ffprobe to report the pixel format.
+            return length, min(size, max(length, end) + HEAD, MP4_LIMIT)
         if end >= length:
             if kind == b"mdat" and 0 < size - end <= budget:
                 return end, size
@@ -142,24 +143,25 @@ def sample_stream(url, size, suffix):
         head = _read_range(url, 0, length - 1, size)
         sample.write_bytes(head)
         result = _inspect(sample)
+        needs_more = not result or not result.get("video_bit") or not result.get("fps")
         # Matroska can put large font attachments before the first Cluster.
         # Extend the contiguous sample once, without requesting the head again.
-        if (not result and suffix in (".mkv", ".webm") and head.startswith(b"\x1a\x45\xdf\xa3")
+        if (needs_more and suffix in (".mkv", ".webm") and head.startswith(b"\x1a\x45\xdf\xa3")
                 and length < min(size, MATROSKA_LIMIT)):
             end = min(size, MATROSKA_LIMIT)
             with sample.open("ab") as out:
                 out.write(_read_range(url, length, end - 1, size))
-            result = _inspect(sample)
+            result = _inspect(sample) or result
             if not result:
                 raise ProbeFailure(f"ffprobe 读取前 {end / 1024**2:g} MiB 仍未识别视频规格，可能是片头过大或封装异常")
         # Non-faststart MP4 often stores moov at EOF. Keep original offsets via a sparse file.
-        if not result and suffix in (".mp4", ".mov", ".m4v") and size > length:
+        if needs_more and suffix in (".mp4", ".mov", ".m4v") and size > length:
             offset, stop = _mp4_extra_range(head, size)
             tail = _read_range(url, offset, stop - 1, size)
             with sample.open("r+b") as out:
                 out.seek(offset)
                 out.write(tail)
-            result = _inspect(sample)
+            result = _inspect(sample) or result
             if not result:
                 amount = (length + len(tail)) / 1024**2
                 raise ProbeFailure(f"MP4 已分段读取 {amount:.2f} MiB，仍无法确认视频规格，请检查索引或封装")

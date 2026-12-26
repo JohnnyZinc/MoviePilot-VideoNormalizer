@@ -1097,7 +1097,7 @@ def test_115_matroska_large_attachments(monkeypatch, size, signature, needed, ex
         samples.append(path)
         buf = path.read_bytes()
         assert buf == data[:len(buf)]
-        return {"ok": True} if len(buf) >= needed else None
+        return {"ok": True, "video_bit": "8bit", "fps": 25} if len(buf) >= needed else None
 
     monkeypatch.setattr(mod, "_read_range", read)
     monkeypatch.setattr(mod, "_inspect", inspect)
@@ -1150,3 +1150,49 @@ def test_115_mp4_large_faststart_and_malformed_headers():
         mod._mp4_extra_range((mod.MP4_LIMIT + 1).to_bytes(4, "big") + b"moov", size)
     for span in (0, 1, 3, 5000000, size + 1):
         assert mod._mp4_extra_range(span.to_bytes(4, "big") + b"mdat", size) == (size - mod.TAIL, size)
+
+
+@pytest.mark.parametrize("index_end,bit,fps,expected", [
+    (60, None, 25, 128),   # complete moov, truncated first packet
+    (64, None, 25, 128),
+    (70, None, 25, 134),   # incomplete moov
+    (60, "10bit", None, 128),
+    (60, "8bit", 25, 64),
+    (120, None, 25, 150),  # bounded by the cumulative budget
+])
+def test_115_mp4_partial_specs(monkeypatch, index_end, bit, fps, expected):
+    mod = plugin.cloud_probe
+    monkeypatch.setattr(mod, "HEAD", 64)
+    monkeypatch.setattr(mod, "MP4_LIMIT", 150)
+    data = index_end.to_bytes(4, "big") + b"moov" + bytes(192)
+    calls = []
+
+    def read(url, start, end, total):
+        calls.append((start, end + 1))
+        return data[start:end+1]
+
+    def inspect(path):
+        assert path.read_bytes() == data[:calls[-1][1]]
+        if len(calls) == 1:
+            return {"ok": True, "video_bit": bit, "fps": fps}
+        return {"ok": True, "video_bit": bit or "8bit", "fps": 25}
+
+    monkeypatch.setattr(mod, "_read_range", read)
+    monkeypatch.setattr(mod, "_inspect", inspect)
+    result = mod.sample_stream("https://example.invalid/video", len(data), ".mp4")
+    assert calls == ([(0, 64)] if expected == 64 else [(0, 64), (64, expected)])
+    assert result["video_bit"] == (bit or "8bit") and result["fps"] == 25
+
+
+@pytest.mark.parametrize("suffix", [".mp4", ".mkv"])
+def test_115_partial_probe_keeps_measured_fields_without_guessing(monkeypatch, suffix):
+    mod = plugin.cloud_probe
+    monkeypatch.setattr(mod, "HEAD", 16)
+    header = bytes.fromhex("1a45dfa3") if suffix == ".mkv" else bytes.fromhex("00000010") + b"moov"
+    data = header.ljust(32)
+    partial = {"ok": True, "video_bit": None, "fps": 25, "video_codec": "H264"}
+    results = iter([partial, None])
+    monkeypatch.setattr(mod, "_read_range", lambda url, a, b, size: data[a:b+1])
+    monkeypatch.setattr(mod, "_inspect", lambda path: next(results))
+    assert mod.sample_stream("https://example.invalid/video", len(data), suffix) == partial
+    assert list(results) == []
