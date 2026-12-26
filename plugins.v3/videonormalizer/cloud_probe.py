@@ -1,0 +1,156 @@
+"""Read-only range sampling via MoviePilot's own u115 storage instance."""
+from collections import OrderedDict
+from copy import deepcopy
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+from threading import Lock
+from time import monotonic, sleep
+from urllib.parse import urlsplit
+
+from . import probe
+
+HEAD = 4 * 1024 * 1024
+TAIL = 8 * 1024 * 1024
+TTL = 6 * 3600
+INTERVAL = 3
+FORMATS = {".mkv", ".webm", ".mp4", ".m4v", ".mov", ".avi", ".ts", ".m2ts", ".mts", ".flv"}
+
+
+class ProbeFailure(Exception):
+    def __init__(self, message, delay=0):
+        super().__init__(message)
+        self.delay = delay
+
+
+def identity(body):
+    if not isinstance(body, dict) or set(body) != {"storage", "path", "fileid", "size", "mtime"}:
+        raise ValueError
+    store, path, fid, size, stamp = (body[k] for k in ("storage", "path", "fileid", "size", "mtime"))
+    if not (isinstance(store, str) and 0 < len(store) <= 128 and isinstance(path, str)
+            and path.startswith("/") and not path.startswith("//") and len(path) <= 4096
+            and "\\" not in path and not any(ord(c) < 32 for c in path)
+            and str(PurePosixPath(path)) == path and ".." not in PurePosixPath(path).parts
+            and isinstance(fid, str) and fid.isdecimal() and len(fid) <= 32
+            and type(size) is int and 0 < size <= 16 * 1024**4 and type(stamp) is int and stamp > 0):
+        raise ValueError
+    return store, path, fid, size, stamp
+
+
+def _read_range(url, headers, start, end, size):
+    import requests
+
+    # Only consume the requested range, even if a CDN ignores Range or a link expires.
+    with requests.get(url, headers={"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity",
+                                    "User-Agent": headers.get("User-Agent", "")},
+                      allow_redirects=False, stream=True, timeout=(4, 6)) as response:
+        if response.status_code in (401, 403, 429):
+            raise ProbeFailure("115 拒绝访问或限制请求，已暂停探测", 300)
+        if (response.status_code != 206 or
+                response.headers.get("Content-Range") != f"bytes {start}-{end}/{size}" or
+                response.headers.get("Content-Encoding", "identity") != "identity"):
+            raise ProbeFailure("未得到所需的视频分段，已停止读取", 60)
+        data = response.raw.read(end - start + 1)
+        if len(data) != end - start + 1:
+            raise ProbeFailure("视频分段不完整", 60)
+        return data
+
+
+def _inspect(sample):
+    data, error = probe._run_ffprobe(str(sample), 7, sample=True)
+    if error:
+        return None
+    result = probe.parse_ffprobe(data)
+    if result.get("ok") and result.get("video_format") and result.get("video_codec"):
+        return result
+    return None
+
+
+def sample_stream(url, headers, size, suffix):
+    if urlsplit(url).scheme not in ("http", "https"):
+        raise ProbeFailure("MP 未提供可用的 HTTP 视频流", 60)
+    with TemporaryDirectory(prefix="vn115-") as tmp:
+        sample = Path(tmp) / ("sample" + suffix)
+        length = min(size, HEAD)
+        sample.write_bytes(_read_range(url, headers, 0, length - 1, size))
+        result = _inspect(sample)
+        # Non-faststart MP4 often stores moov at EOF. Keep original offsets via a sparse file.
+        if not result and suffix in (".mp4", ".mov", ".m4v") and size > length:
+            offset = max(length, size - TAIL)
+            tail = _read_range(url, headers, offset, size - 1, size)
+            with sample.open("r+b") as out:
+                out.seek(offset)
+                out.write(tail)
+            result = _inspect(sample)
+        if not result:
+            raise ProbeFailure("有限分段不足以识别视频规格")
+        return result
+
+
+def resolve_store(store):
+    from app.application.storage import StorageHelper
+    return any(s.id == store and s.type == "u115" for s in StorageHelper.get_storagies())
+
+
+def fetch(key):
+    from app.chain.storage import StorageChain
+
+    store, path, fid, size, stamp = key
+    chain = StorageChain()
+    item = chain.get_file_item(storage=store, path=Path(path))
+    if not item:
+        raise ProbeFailure("MP 无法读取 115 文件信息，请检查授权", 60)
+    if (item.type != "file" or str(item.fileid) != fid or item.size != size or
+            item.name != Path(path).name or int(item.modify_time or 0) != stamp):
+        raise ProbeFailure("文件信息已变化，请刷新目录")
+    item.storage = store
+    stream = chain.get_file_stream_url(item)
+    if not stream:
+        raise ProbeFailure("MP 暂未取得 115 视频流", 60)
+    url, headers = stream
+    return sample_stream(url, headers, size, Path(path).suffix.lower())
+
+
+class ProbeCache:
+    """One active sampler per MP process. Never cache credentials, URLs or media bytes."""
+    def __init__(self):
+        self.lock = Lock()
+        self.results = OrderedDict()
+        self.next_start = 0
+        self.cooldown = 0
+
+    def read(self, key):
+        if not resolve_store(key[0]):
+            raise ValueError
+        if PurePosixPath(key[1]).suffix.lower() not in FORMATS:
+            return None, "该格式暂不支持分段探测"
+        if not self.lock.acquire(timeout=4):
+            return None, "已有探测正在执行，稍后再试"
+        try:
+            now = monotonic()
+            cached = self.results.get(key)
+            if cached and now < cached[0]:
+                self.results.move_to_end(key)
+                return deepcopy(cached[1]), "缓存"
+            if self.cooldown > now:
+                return None, f"探测已暂停，约 {int(self.cooldown-now)+1} 秒后可再试"
+            if now < self.next_start:
+                sleep(self.next_start - now)
+            self.next_start = monotonic() + INTERVAL
+            try:
+                result = fetch(key)
+            except ProbeFailure as exc:
+                self.cooldown = monotonic() + exc.delay
+                return None, str(exc)
+            except Exception:
+                # Network exceptions can include signed URLs.
+                self.cooldown = monotonic() + 60
+                return None, "远程探测暂时不可用，已暂停 60 秒"
+            self.results[key] = monotonic() + TTL, deepcopy(result)
+            if len(self.results) > 512:
+                self.results.popitem(last=False)
+            return result, "实测"
+        finally:
+            self.lock.release()
+
+
+cache = ProbeCache()

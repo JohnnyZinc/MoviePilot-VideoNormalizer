@@ -1,5 +1,5 @@
 <script setup>
-import { cloudOptions, cloudDirectory, cloudInput } from '../cloud.js'
+import { cloudOptions, cloudDirectory, cloudInput, probeInput } from '../cloud.js'
 import { compareEpisodes } from '../nameDiff.js'
 import NamingDialog from './NamingDialog.vue'
 import PreviewHeading from './PreviewHeading.vue'
@@ -1446,6 +1446,14 @@ function submitted() {
 }
 const submitting = ref(false)
 const cloudPreview = ref(false)
+const probeCloud = ref(true)
+const measured = item => !!item.probe?.ok && !item.probe._from_filename
+const cloudSummary = computed(() => {
+  const items = mediaItems.value
+  const cached = items.filter(item => item.cloud_status === '缓存').length
+  const total = items.filter(measured).length
+  return '实测 ' + (total - cached) + ' · 缓存 ' + cached + ' · 名称推断 ' + (items.length - total) + ' · 只读'
+})
 function previewCloud(paths) {
   if (!cloud.value || !paths.length || modalOpen.value) return
   inspecting.value = true
@@ -1453,10 +1461,24 @@ function previewCloud(paths) {
   beginPreview(async () => {
     const version = requestVersion
     const items = []
+    const lookup = new Map(entries.value.map(entry => [entry.path, entry]))
+    const useProbe = probeCloud.value
     for (const path of paths) {
       if (version !== requestVersion) break
       previewLabel.value = '115 · 正在识别 ' + (items.length + 1) + ' / ' + paths.length
-      const item = await client.value.post('cloud_preview', cloudInput(path))
+      const input = useProbe && probeInput(storage.value, lookup.get(path))
+      let item
+      if (input) {
+        try {
+          item = await client.value.post('cloud_probe', input)
+        } catch {
+          if (version !== requestVersion) break
+        }
+      }
+      if (!item) {
+        item = await client.value.post('cloud_preview', cloudInput(path))
+        if (useProbe) item.warnings.unshift('探测不可用，仅按名称推断。请检查 MP 存储权限和目录信息。')
+      }
       items.push({ ...item, path })
     }
     if (version === requestVersion) previewLabel.value = '115 · 只读 · ' + items.length + ' 项'
@@ -1584,7 +1606,9 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="vn-fm-toolbar">
-        <span v-if="cloud" class="vn-small">只读 · 按文件名预览</span>
+        <label v-if="cloud" class="vn-small" title="只在预览时分段读取视频。关闭后仅按名称推算。">
+          <input type="checkbox" v-model="probeCloud" /> 预览时探测视频规格
+        </label>
         <button v-else type="button" class="vn-fm-outline-btn vn-fm-tree-btn" :aria-pressed="showTree" aria-label="目录树" @click="toggleTree">
           <v-icon icon="mdi-file-tree-outline" size="18" />
           <span>目录树</span>
@@ -1746,7 +1770,7 @@ onBeforeUnmount(() => {
         </header>
 
         <div class="vn-modal-body" :inert="batch.busy || batchRenaming || correcting || !!renamingPath || isJobRunning">
-          <div v-if="previewLoading" class="vn-empty">{{ cloudPreview ? '正在根据名称识别作品…' : '正在识别并调用 ffprobe…' }}</div>
+          <div v-if="previewLoading" class="vn-empty">{{ cloudPreview ? probeCloud ? '正在读取视频规格并识别作品…' : '正在根据名称识别作品…' : '正在识别并调用 ffprobe…' }}</div>
           <div v-if="previewError" class="vn-error">{{ previewError }}</div>
 
           <template v-if="preview">
@@ -1995,6 +2019,7 @@ onBeforeUnmount(() => {
                     <span v-if="item._renameError || item.error || item.needs_review" class="vn-issue">{{ item._renameError || item.error || item.batch_differences?.[0] || '请核对差异后单独确认' }}</span>
                   </span>
                   <span v-if="item._renamed || itemStatusKey(item) !== 'ready'" class="vn-status-badge" :class="'vn-st-' + itemStatusKey(item)">{{ itemStatusText(item) }}</span>
+                  <span v-if="cloudPreview" class="vn-status-badge">{{ measured(item) ? item.cloud_status : '名称推断' }}</span>
                   <span class="vn-open-hint">{{ isDetailOpen(item) ? '收起' : inspecting ? '详情' : isIssue(item) ? '处理' : '编辑' }}</span>
 
                 </summary>
@@ -2229,14 +2254,14 @@ onBeforeUnmount(() => {
                   <div class="vn-table-scroll">
                     <table v-if="item.fields && item.fields.length" class="vn-field-table vn-field-table-five">
                       <thead>
-                        <tr><th>字段</th><th>值</th><th>来源</th><th v-if="!cloudPreview">ffprobe 实测</th><th>原文件名推断</th></tr>
+                        <tr><th>字段</th><th>值</th><th>来源</th><th v-if="!cloudPreview || measured(item)">ffprobe 实测</th><th>原文件名推断</th></tr>
                       </thead>
                       <tbody>
                         <tr v-for="(field, fi) in item.fields" :key="field.key || fi">
                           <td class="vn-field-label">{{ field.label || field.key }}</td>
                           <td class="vn-field-value vn-mono">{{ showValue(field.value) }}<small v-if="field.key === 'audio_codec' && field.value === 'DDP'" class="vn-codec-note">Dolby Digital Plus（EAC3）</small></td>
                           <td><span class="vn-source">{{ field.source || '' }}</span></td>
-                          <td v-if="!cloudPreview" class="vn-field-candidate vn-mono">{{ field.probe_value || '' }}</td>
+                          <td v-if="!cloudPreview || measured(item)" class="vn-field-candidate vn-mono">{{ field.probe_value || '' }}</td>
                           <td class="vn-field-candidate vn-mono">{{ field.filename_value || '' }}</td>
                         </tr>
                       </tbody>
@@ -2245,7 +2270,7 @@ onBeforeUnmount(() => {
                   <p v-if="!item.fields || !item.fields.length" class="vn-muted vn-pad">没有字段明细。</p>
                 </details>
 
-                <details v-if="!cloudPreview" class="vn-streams"><summary>音轨与字幕</summary>
+                <details v-if="!cloudPreview || measured(item)" class="vn-streams"><summary>音轨与字幕</summary>
                   <template v-if="item.probe && item.probe.ok">
                     <div class="vn-stream-title">音轨 <span class="vn-count">{{ item.probe.audio_count !== undefined && item.probe.audio_count !== null ? item.probe.audio_count : ((item.probe.audio_tracks || []).length) }}</span></div>
                     <ul v-if="item.probe.audio_tracks && item.probe.audio_tracks.length" class="vn-audio-list">
@@ -2286,7 +2311,7 @@ onBeforeUnmount(() => {
         </div>
 
         <footer v-if="inspecting" class="vn-modal-foot">
-          <span class="vn-summary">{{ cloudPreview ? '技术参数仅按名称推断，未读取视频，不会改名。' : '预览为实时推算结果，不会修改文件。' }}</span>
+          <span class="vn-summary">{{ cloudPreview ? cloudSummary : '预览为实时推算结果，不会修改文件。' }}</span>
           <button type="button" class="vn-btn" @click="closeModal">{{ cloudPreview ? '返回网盘' : '返回记录' }}</button>
         </footer>
         <footer v-else-if="preview && actionItems.length" class="vn-modal-foot">

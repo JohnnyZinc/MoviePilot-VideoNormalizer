@@ -608,11 +608,13 @@ def parse_ffprobe(data: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _run_ffprobe(target: str, timeout: float) -> tuple[dict[str, Any] | None, str | None]:
+def _run_ffprobe(target: str, timeout: float, *, sample: bool = False) -> tuple[dict[str, Any] | None, str | None]:
     """Run ffprobe on a path or URL.  Returns ``(json_dict, error_message)``."""
 
     cmd = [
         FFPROBE_BIN,
+        *(["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,mpegts,avi,flv",
+           "-probesize", "4194304", "-analyzeduration", "3000000"] if sample else []),
         "-v",
         "error",
         "-print_format",

@@ -4,8 +4,8 @@ const video = /\.(?:strm|mkv|mp4|m4v|avi|mov|wmv|flv|webm|ts|m2ts|mts|mpg|mpeg|r
 export async function cloudOptions(api) {
   const list = unwrap(await api.get('storage/options'))
   if (!Array.isArray(list)) throw new Error('无法读取存储列表')
-  return list.filter(o => /^(?:u115|115|115网盘(?:Plus)?|p115disk)$/i.test(o.type))
-    .map(o => ({ id:o.id || o.type, name:o.name || o.type }))
+  return list.filter(o => o.type === 'u115' && o.id)
+    .map(o => ({ id:o.id, name:o.name || o.type }))
 }
 
 export async function cloudDirectory(api, storage, path, fileid) {
@@ -16,7 +16,7 @@ export async function cloudDirectory(api, storage, path, fileid) {
   if (!Array.isArray(list)) throw new Error('无法读取网盘目录')
   const entries = list.filter(r => r.name && ['dir','file'].includes(r.type)).map(r => ({
     path:(path === '/' ? '' : path) + '/' + r.name,
-    name:r.name, fileid:r.fileid, type:r.type, size:r.size,
+    name:r.name, fileid:r.fileid, modified:r.modify_time, type:r.type, size:r.size,
     mtime:r.modify_time ? new Date(r.modify_time * 1000).toLocaleString('sv-SE') : '',
     is_media:r.type === 'file' && video.test(r.name),
   }))
@@ -27,4 +27,9 @@ export function cloudInput(path) {
   const parts = path.split('/').filter(Boolean)
   const name = parts.pop()
   return { name, parents:parts.slice(-2) }
+}
+
+export function probeInput(storage, entry) {
+  if (!storage || !entry?.is_media || !entry.fileid || !entry.modified || !entry.size) return null
+  return { storage, path:entry.path, fileid:entry.fileid, size:entry.size, mtime:entry.modified }
 }

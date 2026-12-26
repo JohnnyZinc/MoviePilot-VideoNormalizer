@@ -46,6 +46,7 @@ from . import naming as naming_mod
 from . import batch as batch_mod
 from . import probe as probe_mod
 from . import provenance as provenance_mod
+from . import cloud_probe
 
 __all__ = ["VideoNormalizer"]
 
@@ -781,7 +782,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "2.0.0-alpha.1"
+    plugin_version = "2.0.0-alpha.2"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -846,7 +847,19 @@ class VideoNormalizer(_PluginBase):
         ]
 
     def get_api(self) -> List[Dict[str, Any]]:
-        return [
+        routes = []
+        try:
+            from app.api.dependencies.auth import require_web_operation
+            from fastapi import Depends
+        except ImportError:
+            pass  # Older hosts retain name-only preview.
+        else:
+            async def probe_115(request: Request, _: Any = Depends(require_web_operation("storage.list"))):
+                return await self.api_cloud_probe(request)
+
+            routes.append({"path": "/cloud_probe", "endpoint": probe_115, "methods": ["POST"],
+                           "auth": "bear", "summary": "只读探测 MP 原生 115 视频规格"})
+        return routes + [
             {
                 "path": "/tasks", "methods": ["GET"], "endpoint": self.api_tasks,
                 "auth": "bear", "summary": "查询后台改名任务",
@@ -1541,6 +1554,22 @@ class VideoNormalizer(_PluginBase):
                 return result
         return None
 
+    async def api_cloud_probe(self, request: Request) -> Dict[str, Any]:
+        try:
+            key = cloud_probe.identity(await request.json())
+            result, status = await asyncio.to_thread(cloud_probe.cache.read, key)
+        except (ValueError, TypeError):
+            return _fail("需要 MP 原生 115 存储与有效文件信息，请刷新目录")
+        except Exception:
+            return _fail("MP 暂时无法查询原生 115 存储")
+        path = Path(key[1])
+        item = await self._preview_one(Path(*path.parts[1:][-3:]), probe_enabled=False,
+                                       names_only=True, remote_probe=result)
+        item["cloud_status"] = status
+        if not result:
+            item["warnings"].insert(0, status + "，仅按文件名推断")
+        return _ok(item)
+
     async def api_cloud_preview(self, request: Request) -> Dict[str, Any]:
         # Accept names only. Neither a local filesystem path nor a download URL is needed.
         try:
@@ -1567,6 +1596,7 @@ class VideoNormalizer(_PluginBase):
         *,
         probe_enabled: bool,
         names_only: bool = False,
+        remote_probe: Optional[Dict[str, Any]] = None,
         candidate: Optional[Mapping] = None,
         fallback_media: Any = None,
         overrides: Optional[Mapping[str, Any]] = None,
@@ -1649,7 +1679,9 @@ class VideoNormalizer(_PluginBase):
             item["applied_overrides"] = dict(overrides_spec)
             item["correction_touched"] = correction_touched
 
-            if probe_enabled and not names_only:
+            if remote_probe is not None:
+                probe_result = remote_probe
+            elif probe_enabled and not names_only:
                 probe_result = await asyncio.to_thread(probe_mod.probe_media, str(path))
             else:
                 probe_result = dict(BATCH_PROBE_PLACEHOLDER)
@@ -1691,7 +1723,7 @@ class VideoNormalizer(_PluginBase):
             filename_provenance = dict(provenance)
             _apply_provenance_overrides(provenance, overrides_spec)
             item["provenance"] = provenance
-            if not probe_enabled:
+            if not probe_enabled and remote_probe is None:
                 fallback_probe = _probe_from_meta(meta)
                 if fallback_probe:
                     probe_result = fallback_probe

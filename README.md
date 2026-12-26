@@ -4,11 +4,15 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v2.0.0-alpha.1 操作指南
+## v2.0.0-alpha.2 操作指南
 
 ### 115 网盘（只读）
 
-在文件浏览左上角选择已接入 MoviePilot 的 115 存储或 115 网盘 Plus。目录通过 MP 的存储列表接口按需读取，需要 MP 文件浏览权限。进入目录后点击视频旁的「预览」，也可以多选视频后点击「预览所选」。本版仅向识别接口传递文件名及最近两层目录名，技术参数来自名称推断，不获取视频直链，不运行远程 ffprobe，不创建改名任务。关闭预览后停止请求下一项。选回「本地」可返回原目录。
+在左上角选择 MoviePilot 原生 115 存储，需要 MP 文件浏览权限。只列出 u115 实例，不需要第三方网盘插件。进入目录后可单集或多选预览，关闭预览会停止请求下一项。网盘不支持改名。
+
+默认勾选「预览时探测视频规格」。浏览目录不会探测。预览时通过 MP 取得临时视频流，读取开头最多 4 MiB，部分 MP4、MOV、M4V 必要时再读取尾部最多 8 MiB。临时分段在检测后清理。不支持的格式、读取失败或暂停期间会标为名称推断。取消勾选可直接按名称推断。
+
+每个插件进程串行探测，未命中缓存的文件至少间隔 3 秒启动。网络错误通常暂停 60 秒，分段读取收到 401、403、429 时暂停 5 分钟，不自动重试。缓存按存储实例、路径、文件 ID、大小、修改时间区分，最多 512 项，6 小时有效，重启清空。限流能减少请求，无法保证不触发平台风控。
 
 ### 本地文件
 
@@ -159,5 +163,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 245 个测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=2.0.0-alpha.1）
+package.v3.json               # V3 插件市场索引（version=2.0.0-alpha.2）
 ```

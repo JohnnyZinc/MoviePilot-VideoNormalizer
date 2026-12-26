@@ -711,3 +711,79 @@ def test_cloud_preview_names_only(tmp_path, monkeypatch):
     for bad in [dict(name="/home/show.mp4"), dict(name=name, parents=[".."]),
                 dict(name=name, path="other"), dict(name="test.txt")]:
         assert not asyncio.run(api.api_cloud_preview(payload(**bad)))["success"]
+
+
+def test_native_probe_cache_throttle_and_cooldown(monkeypatch):
+    mod = plugin.cloud_probe
+    clock = [100]
+    calls = []
+    cache = mod.ProbeCache()
+    monkeypatch.setattr(mod, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(mod, "sleep", lambda n: clock.__setitem__(0, clock[0] + n))
+    monkeypatch.setattr(mod, "resolve_store", lambda store: store == "native")
+
+    def fetch(key):
+        calls.append(clock[0])
+        if key[2] == "3":
+            raise mod.ProbeFailure("限流", 300)
+        return {"ok": True}
+
+    monkeypatch.setattr(mod, "fetch", fetch)
+    key = ("native", "/show.mp4", "1", 10000, 111)
+    with pytest.raises(ValueError):
+        cache.read(("115网盘Plus", *key[1:]))
+    assert cache.read(key)[1] == "实测"
+    assert cache.read(key)[1] == "缓存"
+    assert cache.read((*key[:-1], 112))[1] == "实测"
+    assert cache.read((*key[:2], "3", *key[3:])) == (None, "限流")
+    assert cache.read(key)[1] == "缓存"
+    assert "暂停" in cache.read((*key[:-1], 113))[1]
+    assert calls == [100, 103, 106]
+    clock[0] += mod.TTL + 1
+    assert cache.read(key)[1] == "实测"
+
+
+def test_native_range_budget_and_temp_cleanup(monkeypatch):
+    mod = plugin.cloud_probe
+    calls, files = [], []
+    monkeypatch.setattr(mod, "HEAD", 4)
+    monkeypatch.setattr(mod, "TAIL", 8)
+
+    def read(url, headers, start, end, size):
+        calls.append((start, end))
+        return b"x" * (end - start + 1)
+
+    def inspect(path):
+        files.append(path)
+        if len(files) == 2:
+            assert path.read_bytes() == b"xxxx" + bytes(88) + b"xxxxxxxx"
+            return {"ok": True}
+
+    monkeypatch.setattr(mod, "_read_range", read)
+    monkeypatch.setattr(mod, "_inspect", inspect)
+    assert mod.sample_stream("https://example.invalid/sample", {}, 100, ".mp4")["ok"]
+    assert calls == [(0, 3), (92, 99)]
+    assert not files[0].exists()
+
+
+def test_cloud_probe_never_accepts_urls_or_signs_rename(tmp_path, monkeypatch):
+    import asyncio
+    api, _ = _local_queue(tmp_path)
+    payload = plugin.task_mod.Payload
+    body = dict(storage="native", fileid="123", path="/Show/Show.S01E03.720p.mp4", size=999, mtime=123)
+    for bad in [dict(url="http://example.invalid"), dict(path="/../x.mp4"), dict(path="https://example.invalid/x.mp4")]:
+        assert not asyncio.run(api.api_cloud_probe(payload(**{**body, **bad})))["success"]
+
+    async def recognize(self, meta):
+        return dict(title="测试", year=2020, type="电视剧", tmdb_id=123)
+
+    monkeypatch.setattr(plugin.MediaChain, "async_recognize_media", recognize, raising=False)
+    monkeypatch.setattr(api, "_metainfo_for", lambda path: dict(begin_season=1, begin_episode=3, resource_pix="720p"))
+    monkeypatch.setattr(plugin.cloud_probe.cache, "read", lambda key: (
+        dict(ok=True, video_format="1080p", video_codec="H265"), "缓存"))
+    item = asyncio.run(api.api_cloud_probe(payload(**body)))["data"]
+    assert "1080p" in item["new_name"] and not item["preview_token"]
+    assert item["cloud_status"] == "缓存"
+    monkeypatch.setattr(plugin.cloud_probe.cache, "read", lambda key: (None, "限流"))
+    item = asyncio.run(api.api_cloud_probe(payload(**body)))["data"]
+    assert "720p" in item["new_name"] and "限流" in item["warnings"][0]
