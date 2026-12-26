@@ -1,4 +1,5 @@
 <script setup>
+import { cloudOptions, cloudDirectory, cloudInput } from '../cloud.js'
 import { compareEpisodes } from '../nameDiff.js'
 import NamingDialog from './NamingDialog.vue'
 import PreviewHeading from './PreviewHeading.vue'
@@ -31,6 +32,29 @@ function notify(kind, text) {
 }
 
 /* ----------------------------- directory browser ----------------------------- */
+const stores = ref([])
+const storage = ref('')
+const cloud = computed(() => !!storage.value)
+const cloudIds = new Map()
+const storageError = ref('')
+let localPath = ''
+let browseVersion = 0
+function switchStorage(id, target) {
+  if (!cloud.value) localPath = currentPath.value
+  storage.value = id
+  cloudIds.clear()
+  showTree.value = false
+  clearSelection()
+  search.value = ''
+  entries.value = []
+  parentPath.value = null
+  currentPath.value = ''
+  totalEntries.value = 0
+  truncated.value = false
+  browseVersion++
+  browsing.value = false
+  return loadDirectory(id ? '/' : target || localPath)
+}
 const currentPath = ref('')
 const parentPath = ref(null)
 const entries = ref([])
@@ -166,7 +190,7 @@ const filteredEntries = computed(() => {
 const displayedEntries = computed(() => filteredEntries.value.slice(0, displayLimit.value))
 const hasMoreEntries = computed(() => filteredEntries.value.length > displayLimit.value)
 const selectableEntries = computed(
-  () => displayedEntries.value.filter((e) => e.type === 'dir' || (e.type === 'file' && e.is_media)),
+  () => displayedEntries.value.filter((e) => (!cloud.value && e.type === 'dir') || (e.type === 'file' && e.is_media)),
 )
 const allVisibleSelected = computed(() => {
   if (!selectableEntries.value.length) return false
@@ -242,6 +266,7 @@ function tmdbUrl(recognition) {
 
 async function loadDirectory(target) {
   if (browsing.value) return
+  const version = ++browseVersion
   browsing.value = true
   browseError.value = ''
 
@@ -249,9 +274,15 @@ async function loadDirectory(target) {
   displayLimit.value = 200
   lastSelectedIndex = -1
   try {
-    const data = await client.value.get('browse', target ? { path: target } : undefined)
+    const data = cloud.value
+      ? await cloudDirectory(props.api, storage.value, target || '/', cloudIds.get(target))
+      : await client.value.get('browse', target ? { path: target } : undefined)
+    if (version !== browseVersion) return
+    if (cloud.value) {
+      for (const entry of data.entries) if (entry.type === 'dir') cloudIds.set(entry.path, entry.fileid)
+    }
     currentPath.value = (data && data.path) || target || '/'
-    try { sessionStorage.setItem('vn.lastDirectory', currentPath.value) } catch {}
+    if (!cloud.value) try { sessionStorage.setItem('vn.lastDirectory', currentPath.value) } catch {}
     parentPath.value = data && data.parent ? data.parent : null
     entries.value = data && Array.isArray(data.entries) ? data.entries : []
     totalEntries.value = data && data.total !== undefined ? data.total : entries.value.length
@@ -262,10 +293,11 @@ async function loadDirectory(target) {
     selected.value = selected.value.filter((p) => validPaths.has(p))
     if (showTree.value) revealTreePath(currentPath.value)
   } catch (e) {
-    browseError.value = errText(e)
+    if (version !== browseVersion) return
+    browseError.value = cloud.value ? '网盘目录读取失败，请检查 MP 存储授权或稍后重试' : errText(e)
     notify('error', '读取目录失败：' + browseError.value)
   } finally {
-    browsing.value = false
+    if (version === browseVersion) browsing.value = false
   }
 }
 
@@ -457,6 +489,7 @@ onMounted(async () => {
 
   document.addEventListener('keydown', onDocumentKeydown)
 
+  cloudOptions(props.api).then(list => { stores.value = list }).catch(() => { storageError.value = '无法读取 MP 存储列表' })
   let saved = ''
   try { saved = sessionStorage.getItem('vn.lastDirectory') || '' } catch {}
   await loadDirectory(saved)
@@ -1200,6 +1233,7 @@ function closeModal() {
   requestVersion++
   modalOpen.value = false
   inspecting.value = false
+  cloudPreview.value = false
   recordedDiffs.value.clear()
   nextTick(() => opener?.focus?.({ preventScroll: true }))
   preview.value = null
@@ -1411,7 +1445,27 @@ function submitted() {
   emit('history')
 }
 const submitting = ref(false)
+const cloudPreview = ref(false)
+function previewCloud(paths) {
+  if (!cloud.value || !paths.length || modalOpen.value) return
+  inspecting.value = true
+  cloudPreview.value = true
+  beginPreview(async () => {
+    const version = requestVersion
+    const items = []
+    for (const path of paths) {
+      if (version !== requestVersion) break
+      previewLabel.value = '115 · 正在识别 ' + (items.length + 1) + ' / ' + paths.length
+      const item = await client.value.post('cloud_preview', cloudInput(path))
+      items.push({ ...item, path })
+    }
+    if (version === requestVersion) previewLabel.value = '115 · 只读 · ' + items.length + ' 项'
+    return { items, state:'done', mode:paths.length === 1 ? 'file' : 'selection' }
+  }, '115 · 只读')
+  if (paths.length === 1) dirView.expanded = paths[0]
+}
 async function submitDirect(paths) {
+  if (cloud.value) return
   if (submitting.value || !paths.length) return
   submitting.value = true
   try {
@@ -1449,10 +1503,10 @@ async function enqueue(items) {
 defineExpose({
   inspectRecords,
   refresh: () => {
-    if (currentPath.value) return loadDirectory(currentPath.value)
+    if (!cloud.value && currentPath.value) return loadDirectory(currentPath.value)
   },
   openRecord: (payload) => {
-    if (payload.directory) return loadDirectory(payload.directory)
+    if (payload.directory) return switchStorage('', payload.directory)
     if (payload.items) return namingDialog.value.open(payload.items, payload.includeSeasons)
 
   },
@@ -1480,17 +1534,18 @@ onBeforeUnmount(() => {
     <section class="vn-file-manager">
       <div class="vn-fm-browser-toolbar">
         <nav class="vn-fm-crumbs" aria-label="当前目录">
-          <button
-            type="button"
-            class="vn-fm-storage"
-            :class="{ 'is-active': pathEditing }"
-            :title="pathEditing ? '收起路径输入' : '点击输入容器可达的绝对路径'"
-            @click="togglePathEditing"
-          >
-            <v-icon icon="mdi-folder-outline" size="20" />
-            <span>本地</span>
-            <v-icon icon="mdi-chevron-down" size="18" />
+          <label class="vn-fm-storage">
+            <v-icon :icon="cloud ? 'mdi-cloud-outline' : 'mdi-folder-outline'" size="20" />
+            <select aria-label="选择存储" :value="storage" :disabled="browsing" @change="switchStorage($event.target.value)">
+              <option value="">本地</option>
+              <option v-for="store in stores" :key="store.id" :value="store.id">{{ store.name }}</option>
+              <option v-if="!stores.length" disabled>{{ storageError || '未发现 115 存储' }}</option>
+            </select>
+          </label>
+          <button v-if="!cloud" type="button" class="vn-fm-icon-btn" title="输入本地路径" aria-label="输入本地路径" @click="togglePathEditing">
+            <v-icon icon="mdi-pencil-outline" size="18" />
           </button>
+          <button v-else class="vn-fm-text-btn" :disabled="browsing" @click="loadDirectory('/')">根目录</button>
           <template v-if="!pathEditing">
             <template v-for="(crumb, ci) in breadcrumbs.slice(1)" :key="crumb.path">
               <v-icon icon="mdi-chevron-right" size="18" class="vn-fm-chevron" />
@@ -1529,7 +1584,8 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="vn-fm-toolbar">
-        <button type="button" class="vn-fm-outline-btn vn-fm-tree-btn" :aria-pressed="showTree" aria-label="目录树" @click="toggleTree">
+        <span v-if="cloud" class="vn-small">只读 · 按文件名预览</span>
+        <button v-else type="button" class="vn-fm-outline-btn vn-fm-tree-btn" :aria-pressed="showTree" aria-label="目录树" @click="toggleTree">
           <v-icon icon="mdi-file-tree-outline" size="18" />
           <span>目录树</span>
         </button>
@@ -1553,7 +1609,7 @@ onBeforeUnmount(() => {
           title="忽略大小写"
           @click="ignoreCase = !ignoreCase; lastSelectedIndex = -1"
         ><v-icon icon="mdi-format-letter-case" size="20" /></button>
-        <button v-if="!selectionCount" type="button" class="vn-fm-outline-btn" :disabled="browsing || !currentPath || currentPath === '/' || submitting"
+        <button v-if="!cloud && !selectionCount" type="button" class="vn-fm-outline-btn" :disabled="browsing || !currentPath || currentPath === '/' || submitting"
           title="在后台命名当前文件夹、分季目录及其中的媒体文件" @click="submitDirect([currentPath])">命名当前目录</button>
       </div>
 
@@ -1562,7 +1618,8 @@ onBeforeUnmount(() => {
 
         <span class="vn-fm-selected-count num">已选 {{ selectionCount }} 项</span>
         <div class="vn-fm-selection-actions">
-          <button type="button" class="vn-fm-outline-btn vn-fm-batch-btn" :disabled="submitting" @click="submitDirect(selected)">
+          <button v-if="cloud" type="button" class="vn-fm-outline-btn" @click="previewCloud([...selected])">预览所选</button>
+          <button v-else type="button" class="vn-fm-outline-btn vn-fm-batch-btn" :disabled="submitting" @click="submitDirect(selected)">
             <v-icon icon="mdi-rename-box" size="18" />
             <span>{{ submitting ? '提交中…' : '直接命名' }}</span>
           </button>
@@ -1636,7 +1693,7 @@ onBeforeUnmount(() => {
                   <div class="vn-fm-name">
                     <span class="vn-fm-check-wrap" @click.stop>
                       <input
-                        v-if="entry.type === 'dir' || entry.is_media"
+                        v-if="(!cloud && entry.type === 'dir') || entry.is_media"
                         type="checkbox"
                         class="vn-fm-check"
                         :checked="selected.includes(entry.path)"
@@ -1656,7 +1713,8 @@ onBeforeUnmount(() => {
                   <span class="vn-fm-size num">{{ fileSizeText(entry) }}</span>
                   <span class="vn-fm-time num">{{ formatTime(entry.mtime) }}</span>
                   <span class="vn-fm-row-actions" @click.stop>
-                    <button v-if="entry.type === 'dir' || entry.is_media" type="button" class="vn-fm-menu-btn"
+                    <button v-if="cloud && entry.is_media" type="button" class="vn-fm-menu-btn" @click.stop="previewCloud([entry.path])">预览</button>
+                    <button v-else-if="!cloud && (entry.type === 'dir' || entry.is_media)" type="button" class="vn-fm-menu-btn"
                       :disabled="submitting" :aria-label="'直接命名 ' + entry.name" title="提交后台命名"
                       @click.stop="submitDirect([entry.path])">命名</button>
 
@@ -1688,7 +1746,7 @@ onBeforeUnmount(() => {
         </header>
 
         <div class="vn-modal-body" :inert="batch.busy || batchRenaming || correcting || !!renamingPath || isJobRunning">
-          <div v-if="previewLoading" class="vn-empty">正在识别并调用 ffprobe…</div>
+          <div v-if="previewLoading" class="vn-empty">{{ cloudPreview ? '正在根据名称识别作品…' : '正在识别并调用 ffprobe…' }}</div>
           <div v-if="previewError" class="vn-error">{{ previewError }}</div>
 
           <template v-if="preview">
@@ -1853,7 +1911,7 @@ onBeforeUnmount(() => {
                   只看例外 <b>{{ comparison.exceptions.size }}</b>
                 </button>
                 <button v-if="issues.length || dirView.status === 'issues'" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'issues' }" @click="setDirFilter('issues')">待处理 {{ issues.length }}</button>
-                <button v-if="dirStatusCounts.ready" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'ready' }" @click="setDirFilter('ready')">可改名 {{ dirStatusCounts.ready }}</button>
+                <button v-if="dirStatusCounts.ready" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'ready' }" @click="setDirFilter('ready')">{{ cloudPreview ? '建议修改' : '可改名' }} {{ dirStatusCounts.ready }}</button>
 
                 <button v-if="dirStatusCounts.same" type="button" class="vn-filter-btn" :class="{ 'vn-filter-on': dirView.status === 'same' }" @click="setDirFilter('same')">已规范 {{ dirStatusCounts.same }}</button>
                 <button v-if="filtering" type="button" class="vn-filter-btn" @click="dirView.query = ''; setDirFilter('all')">清除筛选</button>
@@ -2027,7 +2085,7 @@ onBeforeUnmount(() => {
                     rel="noopener noreferrer"
                     title="在新标签页打开 TMDB"
                   >TMDB ↗</a>
-                  <span v-if="item.probe && item.probe.ok === false" class="vn-tag vn-tag-amber">ffprobe 未成功</span>
+                  <span v-if="!cloudPreview && item.probe && item.probe.ok === false" class="vn-tag vn-tag-amber">ffprobe 未成功</span>
                   <span v-if="item.batch_applied && (item.batch_source_season !== item.batch_target_season || item.batch_source_episode !== item.batch_target_episode)" class="vn-tag vn-tag-accent">{{ batchMappingLabel(item) }}</span>
                   <span v-if="item.applied_candidate && !item.batch_applied" class="vn-tag vn-tag-accent">TMDB 已修正</span>
                   <span v-if="item.applied_overrides && Object.keys(item.applied_overrides).length && !item.batch_applied" class="vn-tag vn-tag-manual">已手动修正</span>
@@ -2171,14 +2229,14 @@ onBeforeUnmount(() => {
                   <div class="vn-table-scroll">
                     <table v-if="item.fields && item.fields.length" class="vn-field-table vn-field-table-five">
                       <thead>
-                        <tr><th>字段</th><th>值</th><th>来源</th><th>ffprobe 实测</th><th>原文件名推断</th></tr>
+                        <tr><th>字段</th><th>值</th><th>来源</th><th v-if="!cloudPreview">ffprobe 实测</th><th>原文件名推断</th></tr>
                       </thead>
                       <tbody>
                         <tr v-for="(field, fi) in item.fields" :key="field.key || fi">
                           <td class="vn-field-label">{{ field.label || field.key }}</td>
                           <td class="vn-field-value vn-mono">{{ showValue(field.value) }}<small v-if="field.key === 'audio_codec' && field.value === 'DDP'" class="vn-codec-note">Dolby Digital Plus（EAC3）</small></td>
                           <td><span class="vn-source">{{ field.source || '' }}</span></td>
-                          <td class="vn-field-candidate vn-mono">{{ field.probe_value || '' }}</td>
+                          <td v-if="!cloudPreview" class="vn-field-candidate vn-mono">{{ field.probe_value || '' }}</td>
                           <td class="vn-field-candidate vn-mono">{{ field.filename_value || '' }}</td>
                         </tr>
                       </tbody>
@@ -2187,7 +2245,7 @@ onBeforeUnmount(() => {
                   <p v-if="!item.fields || !item.fields.length" class="vn-muted vn-pad">没有字段明细。</p>
                 </details>
 
-                <details class="vn-streams"><summary>音轨与字幕</summary>
+                <details v-if="!cloudPreview" class="vn-streams"><summary>音轨与字幕</summary>
                   <template v-if="item.probe && item.probe.ok">
                     <div class="vn-stream-title">音轨 <span class="vn-count">{{ item.probe.audio_count !== undefined && item.probe.audio_count !== null ? item.probe.audio_count : ((item.probe.audio_tracks || []).length) }}</span></div>
                     <ul v-if="item.probe.audio_tracks && item.probe.audio_tracks.length" class="vn-audio-list">
@@ -2228,8 +2286,8 @@ onBeforeUnmount(() => {
         </div>
 
         <footer v-if="inspecting" class="vn-modal-foot">
-          <span class="vn-summary">预览为实时推算结果，不会修改文件。</span>
-          <button type="button" class="vn-btn" @click="closeModal">返回记录</button>
+          <span class="vn-summary">{{ cloudPreview ? '技术参数仅按名称推断，未读取视频，不会改名。' : '预览为实时推算结果，不会修改文件。' }}</span>
+          <button type="button" class="vn-btn" @click="closeModal">{{ cloudPreview ? '返回网盘' : '返回记录' }}</button>
         </footer>
         <footer v-else-if="preview && actionItems.length" class="vn-modal-foot">
           <div class="vn-summary" role="status">
@@ -3642,6 +3700,8 @@ onBeforeUnmount(() => {
   min-width: 0;
   overflow: hidden;
 }
+.vn-fm-storage select { appearance:auto; color:inherit; max-width:min(38vw,220px); cursor:pointer }
+.vn-fm-storage option { background:rgb(var(--v-theme-surface,255,255,255)); color:inherit }
 .vn-fm-storage {
   appearance: none;
   display: inline-flex;

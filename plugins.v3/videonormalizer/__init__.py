@@ -781,7 +781,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "1.5.1"
+    plugin_version = "2.0.0-alpha.1"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -868,6 +868,13 @@ class VideoNormalizer(_PluginBase):
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "浏览服务器可达的目录与文件",
+            },
+            {
+                "path": "/cloud_preview",
+                "endpoint": self.api_cloud_preview,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "只按网盘文件名和目录名推算名称，不读取视频或签发改名凭证",
             },
             {
                 "path": "/preview",
@@ -1534,11 +1541,32 @@ class VideoNormalizer(_PluginBase):
                 return result
         return None
 
+    async def api_cloud_preview(self, request: Request) -> Dict[str, Any]:
+        # Accept names only. Neither a local filesystem path nor a download URL is needed.
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            return _fail("请求体不是有效的 JSON")
+        if not isinstance(body, dict) or set(body) - {"name", "parents"}:
+            return _fail("仅支持按名称预览")
+        name, parents = body.get("name"), body.get("parents", [])
+        if not isinstance(parents, list) or len(parents) > 2:
+            return _fail("目录层级无效")
+        for part in [*parents, name]:
+            if (not isinstance(part, str) or not part.strip() or len(part) > 512
+                    or part in (".", "..") or re.search(r"[\\/\x00-\x1f]", part)):
+                return _fail("文件或目录名称无效")
+        if not _is_media_path(Path(name)):
+            return _fail("不支持此媒体格式")
+        item = await self._preview_one(Path(*parents, name), probe_enabled=False, names_only=True)
+        return _ok(item)
+
     async def _preview_one(
         self,
         path: Path,
         *,
         probe_enabled: bool,
+        names_only: bool = False,
         candidate: Optional[Mapping] = None,
         fallback_media: Any = None,
         overrides: Optional[Mapping[str, Any]] = None,
@@ -1578,7 +1606,7 @@ class VideoNormalizer(_PluginBase):
         try:
             # 插件自己改名过的文件：识别、provenance、字段比较都以谱系最初的文件路径为准；
             # probe 和实际 rename 仍用当前真实文件。
-            lineage = self._find_lineage_for_path(path)
+            lineage = None if names_only else self._find_lineage_for_path(path)
             basis_path = path
             origin_name = old_name
             if isinstance(lineage, dict):
@@ -1621,7 +1649,7 @@ class VideoNormalizer(_PluginBase):
             item["applied_overrides"] = dict(overrides_spec)
             item["correction_touched"] = correction_touched
 
-            if probe_enabled:
+            if probe_enabled and not names_only:
                 probe_result = await asyncio.to_thread(probe_mod.probe_media, str(path))
             else:
                 probe_result = dict(BATCH_PROBE_PLACEHOLDER)
@@ -1629,13 +1657,17 @@ class VideoNormalizer(_PluginBase):
             provenance = provenance_mod.parse_provenance(str(basis_path))
             item["provenance"] = provenance
 
-            ctx = await MediaChain().async_recognize_by_path(
-                str(basis_path), obtain_images=False
-            )
-            media = _get(ctx, "media_info")
-            meta = _get(ctx, "meta_info")
-            if meta is None:
+            if names_only:
                 meta = self._metainfo_for(basis_path)
+                media = await MediaChain().async_recognize_media(meta=meta) if meta is not None else None
+            else:
+                ctx = await MediaChain().async_recognize_by_path(
+                    str(basis_path), obtain_images=False
+                )
+                media = _get(ctx, "media_info")
+                meta = _get(ctx, "meta_info")
+                if meta is None:
+                    meta = self._metainfo_for(basis_path)
 
             if candidate_spec is not None:
                 media = await self._recognize_candidate(meta, candidate_spec)
@@ -1675,7 +1707,8 @@ class VideoNormalizer(_PluginBase):
                     item["recognized"] = recognized
                 else:
                     item["status"] = "unrecognized"
-                    item["warnings"].append("未识别到媒体信息，可使用候选搜索、输入 TMDB ID 或人工编辑识别字段重试")
+                    item["warnings"].append("仅凭名称未识别到作品" if names_only else
+                                            "未识别到媒体信息，可使用候选搜索、输入 TMDB ID 或人工编辑识别字段重试")
                     return item
             else:
                 recognized = _recognized_dict(media, meta)
@@ -1701,9 +1734,8 @@ class VideoNormalizer(_PluginBase):
                 for field in item["fields"]:
                     if field.get("key") in _FILENAME_PROBE_KEYS:
                         field["source"] = "原文件名"
-                item["warnings"].append(
-                    "批量预览：技术参数来自原文件名，未做 ffprobe；单文件预览会用 ffprobe 校准"
-                )
+                if not names_only:
+                    item["warnings"].append("批量预览：技术参数来自原文件名，未做 ffprobe；单文件预览会用 ffprobe 校准")
 
             if not new_name:
                 item["status"] = "error"
@@ -1716,12 +1748,8 @@ class VideoNormalizer(_PluginBase):
 
             item["new_name"] = new_name
             item["new_path"] = str(path.with_name(new_name))
-            if new_name == old_name:
-                item["status"] = "same"
-                # 同名也可能是用户想手动改成别的名字，因此同样签发 token。
-                item["preview_token"] = self._issue_preview_token(item, recognized)
-            else:
-                item["status"] = "ready"
+            item["status"] = "same" if new_name == old_name else "ready"
+            if not names_only:
                 item["preview_token"] = self._issue_preview_token(item, recognized)
             return item
 

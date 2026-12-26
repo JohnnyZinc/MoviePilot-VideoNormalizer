@@ -682,3 +682,32 @@ def test_exception_baseline_per_season_in_shared_directory():
     ]
     plugin.task_mod.mark_exceptions(rows)
     assert [r["exception"] for r in rows] == [False, True, False] * 2
+
+
+def test_cloud_preview_names_only(tmp_path, monkeypatch):
+    import asyncio
+    api, _ = _local_queue(tmp_path)
+    name = "Show.S01E03.1080p.WEB-DL.H265.AAC-Group.mp4"
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("cloud preview entered local file processing")
+
+    async def recognize(self, meta):
+        return dict(title="测试", year=2020, type="电视剧", tmdb_id=123)
+
+    monkeypatch.setattr(plugin.MediaChain, "async_recognize_media", recognize, raising=False)
+    monkeypatch.setattr(api, "_metainfo_for", lambda path: dict(
+        begin_season=1, begin_episode=3, resource_pix="1080p", video_encode="H265"))
+    monkeypatch.setattr(api, "_find_lineage_for_path", forbidden)
+    monkeypatch.setattr(api, "_issue_preview_token", forbidden)
+    monkeypatch.setattr(plugin.probe_mod, "probe_media", forbidden)
+    payload = plugin.task_mod.Payload
+    result = asyncio.run(api.api_cloud_preview(payload(name=name, parents=["Show", "Season 1"])))
+    item = result["data"]
+    assert item["status"] == "ready", item
+    assert "S01E03" in item["new_name"] and "1080p" in item["new_name"]
+    assert not item["preview_token"] and not item["lineage_id"]
+    assert all(not f["probe_value"] for f in item["fields"])
+    for bad in [dict(name="/home/show.mp4"), dict(name=name, parents=[".."]),
+                dict(name=name, path="other"), dict(name="test.txt")]:
+        assert not asyncio.run(api.api_cloud_preview(payload(**bad)))["success"]

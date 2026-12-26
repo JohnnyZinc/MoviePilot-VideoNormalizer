@@ -4,7 +4,13 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v1.5.1 操作指南
+## v2.0.0-alpha.1 操作指南
+
+### 115 网盘（只读）
+
+在文件浏览左上角选择已接入 MoviePilot 的 115 存储或 115 网盘 Plus。目录通过 MP 的存储列表接口按需读取，需要 MP 文件浏览权限。进入目录后点击视频旁的「预览」，也可以多选视频后点击「预览所选」。本版仅向识别接口传递文件名及最近两层目录名，技术参数来自名称推断，不获取视频直链，不运行远程 ffprobe，不创建改名任务。关闭预览后停止请求下一项。选回「本地」可返回原目录。
+
+### 本地文件
 
 1. 点击文件夹名进入目录，点击文件名勾选，Shift 可连续勾选。行尾「命名」、多选「直接命名」和「命名当前目录」会立即提交后台任务，无需等待预览。
 2. 打开「任务记录 → 详情」，点击目录逐层展开。勾选目录会同时选择其下记录。「预览」仅按当前路径和保存的识别信息重新检测，供抽查，不执行改名。已结束任务只展示仍有效的明细和统计，全部被替代或恢复后隐藏。如需纠错，从「任务记录 → 重新命名 → 预览」对照新旧名称。EAC3 在文件和目录名中写作 DDP，字段明细保留 ffprobe 实测值。剧集示例按字段分色。列表显示完整新名，展开查看原名。橙框标出变化，虚线框提示缺失项。「只看例外」统计所有页，忽略季集号，筛选时仅提交匹配且已勾选的文件。打开「待处理」核对异常，只有明确确认才会改名。
@@ -153,5 +159,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 245 个测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=1.5.1）
+package.v3.json               # V3 插件市场索引（version=2.0.0-alpha.1）
 ```
