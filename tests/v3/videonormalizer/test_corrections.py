@@ -749,7 +749,7 @@ def test_native_range_budget_and_temp_cleanup(monkeypatch):
     monkeypatch.setattr(mod, "HEAD", 4)
     monkeypatch.setattr(mod, "TAIL", 8)
 
-    def read(url, headers, start, end, size):
+    def read(url, start, end, size):
         calls.append((start, end))
         return b"x" * (end - start + 1)
 
@@ -761,7 +761,7 @@ def test_native_range_budget_and_temp_cleanup(monkeypatch):
 
     monkeypatch.setattr(mod, "_read_range", read)
     monkeypatch.setattr(mod, "_inspect", inspect)
-    assert mod.sample_stream("https://example.invalid/sample", {}, 100, ".mp4")["ok"]
+    assert mod.sample_stream("https://example.invalid/sample", 100, ".mp4")["ok"]
     assert calls == [(0, 3), (92, 99)]
     assert not files[0].exists()
 
@@ -787,3 +787,42 @@ def test_cloud_probe_never_accepts_urls_or_signs_rename(tmp_path, monkeypatch):
     monkeypatch.setattr(plugin.cloud_probe.cache, "read", lambda key: (None, "限流"))
     item = asyncio.run(api.api_cloud_probe(payload(**body)))["data"]
     assert "720p" in item["new_name"] and "限流" in item["warnings"][0]
+
+
+def test_cloud_range_rejects_full_response_and_limits(monkeypatch):
+    from contextlib import nullcontext
+    from io import BytesIO
+    mod = plugin.cloud_probe
+    response = types.SimpleNamespace(status_code=200, headers={}, raw=BytesIO(b"sample"))
+
+    def request(url, **kwargs):
+        assert kwargs["headers"]["Range"] == "bytes=0-3"
+        assert kwargs["headers"]["User-Agent"] == "W115Storage/2.0"
+        assert not kwargs["allow_redirects"] and kwargs["stream"]
+        return nullcontext(response)
+
+    monkeypatch.setitem(sys.modules, "requests", types.SimpleNamespace(get=request))
+    for status, delay in [(200, 60), (429, 300), (403, 300), (206, 60)]:
+        response.status_code = status
+        with pytest.raises(mod.ProbeFailure) as exc:
+            mod._read_range("https://example.invalid", 0, 3, 6)
+        assert exc.value.delay == delay and response.raw.tell() == 0
+    response.headers["Content-Range"] = "bytes 0-3/6"
+    assert mod._read_range("https://example.invalid", 0, 3, 6) == b"samp"
+
+
+def test_cloud_identity_checked_before_stream(monkeypatch):
+    mod = plugin.cloud_probe
+    item = types.SimpleNamespace(type="file", fileid="999", size=1000, name="video.mp4", modify_time=10)
+
+    class Chain:
+        def get_file_item(self, storage, path):
+            assert storage == "native" and path.name == "video.mp4"
+            return item
+
+        def get_file_stream_url(self, fileitem):
+            pytest.fail("must not request a URL for a changed file")
+
+    monkeypatch.setitem(sys.modules, "app.chain.storage", types.SimpleNamespace(StorageChain=Chain))
+    with pytest.raises(mod.ProbeFailure, match="已变化"):
+        mod.fetch(("native", "/video.mp4", "123", 1000, 10))

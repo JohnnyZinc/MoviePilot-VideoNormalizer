@@ -36,20 +36,35 @@ def identity(body):
     return store, path, fid, size, stamp
 
 
-def _read_range(url, headers, start, end, size):
+def _range_headers(start, end):
+    # MP U115Pan._init_session sets this UA via RequestUtils.update_headers.
+    # get_stream_url reads _ua instead, which is absent on this MP release.
+    # Native download uses the session UA. Do not forward any OAuth headers.
+    return {"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity",
+            "User-Agent": "W115Storage/2.0"}
+
+
+def _read_range(url, start, end, size):
     import requests
 
     # Only consume the requested range, even if a CDN ignores Range or a link expires.
-    with requests.get(url, headers={"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity",
-                                    "User-Agent": headers.get("User-Agent", "")},
+    with requests.get(url, headers=_range_headers(start, end),
                       allow_redirects=False, stream=True, timeout=(4, 6)) as response:
         if response.status_code in (401, 403, 429):
-            raise ProbeFailure("115 拒绝访问或限制请求，已暂停探测", 300)
+            raise ProbeFailure(f"视频流请求返回 HTTP {response.status_code}，已暂停探测 5 分钟", 300)
         if (response.status_code != 206 or
                 response.headers.get("Content-Range") != f"bytes {start}-{end}/{size}" or
                 response.headers.get("Content-Encoding", "identity") != "identity"):
             raise ProbeFailure("未得到所需的视频分段，已停止读取", 60)
-        data = response.raw.read(end - start + 1)
+        deadline = monotonic() + 12
+        data = bytearray()
+        while len(data) < end - start + 1:
+            if monotonic() > deadline:
+                raise ProbeFailure("分段读取超时", 60)
+            chunk = response.raw.read(min(65536, end - start + 1 - len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
         if len(data) != end - start + 1:
             raise ProbeFailure("视频分段不完整", 60)
         return data
@@ -65,18 +80,18 @@ def _inspect(sample):
     return None
 
 
-def sample_stream(url, headers, size, suffix):
+def sample_stream(url, size, suffix):
     if urlsplit(url).scheme not in ("http", "https"):
         raise ProbeFailure("MP 未提供可用的 HTTP 视频流", 60)
     with TemporaryDirectory(prefix="vn115-") as tmp:
         sample = Path(tmp) / ("sample" + suffix)
         length = min(size, HEAD)
-        sample.write_bytes(_read_range(url, headers, 0, length - 1, size))
+        sample.write_bytes(_read_range(url, 0, length - 1, size))
         result = _inspect(sample)
         # Non-faststart MP4 often stores moov at EOF. Keep original offsets via a sparse file.
         if not result and suffix in (".mp4", ".mov", ".m4v") and size > length:
             offset = max(length, size - TAIL)
-            tail = _read_range(url, headers, offset, size - 1, size)
+            tail = _read_range(url, offset, size - 1, size)
             with sample.open("r+b") as out:
                 out.seek(offset)
                 out.write(tail)
@@ -106,8 +121,8 @@ def fetch(key):
     stream = chain.get_file_stream_url(item)
     if not stream:
         raise ProbeFailure("MP 暂未取得 115 视频流", 60)
-    url, headers = stream
-    return sample_stream(url, headers, size, Path(path).suffix.lower())
+    url, _ = stream
+    return sample_stream(url, size, Path(path).suffix.lower())
 
 
 class ProbeCache:

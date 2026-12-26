@@ -1447,6 +1447,7 @@ function submitted() {
 const submitting = ref(false)
 const cloudPreview = ref(false)
 const probeCloud = ref(true)
+const cloudProgress = reactive({ done:0, total:0, stop:false })
 const measured = item => !!item.probe?.ok && !item.probe._from_filename
 const cloudSummary = computed(() => {
   const items = mediaItems.value
@@ -1458,13 +1459,14 @@ function previewCloud(paths) {
   if (!cloud.value || !paths.length || modalOpen.value) return
   inspecting.value = true
   cloudPreview.value = true
+  Object.assign(cloudProgress, { done:0, total:paths.length, stop:false })
   beginPreview(async () => {
     const version = requestVersion
     const items = []
     const lookup = new Map(entries.value.map(entry => [entry.path, entry]))
     const useProbe = probeCloud.value
     for (const path of paths) {
-      if (version !== requestVersion) break
+      if (version !== requestVersion || cloudProgress.stop) break
       previewLabel.value = '115 · 正在识别 ' + (items.length + 1) + ' / ' + paths.length
       const input = useProbe && probeInput(storage.value, lookup.get(path))
       let item
@@ -1476,10 +1478,18 @@ function previewCloud(paths) {
         }
       }
       if (!item) {
-        item = await client.value.post('cloud_preview', cloudInput(path))
-        if (useProbe) item.warnings.unshift('探测不可用，仅按名称推断。请检查 MP 存储权限和目录信息。')
+        try {
+          item = await client.value.post('cloud_preview', cloudInput(path))
+          if (useProbe) item.warnings.unshift('探测不可用，仅按名称推断。请检查 MP 存储权限和目录信息。')
+        } catch (e) {
+          if (!items.length) throw e
+          if (version === requestVersion) previewError.value = '请求中断，仅显示已完成的预览。'
+          break
+        }
       }
+      if (version !== requestVersion) break
       items.push({ ...item, path })
+      cloudProgress.done = items.length
     }
     if (version === requestVersion) previewLabel.value = '115 · 只读 · ' + items.length + ' 项'
     return { items, state:'done', mode:paths.length === 1 ? 'file' : 'selection' }
@@ -1535,7 +1545,7 @@ defineExpose({
 })
 
 onBeforeUnmount(() => {
-
+  requestVersion++
   document.removeEventListener('keydown', onDocumentKeydown)
 
   stopJobPolling()
@@ -2311,7 +2321,12 @@ onBeforeUnmount(() => {
         </div>
 
         <footer v-if="inspecting" class="vn-modal-foot">
-          <span class="vn-summary">{{ cloudPreview ? cloudSummary : '预览为实时推算结果，不会修改文件。' }}</span>
+          <template v-if="cloudPreview && previewLoading">
+            <span class="vn-summary" role="status">已完成 {{ cloudProgress.done }} / {{ cloudProgress.total }}</span>
+            <button v-if="cloudProgress.total > 1" type="button" class="vn-btn" :disabled="cloudProgress.stop"
+              @click="cloudProgress.stop = true">{{ cloudProgress.stop ? '正在完成当前项…' : '停止并查看结果' }}</button>
+          </template>
+          <span v-else class="vn-summary">{{ cloudPreview ? cloudSummary : '预览为实时推算结果，不会修改文件。' }}</span>
           <button type="button" class="vn-btn" @click="closeModal">{{ cloudPreview ? '返回网盘' : '返回记录' }}</button>
         </footer>
         <footer v-else-if="preview && actionItems.length" class="vn-modal-foot">
