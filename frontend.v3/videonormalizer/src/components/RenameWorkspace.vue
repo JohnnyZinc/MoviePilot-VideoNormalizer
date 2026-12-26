@@ -2304,7 +2304,7 @@ onBeforeUnmount(() => {
                       </li>
                     </ul>
                     <p v-else class="vn-muted vn-small">没有内嵌字幕（外挂 .srt/.ass 文件不在视频流里，ffprobe 对视频看不出来）。</p>
-                    <p class="vn-hint">探测方式：{{ item.probe.source || '—' }}</p>
+                    <p class="vn-hint">探测方式：{{ cloudPreview ? '115 分段读取 · ffprobe · ' + item.cloud_status : item.probe.source || '—' }}</p>
                   </template>
                   <p v-else class="vn-muted vn-pad">{{ (item.probe && item.probe.error) || 'ffprobe 未运行或没有返回结果。' }}</p>
                 </details>

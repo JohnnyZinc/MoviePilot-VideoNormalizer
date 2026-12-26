@@ -3668,7 +3668,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 												t.hearing_impaired ? (__mf_132(), __mf_83("span", _hoisted_265, "SDH")) : __mf_82("", true)
 											]);
 										}), 128))])) : (__mf_132(), __mf_83("p", _hoisted_266, "没有内嵌字幕（外挂 .srt/.ass 文件不在视频流里，ffprobe 对视频看不出来）。")),
-										__mf_84("p", _hoisted_267, "探测方式：" + __mf_61(item.probe.source || "—"), 1)
+										__mf_84("p", _hoisted_267, "探测方式：" + __mf_61(cloudPreview.value ? "115 分段读取 · ffprobe · " + item.cloud_status : item.probe.source || "—"), 1)
 									], 64)) : (__mf_132(), __mf_83("p", _hoisted_268, __mf_61(item.probe && item.probe.error || "ffprobe 未运行或没有返回结果。"), 1))])) : __mf_82("", true)
 								], 42, _hoisted_146)]);
 							}), 128))]),
@@ -3725,7 +3725,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			]);
 		};
 	}
-}, [["__scopeId", "data-v-032d466a"]]);
+}, [["__scopeId", "data-v-d8163e6a"]]);
 // src/historyTree.js
 var order = new Intl.Collator("zh-CN", { numeric: true });
 function historyTree(items) {
