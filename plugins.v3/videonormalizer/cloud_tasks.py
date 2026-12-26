@@ -91,6 +91,7 @@ def submit(queue, body, admin):
         raise ValueError("请选择有效的网盘项目")
     known = existing(queue, store)
     rows = []
+    exact = False
     for spec in specs:
         operation, old = known.get(spec["fileid"], (None, None))
         if records is not None:
@@ -100,6 +101,10 @@ def submit(queue, body, admin):
         elif set(spec) - {"path", "fileid", "size", "mtime", "folder"}:
             raise ValueError("不支持自定义网盘目标")
         row = make_row(store, spec, old)
+        if records is not None and old.get("inferred"):
+            row["inferred"] = True
+        if records is not None and (not row["folder"] or old.get("folder_only")):
+            exact = True
         check_scope(store, row["path"], admin)
         if mode == "restore":
             row["target"] = row["initial"]
@@ -111,8 +116,8 @@ def submit(queue, body, admin):
     check_conflicts(queue, store, rows)
     job = dict(id=uuid.uuid4().hex, created=_now_iso(), title=P(rows[0]["path"]).name,
                storage=store, admin=admin, mode=mode, settings=tasks.options(body),
-               scan=mode == "direct" and any(r["folder"] for r in rows)
-                    and (records is None or all(r["folder"] for r in rows)),
+               scan=mode == "direct" and any(r["folder"] for r in rows),
+               exact=exact,
                rows=rows, state="queued")
     order(rows)
     queue.save(job)
@@ -201,12 +206,28 @@ async def scan(queue, job):
     files = sorted((p for p in entries if not entries[p]["folder"]), key=lambda p: str(p).casefold())
     if not files or len(files) > DIRECTORY_MAX_FILES:
         raise ValueError("目录无视频或超过 500 个视频，请分批处理")
-    seasons = tasks.season_folders(roots, files, remote=True)
-    for path in seasons:
-        entries[path]["inferred"] = True
-    rows = [entries[p] for p in files + seasons + roots]
-    if len({r["fileid"] for r in rows}) != len(rows):
+    if len({r["fileid"] for r in entries.values()}) != len(entries):
         raise ValueError("扫描到重复的网盘文件 ID")
+    if job.get("exact"):
+        # Re-scan to validate the directory, without widening a retry's write set
+        # or changing the order used for explicit episode numbering.
+        rows = job["rows"]
+        selected = {P(r["path"]) for r in rows}
+        for root in roots:
+            siblings = {}
+            for path in files:
+                if path in selected or root not in path.parents:
+                    continue
+                current = entries[path]
+                old = prior.get(current["fileid"], (None, {}))[1]
+                valid = all(old.get(k) == current[k] for k in ("path", "size", "mtime"))
+                siblings[str(path)] = old.get("media") if valid else None
+            entries[root]["siblings"] = siblings
+    else:
+        seasons = tasks.season_folders(roots, files, remote=True)
+        for path in seasons:
+            entries[path]["inferred"] = True
+        rows = [entries[p] for p in files + seasons + roots]
     order(rows)
     job.update(rows=rows, scan=False)
     queue.save(job)
@@ -215,12 +236,8 @@ async def scan(queue, job):
 async def prepare(queue, job, row, index):
     path = P(row["path"])
     if row["folder"]:
-        children = [r["child"] for r in job["rows"] if "child" in r and path in P(r["path"]).parents]
-        if not children:
-            raise ValueError("缺少可用的子文件，已保留目录")
-        works = {(c["recognized"]["type"], c["recognized"].get("tmdb_id") or
-                  c["recognized"].get("media_id") or c["recognized"]["title"]) for c in children}
-        if len(works) > 1 or (row.get("inferred") and not tasks.single_season(children)):
+        children = tasks.folder_children(job["rows"], path, row.pop("siblings", {}))
+        if not children or (row.get("inferred") and not tasks.single_season(children)):
             row.update(state="same", target=path.name)
             return
         computed = naming.build_folder_name_for_items(children, fallback_media=children[0]["recognized"])
@@ -228,7 +245,17 @@ async def prepare(queue, job, row, index):
     else:
         key = (job["storage"], row["path"], row["fileid"], row["size"], row["mtime"])
         check_scope(job["storage"], path, job["admin"])
-        result, status = await asyncio.to_thread(cloud_probe.cache.read, key)
+        while job["state"] == "running" and not job.get("cancel"):
+            try:
+                result, status = await asyncio.to_thread(cloud_probe.cache.read, key)
+                break
+            except cloud_probe.ProbeBusy:
+                job["current"] = "等待探测 " + path.name
+        else:
+            return
+        if job["state"] != "running" or job.get("cancel"):
+            return
+        job["current"] = "识别 " + path.name
         if not result:
             if cloud_probe.cache.cooldown > time.monotonic():
                 raise Uncertain(status + "，已中断任务，请稍后继续")
@@ -410,6 +437,7 @@ def public_rows(job, seen):
                         path = src.with_name(parent["target"]) / path.relative_to(src)
         original = P(row["origin"]).name
         yield dict(path=str(path), original=original, folder=row["folder"], storage=job["storage"],
+                   folder_only=row.get("folder_only", False),
                    fileid=row["fileid"], size=row["size"], modified=row["mtime"],
                    is_media=not row["folder"], state=row["state"], error=row.get("error"),
                    exception=row.get("exception"), id=row["fileid"] if original != path.name else None,

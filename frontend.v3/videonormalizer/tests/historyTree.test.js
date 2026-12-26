@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { historyTree, selectBranch, defaultSelection } from '../src/historyTree.js'
+import { historyTree, selectBranch, defaultSelection, retryFoldersOnly } from '../src/historyTree.js'
 
 test('multiple seasons attach to actual directories even if files arrive first', () => {
   const items = [
@@ -31,4 +31,13 @@ test('retry includes failed ancestors alongside videos without selecting success
   assert.deepEqual(defaultSelection({pending:3, items:[file,done,season,same,root]}), [file,season,root])
   assert.deepEqual(defaultSelection({pending:1, items:[done,root]}), [root])
   assert.deepEqual(defaultSelection({pending:0, items:[done,same]}), [done,same])
+})
+
+test('a deferred folder retry differs from a failed initial directory scan', () => {
+  const root = {folder:true, state:'failed'}
+  const deferred = {...root, folder_only:true}
+  assert.equal(retryFoldersOnly([root]), false)
+  assert.equal(retryFoldersOnly([deferred]), true)
+  assert.equal(retryFoldersOnly([deferred, {folder:false, state:'failed'}]), false)
+  assert.equal(retryFoldersOnly([]), false)
 })

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed } from 'vue'
 import { cloudRecords } from '../cloud.js'
+import { retryFoldersOnly } from '../historyTree.js'
 import { errText } from '../api.js'
 const props = defineProps({ client: Object })
 const emit = defineEmits(['preview', 'submitted', 'dismiss'])
@@ -14,7 +15,8 @@ const error = ref('')
 const busy = ref(false)
 const files = computed(() => items.value.filter(x => !x.folder))
 const cloud = computed(() => !!items.value[0]?.storage)
-const exact = computed(() => files.value.length > 0)
+const foldersOnly = computed(() => retryFoldersOnly(items.value))
+const exact = computed(() => files.value.length > 0 || foldersOnly.value)
 const more = { en_title:'第二标题', release_group:'制作组', web_source:'平台', resource_type:'来源', edition:'剪辑版本', revision:'发布修订' }
 function open(rows, seasons = false) {
   items.value = rows
@@ -22,7 +24,7 @@ function open(rows, seasons = false) {
   form.value = { type:'' }
   query.value = error.value = ''
   matches.value = []
-  dialog.value.querySelector('details').open = false
+  dialog.value.querySelector('details')?.removeAttribute('open')
   dialog.value.showModal()
 }
 defineExpose({open})
@@ -85,31 +87,35 @@ async function submit(preview) {
             <div><small>当前名称</small>{{ items[0].path.split('/').pop() }}</div>
           </template>
           <b v-else>已选 {{ items.length }} 项</b>
-          <p v-if="files.length < items.length && !exact">包含文件夹，会处理其全部媒体文件及文件夹本身。</p>
+          <p v-if="foldersOnly">仅重试文件夹。将核对目录内的视频，沿用已确认的识别结果，保留视频当前名称。</p>
+          <p v-else-if="files.length < items.length && !exact">包含文件夹，会处理其全部媒体文件及文件夹本身。</p>
+          <p v-else-if="files.length < items.length && items.some(r => r.state === 'failed')">只重试选中项。其他视频仅用于判断文件夹名。</p>
           <p v-else-if="includeSeasons">整批处理时会同步命名分季文件夹。</p>
-          <p>留空将按最初名称重新识别。填写的参数应用于全部选中项。</p>
+          <p v-if="!foldersOnly">留空将按最初名称重新识别。填写的参数应用于全部选中项。</p>
         </section>
-        <div class="search">
-          <input v-model="query" type="search" aria-label="搜索作品" placeholder="搜索作品以填入 TMDB ID" @keydown.enter.prevent="search" />
-          <button type="button" :disabled="busy || !query.trim()" @click="search">搜索</button>
-        </div>
-        <div v-if="matches.length" class="matches">
-          <button type="button" v-for="(m,i) in matches" :key="i" @click="choose(m)">{{ m.title }} · {{ m.year }} · {{ m.type }} · {{ m.tmdb_id || m.media_id }}</button>
-        </div>
-        <div class="fields">
-          <label>TMDB ID<input v-model="form.tmdb" type="number" min="1" /></label>
-          <label>类型<select v-model="form.type"><option value="">自动识别</option><option>电影</option><option>电视剧</option></select></label>
-          <label>主标题<input v-model.trim="form.title" placeholder="手动指定" /></label>
-          <label>年份<input v-model="form.year" type="number" min="1000" max="9999" /></label>
-          <template v-if="form.type !== '电影'">
-            <label>季号<input v-model="form.season" type="number" min="0" /></label>
-            <label>{{ items.length === 1 && files.length ? '集号' : '起始集号' }}<input v-model="form.episode" type="number" min="0" /></label>
-          </template>
-        </div>
-        <p v-if="form.episode != null && form.episode !== '' && form.type !== '电影'">按选择顺序连续编号，目录内按文件名排序。</p>
-        <details><summary>更多命名参数</summary>
-          <div class="fields"><label v-for="(label,key) in more" :key="key">{{ label }}<input v-model.trim="form[key]" /></label></div>
-        </details>
+        <template v-if="!foldersOnly">
+          <div class="search">
+            <input v-model="query" type="search" aria-label="搜索作品" placeholder="搜索作品以填入 TMDB ID" @keydown.enter.prevent="search" />
+            <button type="button" :disabled="busy || !query.trim()" @click="search">搜索</button>
+          </div>
+          <div v-if="matches.length" class="matches">
+            <button type="button" v-for="(m,i) in matches" :key="i" @click="choose(m)">{{ m.title }} · {{ m.year }} · {{ m.type }} · {{ m.tmdb_id || m.media_id }}</button>
+          </div>
+          <div class="fields">
+            <label>TMDB ID<input v-model="form.tmdb" type="number" min="1" /></label>
+            <label>类型<select v-model="form.type"><option value="">自动识别</option><option>电影</option><option>电视剧</option></select></label>
+            <label>主标题<input v-model.trim="form.title" placeholder="手动指定" /></label>
+            <label>年份<input v-model="form.year" type="number" min="1000" max="9999" /></label>
+            <template v-if="form.type !== '电影'">
+              <label>季号<input v-model="form.season" type="number" min="0" /></label>
+              <label>{{ items.length === 1 && files.length ? '集号' : '起始集号' }}<input v-model="form.episode" type="number" min="0" /></label>
+            </template>
+          </div>
+          <p v-if="form.episode != null && form.episode !== '' && form.type !== '电影'">按选择顺序连续编号，目录内按文件名排序。</p>
+          <details><summary>更多命名参数</summary>
+            <div class="fields"><label v-for="(label,key) in more" :key="key">{{ label }}<input v-model.trim="form[key]" /></label></div>
+          </details>
+        </template>
         <p v-if="error" role="alert">{{ error }}</p>
       </main>
       <footer>

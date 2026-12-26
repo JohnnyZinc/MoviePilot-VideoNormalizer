@@ -16,7 +16,12 @@ MP4_LIMIT = 32 * 1024 * 1024
 MATROSKA_LIMIT = 16 * 1024 * 1024
 TTL = 6 * 3600
 INTERVAL = 3
+LOCK_TIMEOUT = 4
 FORMATS = {".mkv", ".webm", ".mp4", ".m4v", ".mov", ".avi", ".ts", ".m2ts", ".mts", ".flv"}
+
+
+class ProbeBusy(Exception):
+    """A different sampler owns the lock. No request has been made."""
 
 
 class ProbeFailure(Exception):
@@ -207,8 +212,8 @@ class ProbeCache:
             raise ValueError
         if PurePosixPath(key[1]).suffix.lower() not in FORMATS:
             return None, "该格式暂不支持分段探测"
-        if not self.lock.acquire(timeout=4):
-            return None, "已有探测正在执行，稍后再试"
+        if not self.lock.acquire(timeout=LOCK_TIMEOUT):
+            raise ProbeBusy("已有探测正在执行，稍后再试")
         try:
             now = monotonic()
             cached = self.results.get(key)

@@ -782,7 +782,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "2.0.0-beta.7"
+    plugin_version = "2.0.0-beta.8"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1297,7 +1297,8 @@ class VideoNormalizer(_PluginBase):
         return self._job_public(job)
 
     def _start_selection_job(
-        self, files: List[Path], folder_paths: Optional[List[Path]] = None, settings=None, include_seasons=True
+        self, files: List[Path], folder_paths: Optional[List[Path]] = None, settings=None, include_seasons=True,
+        exact=False,
     ) -> Dict[str, Any]:
         """Start a background preview for selected files and selected folders."""
         self._prune_jobs()
@@ -1314,6 +1315,7 @@ class VideoNormalizer(_PluginBase):
             "folders": [],
             "_settings": settings,
             "_include_seasons": include_seasons,
+            "_exact": exact,
             "_folder_targets": [str(path) for path in (folder_paths or [])],
             "directory_recognition": None,
             "batch_limit": DIRECTORY_MAX_FILES,
@@ -1412,6 +1414,7 @@ class VideoNormalizer(_PluginBase):
             folder_items: List[Dict[str, Any]] = []
             targets = [Path(p) for p in job.get("_folder_targets") or []]
             inferred = task_mod.season_folders(targets, files) if job.get("_include_seasons") else []
+            known = self._queue().local_media() if job["_exact"] and targets else None
             for raw_folder in targets + inferred:
                 try:
                     folder_path = Path(raw_folder)
@@ -1424,7 +1427,7 @@ class VideoNormalizer(_PluginBase):
                     if folder_path in inferred and not task_mod.single_season(child_items):
                         continue
                     folder_items.append(
-                        await self._preview_folder(folder_path, children=child_items)
+                        await self._preview_folder(folder_path, children=child_items, known=known)
                     )
                 except Exception as exc:
                     logger.warning(
@@ -1614,6 +1617,8 @@ class VideoNormalizer(_PluginBase):
                 from . import cloud_tasks
                 cloud_tasks.check_scope(key[0], key[1], getattr(user, "is_superuser", False))
             result, status = await asyncio.to_thread(cloud_probe.cache.read, key)
+        except cloud_probe.ProbeBusy as exc:
+            result, status = None, str(exc)
         except (ValueError, TypeError):
             return _fail("需要 MP 原生 115 存储与有效文件信息，请刷新目录")
         except Exception:
@@ -1887,6 +1892,7 @@ class VideoNormalizer(_PluginBase):
         meta: Any = None,
         recognized: Optional[Mapping[str, Any]] = None,
         children: Optional[List[Mapping[str, Any]]] = None,
+        known=None,
     ) -> Dict[str, Any]:
         """Build the folder item; its name follows normalized child filenames."""
         item = self._folder_error_item(folder, RuntimeError(""))
@@ -1894,6 +1900,12 @@ class VideoNormalizer(_PluginBase):
         item["error"] = None
         try:
             children = [c for c in (children or []) if isinstance(c, Mapping)]
+            if known is not None:
+                selected = {Path(c["path"]) for c in children}
+                siblings = await asyncio.to_thread(task_mod.local_siblings, folder, selected, known)
+                children.extend(task_mod.sibling_items(siblings))
+                if not children or any(not c.get("recognized") or not c.get("new_name") for c in children):
+                    return self._folder_error_item(folder, ValueError("子项未确认，已保留目录"))
             usable_children = [
                 c
                 for c in children
@@ -1921,6 +1933,8 @@ class VideoNormalizer(_PluginBase):
             computed = naming_mod.build_folder_name_for_items(
                 children, fallback_media=rec
             )
+            if task_mod.multiple_works(children):
+                computed["collection"] = True
             if usable_children:
                 primary_type = _as_text(computed.get("media_type"))
                 if not _as_text(rec.get("type")) and primary_type:
@@ -1989,20 +2003,14 @@ class VideoNormalizer(_PluginBase):
         previous = [items[index]]
         items[index] = item
         folders = list(job.get("folders") or [])
+        known = self._queue().local_media() if job.get("_exact") and folders else None
         for i, old in enumerate(folders):
             folder = Path(old["path"])
             if folder not in path.parents:
                 continue
             children = [x for x in items if folder in Path(x["path"]).parents]
             previous.append(old)
-            updated = await self._preview_folder(folder, children=children)
-            # A correction can split a previously uniform directory into different works.
-            identities = {
-                (r.get("type"), r.get("tmdb_id") or r.get("title"))
-                for child in children if (r := child.get("recognized"))
-            }
-            if len(identities) > 1 and updated.get("preview_token"):
-                updated.update(status="collection", new_name=folder.name, new_path=str(folder))
+            updated = await self._preview_folder(folder, children=children, known=known)
             folders[i] = updated
         job.update(items=items, folders=folders)
         for old in previous:
@@ -2150,7 +2158,8 @@ class VideoNormalizer(_PluginBase):
                 return _fail("所选目录或文件中没有可处理的媒体文件")
             settings = task_mod.options(body) if body.get("reset_correction") else None
             return _ok(self._start_selection_job(
-                files, folder_paths, settings, not body.get("exact") or body.get("include_seasons")
+                files, folder_paths, settings, not body.get("exact") or body.get("include_seasons"),
+                exact=bool(body.get("exact")),
             ))
         except ValueError as exc:
             return _fail(str(exc))
@@ -2551,6 +2560,7 @@ class VideoNormalizer(_PluginBase):
                 new_items.append(item)
 
             new_folders: List[Dict[str, Any]] = []
+            known = self._queue().local_media() if job.get("_exact") and job.get("folders") else None
             for current_folder in job.get("folders") or []:
                 if not isinstance(current_folder, Mapping):
                     continue
@@ -2562,7 +2572,7 @@ class VideoNormalizer(_PluginBase):
                     if _as_text(it.get("path")).startswith(prefix)
                 ]
                 folder_item = await self._preview_folder(
-                    folder_path, children=child_items, recognized=series_rec
+                    folder_path, children=child_items, recognized=series_rec, known=known
                 )
                 folder_item["batch_applied"] = True
                 folder_item["warnings"] = []

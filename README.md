@@ -4,7 +4,13 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v2.0.0-beta.7 操作指南
+## v2.0.0-beta.8 操作指南
+
+### 失败重试
+
+「任务记录 → 重新命名」默认只重试失败项。本地和 115 都会核对目录内的其他视频，沿用已确认的识别结果，不重复探测或改名。多部作品保留合集名，同一剧集跨季时总目录不带季号。仅文件夹改名失败时，重试只处理文件夹。首次扫描就失败的 115 目录仍会重新扫描。
+
+如果目录中有新增、已变化或缺少识别记录的视频（包括部分旧版记录），插件会保留目录名。请从「文件管理」重新选择完整目录核对。升级前已开始写入的后台直接命名任务，继续后会核实未确认的写入，尚未写入的文件夹需单独重试。
 
 ### 多音轨命名
 
@@ -21,7 +27,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
 默认勾选「预览时探测视频规格」。浏览目录不会探测。预览时通过 MP 取得临时视频流，先读取开头最多 4 MiB。带有 Matroska 文件头的 MKV、WebM 首次探测失败或缺少位深、帧率时只补读一次，最多累计读取前 16 MiB。MP4、MOV、M4V 在首次探测失败或缺少位深、帧率时按文件结构定位索引，最多补读一次，累计上限 32 MiB。索引在片头时继续读取后续视频数据，补读后仍未知的位深和帧率留空。无法定位时回退到末尾最多 8 MiB。临时分段在检测后清理。不支持的格式、读取失败或暂停期间会标为名称推断。取消勾选可直接按名称推断。
 
-每个插件进程串行探测，未命中缓存的文件至少间隔 3 秒启动。网络错误通常暂停 60 秒，分段读取收到 401、403、429 时暂停 5 分钟，不自动重试。缓存按存储实例、路径、文件 ID、大小、修改时间区分，最多 512 项，6 小时有效，重启清空。限流能减少请求，无法保证不触发平台风控。
+每个插件进程串行探测，未命中缓存的文件至少间隔 3 秒启动。手动预览占用探测时，后台任务显示「等待探测」，期间可暂停或取消。重启后若仍有改名结果未确认，同一网盘的后续任务会等待核对。网络错误通常暂停 60 秒，分段读取收到 401、403、429 时暂停 5 分钟，不自动重试。缓存按存储实例、路径、文件 ID、大小、修改时间区分，最多 512 项，6 小时有效，重启清空。限流能减少请求，无法保证不触发平台风控。
 
 ### 本地文件
 
@@ -170,7 +176,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 ```text
 plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/provenance.py + dist/assets
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
-tests/v3/videonormalizer/     # 245 个测试
+tests/v3/videonormalizer/     # 后端单元测试与任务回归测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=2.0.0-beta.7）
+package.v3.json               # V3 插件市场索引（version=2.0.0-beta.8）
 ```

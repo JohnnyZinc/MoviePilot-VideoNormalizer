@@ -788,6 +788,14 @@ def test_cloud_probe_never_accepts_urls_or_signs_rename(tmp_path, monkeypatch):
     item = asyncio.run(api.api_cloud_probe(payload(**body)))["data"]
     assert "720p" in item["new_name"] and "限流" in item["warnings"][0]
 
+    def busy(key):
+        raise plugin.cloud_probe.ProbeBusy("已有探测正在执行")
+
+    monkeypatch.setattr(plugin.cloud_probe.cache, "read", busy)
+    item = asyncio.run(api.api_cloud_probe(payload(**body)))["data"]
+    assert "720p" in item["new_name"] and "已有探测" in item["warnings"][0]
+    assert not item["preview_token"]
+
 
 def test_cloud_range_rejects_full_response_and_limits(monkeypatch):
     from contextlib import nullcontext
@@ -1252,4 +1260,256 @@ def test_native_queue_waits_for_uncertain_write(drive):
         assert [c[0] for c in drive.calls] == ["1", "2"]
         assert queue.jobs[ids[1]]["state"] == "completed"
         assert not queue.cloud_holds()
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("kind", ["collection", "seasons", "unknown"])
+def test_local_partial_retry_checks_unselected_siblings(tmp_path, monkeypatch, kind):
+    import asyncio
+    api, _ = _local_queue(tmp_path)
+    root = tmp_path / "Original"
+    root.mkdir()
+    for name in ("A.mp4", "B.mp4"):
+        (root / name).write_bytes(b"video")
+    probes = []
+
+    async def recognize(self, path, **kwargs):
+        first = Path(path).stem == "A"
+        movie = kind == "collection"
+        return dict(media_info=dict(title="A" if movie and first else "B", year=2020,
+                    type="电影" if movie else "电视剧", tmdb_id=1 if movie and first else 2),
+                    meta_info=dict(begin_season=1 if first else 2, begin_episode=1))
+
+    def probe(path):
+        probes.append(Path(path).name)
+        return dict(ok=len(probes) != 2, video_format="1080p", video_codec="H265")
+
+    monkeypatch.setattr(plugin.MediaChain, "async_recognize_by_path", recognize, raising=False)
+    monkeypatch.setattr(plugin.probe_mod, "probe_media", probe)
+
+    async def check():
+        q = api._queue()
+        q.submit(dict(mode="direct", paths=[str(root)]))
+        await q.worker
+        first = q.listing()[0]
+        assert first["pending"] == 2
+        if kind == "unknown":
+            (root / "C.mp4").write_bytes(b"extra")
+        q = plugin.task_mod.TaskQueue(api)
+        paths = [i["path"] for i in first["items"] if i["state"] == "failed"]
+        api._rename_queue = q
+        preview = await api.api_preview_selected(plugin.task_mod.Payload(
+            paths=paths, exact=True, reset_correction=True))
+        jid = preview["data"]["job_id"]
+        await api._job_tasks()[jid]
+        folder, = api._jobs()[jid]["folders"]
+        if kind == "unknown":
+            assert folder["status"] == "error" and not folder["preview_token"]
+        elif kind == "collection":
+            assert folder["status"] == "collection" and folder["new_name"] == root.name
+        else:
+            assert folder["status"] == "ready" and "S02" not in folder["new_name"]
+        q.submit(dict(mode="direct", exact=True, paths=paths))
+        await q.worker
+        assert probes == ["A.mp4", "B.mp4", "B.mp4", "B.mp4"]
+        assert not (root / "B.mp4").exists()
+        parent, = [p for p in tmp_path.iterdir() if p.is_dir()]
+        if kind == "seasons":
+            assert parent != root and "S02" not in parent.name
+        else:
+            assert parent == root
+        assert all(Path(r["path"]).exists() for j in q.listing() for r in j["items"])
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("kind", ["collection", "seasons", "changed"])
+def test_native_partial_retry_checks_unselected_siblings(drive, monkeypatch, kind):
+    import asyncio
+
+    async def preview(path, **kwargs):
+        result = await drive.preview(path, **kwargs)
+        first = path.stem == "A"
+        title = "A" if first and kind == "collection" else "B"
+        season = 1 if first else 2
+        result["recognized"].update(title=title, tmdb_id=ord(title), season=season)
+        result["new_name"] = f"{title}.S0{season}E01.1080p.mkv"
+        return result
+
+    async def check():
+        drive.api._preview_one = preview
+        root = drive.add("/Original", 1, True)
+        drive.add("/Original/A.mkv", 2)
+        drive.add("/Original/B.mkv", 3)
+        cache = drive.mod.cloud_probe.cache
+        read = cache.read
+        with monkeypatch.context() as patch:
+            patch.setattr(cache, "read", lambda key: (None, "探测失败") if key[2] == "3" else read(key))
+            first = await drive.run(mode="direct", items=[root])
+        assert first["pending"] == 2
+        if kind == "changed":
+            drive.files["/Original/B.S01E01.1080p.mkv"].modify_time += 1
+        drive.api._rename_queue = plugin.task_mod.TaskQueue(drive.api)
+        failed = [r for r in drive.records(first) if r["fileid"] != "2"]
+        result = await drive.run(mode="direct", records=failed)
+        assert result["total"] == 2
+        assert drive.inputs == ["A.mkv", "B.mkv"]
+        if kind == "seasons":
+            assert [c[0] for c in drive.calls] == ["2", "3", "1"]
+            assert "S02" not in drive.calls[-1][1]
+        else:
+            assert [c[0] for c in drive.calls] == ["2", "3"]
+            assert "/Original" in drive.files
+        assert all(r["path"] in drive.files for j in drive.api._queue().listing() for r in j["items"])
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("state", ["running", "paused", "interrupted"])
+def test_native_restart_holds_unconfirmed_storage(drive, state):
+    import asyncio
+
+    async def check():
+        q = drive.api._queue()
+        key = drive.mod.submit(q, dict(storage="native", mode="direct",
+                               items=[drive.add("/A.mkv", 1)]), True)["id"]
+        q.worker.cancel()
+        job = q.jobs[key]
+        job["state"] = "running"
+        row = job["rows"][0]
+        await drive.mod.prepare(q, job, row, 0)
+        await drive.mod.apply(q, job, row)
+        row["state"] = "writing"
+        job["state"] = state
+        q.save(job)
+        resumed = plugin.task_mod.TaskQueue(drive.api)
+        other = drive.mod.submit(resumed, dict(storage="native", mode="direct",
+                                  items=[drive.add("/other/B.mkv", 2)]), True)["id"]
+        await resumed.worker
+        assert resumed.jobs[other]["state"] == "queued"
+        assert not resumed.blocked(dict(storage="another", id="x"), resumed.cloud_holds())
+        resumed.control(key, "resume")
+        await resumed.worker
+        assert [c[0] for c in drive.calls] == ["1", "2"]
+        assert not resumed.cloud_holds()
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("action", ["release", "pause", "cancel"])
+def test_native_busy_probe_waits_for_preview(drive, monkeypatch, action):
+    import asyncio
+    mod = drive.mod.cloud_probe
+    cache = mod.ProbeCache()
+    monkeypatch.setattr(mod, "LOCK_TIMEOUT", 0.02)
+    monkeypatch.setattr(mod, "cache", cache)
+    monkeypatch.setattr(mod, "fetch", lambda key: dict(ok=True, video_format="1080p", video_codec="H265"))
+
+    async def check():
+        cache.lock.acquire()
+        try:
+            q = drive.api._queue()
+            key = drive.mod.submit(q, dict(storage="native", mode="direct",
+                                   items=[drive.add("/A.mkv", 1)]), True)["id"]
+            async def waiting():
+                while "等待探测" not in q.jobs[key].get("current", ""):
+                    await asyncio.sleep(0.005)
+            await asyncio.wait_for(waiting(), 2)
+            assert q.jobs[key]["state"] == "running" and not drive.calls
+            if action != "release":
+                q.control(key, action)
+                await asyncio.wait_for(q.worker, 2)
+                assert not drive.calls
+                if action == "cancel":
+                    assert q.jobs[key]["state"] == "cancelled"
+                    return
+                assert q.jobs[key]["state"] == "paused"
+                q.control(key, "resume")
+        finally:
+            cache.lock.release()
+        await asyncio.wait_for(q.worker, 3)
+        assert q.jobs[key]["state"] == "completed" and len(drive.calls) == 1
+    asyncio.run(check())
+
+
+def test_native_retry_just_folder_does_not_reprocess_files(drive):
+    import asyncio
+
+    async def check():
+        root = drive.add("/Original", 1, True)
+        drive.add("/Original/A.mkv", 2)
+        drive.add("/Show.S01.1080p", 3, True)
+        first = await drive.run(mode="direct", items=[root])
+        folder, = [r for r in first["items"] if r["state"] == "failed"]
+        assert folder["folder_only"]
+        del drive.files["/Show.S01.1080p"]
+        again = await drive.run(mode="direct", records=[dict(fileid="1", operation_id=first["id"])])
+        assert again["total"] == again["success"] == 1
+        assert drive.inputs == ["A.mkv"] and [c[0] for c in drive.calls] == ["2", "1"]
+        assert "/Show.S01.1080p/Show.S01E01.1080p.mkv" in drive.files
+    asyncio.run(check())
+
+
+def test_local_folder_only_retry_moves_unchanged_history(tmp_path, monkeypatch):
+    import asyncio
+    api, _ = _local_queue(tmp_path)
+    root = tmp_path / "Original"
+    root.mkdir()
+    video = root / "Show.S01E01.1080p.mkv"
+    video.write_bytes(b"test")
+    target = tmp_path / "Show.S01.1080p"
+    target.mkdir()
+    probes = []
+
+    async def preview(path, **kwargs):
+        probes.append(path.name)
+        return dict(path=str(path), new_name=path.name, status="same",
+                    recognized=dict(title="Show", type="电视剧", tmdb_id=1, season=1, episode=1),
+                    probe=dict(ok=True, video_format="1080p", video_codec="H265"))
+
+    monkeypatch.setattr(api, "_preview_one", preview)
+
+    async def check():
+        q = api._queue()
+        q.submit(dict(mode="direct", paths=[str(root)]))
+        await q.worker
+        row, = [r for r in q.listing()[0]["items"] if r["state"] == "failed"]
+        assert row["folder_only"]
+        target.rmdir()
+        q.submit(dict(mode="direct", exact=True, paths=[str(root)]))
+        await q.worker
+        assert q.listing()[0]["total"] == q.listing()[0]["success"] == 1
+        assert probes == [video.name]
+        assert (target / video.name).is_file()
+        reloaded = plugin.task_mod.TaskQueue(api)
+        assert reloaded.listing()[1]["items"][0]["path"] == str(target / video.name)
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("writing", [False, True])
+def test_upgrade_native_pending_folder_plan_never_uses_partial_name(drive, writing):
+    import asyncio
+
+    async def check():
+        q = drive.api._queue()
+        root = drive.add("/Original", 1, True)
+        drive.add("/Original/Unselected.mkv", 2)
+        selected = drive.add("/Original/B.mkv", 3)
+        key = drive.mod.submit(q, dict(storage="native", mode="direct", items=[root, selected]), True)["id"]
+        q.worker.cancel()
+        job = q.jobs[key]
+        job.pop("exact")
+        job.update(state="running", scan=False)
+        video, folder = job["rows"]
+        await drive.mod.prepare(q, job, video, 0)
+        folder["target"] = "UnsafePartialName"
+        if writing:
+            await drive.mod.apply(q, job, video)
+            video["state"] = "writing"
+        q.save(job)
+        resumed = plugin.task_mod.TaskQueue(drive.api)
+        assert bool(resumed.cloud_holds()) == writing
+        resumed.control(key, "resume")
+        await resumed.worker
+        assert [c[0] for c in drive.calls] == ["3"]
+        assert "/Original/Unselected.mkv" in drive.files
+        assert resumed.listing()[0]["pending"] == 1
+        assert not resumed.cloud_holds()
     asyncio.run(check())

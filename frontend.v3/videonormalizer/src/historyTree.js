@@ -50,3 +50,9 @@ export function selectBranch(selected, node, checked) {
 export function defaultSelection(job) {
   return job.pending ? job.items.filter(row => row.state === 'failed') : job.items
 }
+
+// A failed initial scan still needs recursion. Once the videos were processed,
+// retrying just a deferred folder must not submit those videos again.
+export function retryFoldersOnly(items) {
+  return items.every(r => r.folder) && items.some(r => r.folder_only)
+}

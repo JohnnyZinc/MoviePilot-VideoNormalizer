@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import sqlite3
 import time
@@ -63,6 +64,61 @@ def single_season(items):
             return False
         series.add((rec.get("tmdb_id") or rec.get("media_id") or rec.get("title"), rec["season"]))
     return len(series) == 1
+
+
+def sibling_items(siblings):
+    """Use verified siblings for naming only. They never enter the write plan."""
+    for path, media in siblings.items():
+        if not media:
+            raise ValueError("有未核实的视频，已保留目录，请重新选择完整目录")
+        yield dict(path=path, new_name=Path(path).name, recognized=media)
+
+
+def multiple_works(children):
+    works = {(rec.get("type"), rec.get("tmdb_id") or rec.get("media_id") or rec.get("title"))
+             for child in children if (rec := child.get("recognized"))}
+    return len(works) > 1
+
+
+def folder_children(rows, folder, siblings):
+    children = []
+    path_type = type(folder)
+    for row in rows:
+        if row["folder"] or folder not in path_type(row["path"]).parents:
+            continue
+        if "child" not in row:
+            raise ValueError("子项未完成，已保留目录")
+        children.append(row["child"])
+    children.extend(sibling_items(siblings))
+    if not children:
+        raise ValueError("缺少可用的子文件，已保留目录")
+    return [] if multiple_works(children) else children
+
+
+def local_siblings(folder, selected, known):
+    """Check exact selections against disk. Fail closed on incomplete listings."""
+    from . import DIRECTORY_MAX_FILES, _is_media_path
+
+    def fail(error):
+        raise error
+
+    siblings = {}
+    count = 0
+    for base, dirs, files in os.walk(folder, onerror=fail):
+        if any((Path(base) / name).is_symlink() for name in dirs):
+            raise ValueError("目录包含符号链接，已保留目录")
+        for name in files:
+            path = Path(base) / name
+            if not _is_media_path(path):
+                continue
+            count += 1
+            if count > DIRECTORY_MAX_FILES:
+                raise ValueError("目录视频过多，已保留目录")
+            if path not in selected:
+                old = known.get(path)
+                valid = old and not path.is_symlink() and old.get("stamp") == identity(path)
+                siblings[str(path)] = old["media"] if valid else None
+    return siblings
 
 
 def notification_names(job):
@@ -163,9 +219,35 @@ class TaskQueue:
             for key, body in db.execute("SELECT job,body FROM steps ORDER BY job,pos"):
                 self.jobs[key]["rows"].append(json.loads(body))
         for job in self.jobs.values():
+            if job["state"] not in ACTIVE:
+                continue
+            if job["mode"] == "direct" and "exact" not in job:
+                self._upgrade_selection(job)
+            # A crash can leave a durable writing checkpoint without ever
+            # reaching execute_cloud's exception handler. Paused jobs too.
+            if job.get("storage") and any(row["state"] == "writing" for row in job["rows"]):
+                job["hold_storage"] = True
             if job["state"] in ("queued", "running"):
                 job.update(state="interrupted", message="服务重启，请核对后继续")
                 self.save(job)
+
+    @staticmethod
+    def _upgrade_selection(job):
+        # Older plans did not distinguish selected rows from complete folders.
+        # Never expand their write set, or discard a write awaiting verification.
+        job["exact"] = not job.get("scan")
+        if not job["exact"]:
+            return
+        started = any(r["state"] in ("writing", "ok") for r in job["rows"])
+        for row in job["rows"]:
+            if not row["folder"] or row["state"] != "pending":
+                continue
+            row.pop("plan", None)
+            row.pop("target", None)
+            if started:
+                row.update(state="failed", error="旧版任务已开始写入，请核对后重试目录")
+            elif job.get("storage"):
+                job["scan"] = True
 
     def save(self, job, step=None):
         # Checkpoint one item at a time. A 500-file job must not rewrite 500
@@ -263,7 +345,8 @@ class TaskQueue:
         for pos, row in enumerate(ordered):
             row["pos"] = pos
         job = dict(id=uuid.uuid4().hex, state="queued", mode=mode, created=_now_iso(),
-                   title=Path(next(iter(rows))).name, rows=ordered, settings=settings)
+                   title=Path(next(iter(rows))).name, rows=ordered, settings=settings,
+                   exact=bool(body.get("exact")))
         self.save(job)
         self.jobs[job["id"]] = job
         self.start()
@@ -342,17 +425,30 @@ class TaskQueue:
             except Exception:
                 log.warning("网盘任务中断通知未发送")
 
-    async def prepare(self, job, row, index):
+    def local_media(self):
+        records = {r["id"]: r["new_path"] for r in self.plugin._load_history()
+                   if r.get("status") == "completed"}
+        known = {}
+        for previous in self.jobs.values():
+            if previous.get("storage") or previous["state"] in ACTIVE:
+                continue
+            for row in previous["rows"]:
+                path = records.get(row.get("record_id")) or row.get("path")
+                if path and not row["folder"]:
+                    known[Path(path)] = row if row.get("media") else None
+        return known
+
+    async def prepare(self, job, row, index, known):
         path = Path(row["path"])
         if identity(path) != row["identity"]:
             raise ValueError("提交后源文件已变化")
         if row["folder"]:
-            children = [r["child"] for r in job["rows"] if "child" in r and path in Path(r["path"]).parents]
-            if not children:
-                raise ValueError("缺少可用的子文件，已保留文件夹")
-            works = {(c["recognized"].get("type"), c["recognized"].get("tmdb_id")
-                      or c["recognized"].get("media_id") or c["recognized"].get("title")) for c in children}
-            if len(works) > 1 or (row.get("inferred") and not single_season(children)):
+            siblings = {}
+            if known is not None:
+                selected = {Path(r["path"]) for r in job["rows"] if not r["folder"]}
+                siblings = await asyncio.to_thread(local_siblings, path, selected, known)
+            children = folder_children(job["rows"], path, siblings)
+            if not children or (row.get("inferred") and not single_season(children)):
                 row.update(state="same", target=path.name)
                 return
             item = await self.plugin._preview_folder(path, children=children)
@@ -373,6 +469,7 @@ class TaskQueue:
     async def execute(self, job):
         rows = job["rows"]
         if job["mode"] == "direct":
+            known = None
             for index, row in enumerate(rows):
                 if job["state"] != "running":
                     return
@@ -380,7 +477,9 @@ class TaskQueue:
                     continue
                 job["current"] = "识别 " + Path(row["path"]).name
                 try:
-                    await self.prepare(job, row, index)
+                    if row["folder"] and job["exact"] and known is None:
+                        known = self.local_media()
+                    await self.prepare(job, row, index, known)
                 except Exception as exc:
                     row.update(state="failed", error=str(exc))
                 self.save(job, row)
@@ -462,11 +561,25 @@ class TaskQueue:
         handled = [r for r in job["rows"] if r["state"] != "cancelled"]
         ids = {r["record_id"] for r in handled if r.get("record_id")}
         paths = {r["path"] for r in handled}
+        moves = [(Path(r["path"]), Path(r["path"]).with_name(r["target"]))
+                 for r in handled if r["folder"] and r["state"] == "ok"]
         for previous in self.jobs.values():
             if previous is job or previous.get("storage") or previous["state"] in ACTIVE:
                 continue
             keep = [r for r in previous["rows"] if r.get("record_id") not in ids and r.get("path") not in paths]
-            if len(keep) != len(previous["rows"]):
+            changed = len(keep) != len(previous["rows"])
+            # Unchanged videos from an earlier attempt have no history ID.
+            # If only their parent is retried, move their stored paths too.
+            for r in keep:
+                if not moves or not r.get("path"):
+                    continue
+                path = Path(r["path"])
+                for src, dst in moves:
+                    if src in path.parents:
+                        path = dst / path.relative_to(src)
+                        r["path"] = str(path)
+                        changed = True
+            if changed:
                 previous["rows"] = keep
                 if previous["state"] == "partial" and not any(r["state"] == "failed" for r in keep):
                     previous["state"] = "resolved"
@@ -478,6 +591,10 @@ class TaskQueue:
         errors = [r for r in job["rows"] if r["state"] == "failed"]
         state = "cancelled" if job.get("cancel") else "partial" if errors else "completed"
         names = notification_names(job)
+        if job["mode"] == "direct" and (not job.get("scan") or job.get("exact")):
+            for row in errors:
+                if row["folder"]:
+                    row["folder_only"] = True
         if job.get("storage"):
             from . import cloud_tasks
             updates = cloud_tasks.compact(self, job)
@@ -498,7 +615,15 @@ class TaskQueue:
         job.update(state=state, finished=_now_iso(), current="", stats=stats)
         job.pop("hold_storage", None)
         job.pop("settings", None)
+        job.pop("exact", None)
         for row in job["rows"]:
+            # Retain just enough evidence to classify a partial retry, including
+            # files already named correctly (which have no rename history).
+            if row["state"] in ("ok", "same") and "child" in row:
+                rec = row["child"]["recognized"]
+                row["media"] = {k: rec.get(k) for k in ("type", "title", "tmdb_id", "media_id", "season")}
+                if not job.get("storage"):
+                    row["stamp"] = row["identity"]
             for key in ("child", "plan", "target", "operation", "identity", "pos", "initial"):
                 row.pop(key, None)
             if row.get("record_id") or row["state"] == "cancelled":
@@ -565,7 +690,7 @@ class TaskQueue:
         result = []
         holds = self.cloud_holds()
         for job in reversed(list(self.jobs.values())):
-            public = {k: v for k, v in job.items() if k not in ("settings", "rows", "admin", "scan", "hold_storage")}
+            public = {k: v for k, v in job.items() if k not in ("settings", "rows", "admin", "scan", "exact", "hold_storage")}
             if job["state"] == "queued" and self.blocked(job, holds):
                 public["message"] = "等待同一网盘的中断任务核对结果，请先继续或取消该任务"
             public.update(job.get("stats") or counts(job))
@@ -586,6 +711,7 @@ class TaskQueue:
                 seen.add(path)
                 public["items"].append(dict(path=path, original=rec.get("original_name") or Path(path).name,
                     folder=row["folder"], state=row["state"], error=row.get("error"),
+                    folder_only=row.get("folder_only", False),
                     exception=row.get("exception"), id=rid, operation_id=rec.get("operation_id")))
             if not active:
                 if not public["items"]:
