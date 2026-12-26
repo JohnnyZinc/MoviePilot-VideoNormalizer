@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed } from 'vue'
+import { cloudRecords } from '../cloud.js'
 import { errText } from '../api.js'
 const props = defineProps({ client: Object })
 const emit = defineEmits(['preview', 'submitted', 'dismiss'])
@@ -12,6 +13,7 @@ const matches = ref([])
 const error = ref('')
 const busy = ref(false)
 const files = computed(() => items.value.filter(x => !x.folder))
+const cloud = computed(() => !!items.value[0]?.storage)
 const exact = computed(() => files.value.length > 0)
 const more = { en_title:'第二标题', release_group:'制作组', web_source:'平台', resource_type:'来源', edition:'剪辑版本', revision:'发布修订' }
 function open(rows, seasons = false) {
@@ -55,7 +57,7 @@ async function submit(preview) {
   }
   const candidate = tmdb ? { media_id:String(tmdb), type:rest.type } : null
   const body = {include_seasons:includeSeasons.value, exact:exact.value, paths:items.value.map(r=>r.path), reset_correction:true, overrides, candidate}
-  if (preview) {
+  if (preview && !cloud.value) {
     dialog.value.close()
     emit('preview', body)
     return
@@ -63,7 +65,8 @@ async function submit(preview) {
   busy.value = true
   error.value = ''
   try {
-    await props.client.post('task', {...body, mode:'direct'})
+    if (cloud.value) await props.client.post('cloud_task', { ...cloudRecords(items.value), overrides, candidate, mode:'direct' })
+    else await props.client.post('task', {...body, mode:'direct'})
     dialog.value.close()
     emit('submitted')
   } catch (e) { error.value = errText(e) }
@@ -73,8 +76,8 @@ async function submit(preview) {
 
 <template>
   <dialog ref="dialog" aria-labelledby="vn-setup-title" @cancel.prevent="dismiss">
-    <form @submit.prevent="submit(true)">
-      <header><h3 id="vn-setup-title">重新命名</h3><button type="button" aria-label="关闭" :disabled="busy" @click="dismiss">×</button></header>
+    <form @submit.prevent="!cloud && submit(true)">
+      <header><h3 id="vn-setup-title">{{ cloud ? '115 网盘 · 重新命名' : '重新命名' }}</h3><button type="button" aria-label="关闭" :disabled="busy" @click="dismiss">×</button></header>
       <main>
         <section>
           <template v-if="items.length === 1">
@@ -103,7 +106,7 @@ async function submit(preview) {
             <label>{{ items.length === 1 && files.length ? '集号' : '起始集号' }}<input v-model="form.episode" type="number" min="0" /></label>
           </template>
         </div>
-        <p v-if="form.episode != null && form.episode !== '' && form.type !== '电影'">按选择顺序连续编号，目录内按文件名排序。建议先预览。</p>
+        <p v-if="form.episode != null && form.episode !== '' && form.type !== '电影'">按选择顺序连续编号，目录内按文件名排序。</p>
         <details><summary>更多命名参数</summary>
           <div class="fields"><label v-for="(label,key) in more" :key="key">{{ label }}<input v-model.trim="form[key]" /></label></div>
         </details>
@@ -111,7 +114,7 @@ async function submit(preview) {
       </main>
       <footer>
         <span>后台执行，完成后通知</span>
-        <button :disabled="busy" type="submit">预览</button>
+        <button v-if="!cloud" :disabled="busy" type="submit">预览</button>
         <button :disabled="busy" type="button" class="primary" @click="dialog.querySelector('form').reportValidity() && submit(false)">开始命名</button>
       </footer>
     </form>

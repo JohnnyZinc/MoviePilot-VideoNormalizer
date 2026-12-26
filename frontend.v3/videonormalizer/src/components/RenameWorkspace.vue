@@ -1,5 +1,5 @@
 <script setup>
-import { cloudOptions, cloudDirectory, cloudInput, probeInput } from '../cloud.js'
+import { cloudOptions, cloudDirectory, cloudInput, probeInput, cloudSelection } from '../cloud.js'
 import { compareEpisodes } from '../nameDiff.js'
 import NamingDialog from './NamingDialog.vue'
 import PreviewHeading from './PreviewHeading.vue'
@@ -53,7 +53,7 @@ function switchStorage(id, target) {
   truncated.value = false
   browseVersion++
   browsing.value = false
-  return loadDirectory(id ? '/' : target || localPath)
+  return loadDirectory(target || (id ? '/' : localPath))
 }
 const currentPath = ref('')
 const parentPath = ref(null)
@@ -190,7 +190,7 @@ const filteredEntries = computed(() => {
 const displayedEntries = computed(() => filteredEntries.value.slice(0, displayLimit.value))
 const hasMoreEntries = computed(() => filteredEntries.value.length > displayLimit.value)
 const selectableEntries = computed(
-  () => displayedEntries.value.filter((e) => (!cloud.value && e.type === 'dir') || (e.type === 'file' && e.is_media)),
+  () => displayedEntries.value.filter((e) => e.type === 'dir' || (e.type === 'file' && e.is_media)),
 )
 const allVisibleSelected = computed(() => {
   if (!selectableEntries.value.length) return false
@@ -502,6 +502,11 @@ const inspecting = ref(false)
 const recordedDiffs = ref(new Map())
 function inspectRecords(items) {
   recordedDiffs.value = new Map(items.filter(r => r.diff).map(r => [r.path, r.diff]))
+  if (items[0]?.storage) {
+    const files = items.filter(r => !r.folder)
+    if (files.length) return previewCloud(files.map(r => r.path), files)
+    return
+  }
   const paths = items.map(r => r.path)
   inspecting.value = true
   beginPreview(() => client.value.post('preview_selected', { paths, exact: true }),
@@ -1455,20 +1460,21 @@ const cloudSummary = computed(() => {
   const total = items.filter(measured).length
   return '实测 ' + (total - cached) + ' · 缓存 ' + cached + ' · 名称推断 ' + (items.length - total) + ' · 只读'
 })
-function previewCloud(paths) {
-  if (!cloud.value || !paths.length || modalOpen.value) return
+function previewCloud(paths, records = null) {
+  const store = records?.[0]?.storage || storage.value
+  if (!store || !paths.length || modalOpen.value) return
   inspecting.value = true
   cloudPreview.value = true
   Object.assign(cloudProgress, { done:0, total:paths.length, stop:false })
   beginPreview(async () => {
     const version = requestVersion
     const items = []
-    const lookup = new Map(entries.value.map(entry => [entry.path, entry]))
+    const lookup = new Map((records || entries.value).map(entry => [entry.path, entry]))
     const useProbe = probeCloud.value
     for (const path of paths) {
       if (version !== requestVersion || cloudProgress.stop) break
       previewLabel.value = '115 · 正在识别 ' + (items.length + 1) + ' / ' + paths.length
-      const input = useProbe && probeInput(storage.value, lookup.get(path))
+      const input = useProbe && probeInput(store, lookup.get(path))
       let item
       if (input) {
         try {
@@ -1496,12 +1502,29 @@ function previewCloud(paths) {
   }, '115 · 只读')
   if (paths.length === 1) dirView.expanded = paths[0]
 }
+const cloudConfirm = ref()
+const cloudRequest = ref(null)
+const cloudHasFolder = computed(() => entries.value.some(e => e.type === 'dir' && selected.value.includes(e.path)))
 async function submitDirect(paths) {
-  if (cloud.value) return
+  if (cloud.value) {
+    try {
+      const list = [...entries.value]
+      if (paths[0] === currentPath.value)
+        list.push({ type:'dir', path:paths[0], fileid:cloudIds.get(paths[0]) })
+      cloudRequest.value = cloudSelection(storage.value, list, [...paths])
+      cloudConfirm.value.showModal()
+    } catch (e) { notify('error', errText(e)) }
+    return
+  }
+  return sendDirect('task', {mode:'direct', paths:[...paths]})
+}
+async function sendDirect(endpoint, body) {
+  const paths = body.items || body.paths
   if (submitting.value || !paths.length) return
   submitting.value = true
   try {
-    const result = await client.value.post('task', { mode: 'direct', paths: [...paths] })
+    const result = await client.value.post(endpoint, body)
+    if (body.storage) { submitted(); return }
     clearSelection()
     notify('success', '已提交后台命名 · ' + result.total + ' 项，完成后将发送通知')
     emit('changed')
@@ -1535,10 +1558,10 @@ async function enqueue(items) {
 defineExpose({
   inspectRecords,
   refresh: () => {
-    if (!cloud.value && currentPath.value) return loadDirectory(currentPath.value)
+    if (currentPath.value) return loadDirectory(currentPath.value)
   },
   openRecord: (payload) => {
-    if (payload.directory) return switchStorage('', payload.directory)
+    if (payload.directory) return switchStorage(payload.storage || '', payload.directory)
     if (payload.items) return namingDialog.value.open(payload.items, payload.includeSeasons)
 
   },
@@ -1556,6 +1579,16 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="vn-rename">
+    <dialog ref="cloudConfirm" class="vn-cloud-confirm" aria-label="115 后台命名">
+      <template v-if="cloudRequest">
+        <h3>在 115 网盘执行后台命名？</h3>
+        <strong>{{ cloudRequest.items.length === 1 ? cloudRequest.items[0].path : '已选 ' + cloudRequest.items.length + ' 项' }}</strong>
+        <p v-if="cloudRequest.items.some(r => r.folder)">将递归处理所选目录中的视频，并命名分季目录和所选目录。</p>
+        <p>仅在实测规格并确认作品后改名。同名目标会跳过，可在任务记录里恢复原名。</p>
+        <div><button class="vn-btn" @click="cloudConfirm.close()">取消</button>
+          <button class="vn-btn vn-btn-primary" :disabled="submitting" @click="cloudConfirm.close(); sendDirect('cloud_task', cloudRequest)">开始命名</button></div>
+      </template>
+    </dialog>
     <NamingDialog ref="namingDialog" :client="client" @preview="previewOptions" @submitted="submitted" @dismiss="emit('history')" />
     <div v-if="flash" class="vn-flash" :class="'vn-flash-' + flash.kind" role="status">
       <span>{{ flash.text }}</span>
@@ -1563,7 +1596,7 @@ onBeforeUnmount(() => {
       <button type="button" class="vn-flash-close" aria-label="关闭提示" @click="flash = null">×</button>
     </div>
 
-    <section class="vn-file-manager">
+    <section class="vn-file-manager" :class="{ 'vn-is-cloud':cloud }">
       <div class="vn-fm-browser-toolbar">
         <nav class="vn-fm-crumbs" aria-label="当前目录">
           <label class="vn-fm-storage">
@@ -1643,7 +1676,7 @@ onBeforeUnmount(() => {
           title="忽略大小写"
           @click="ignoreCase = !ignoreCase; lastSelectedIndex = -1"
         ><v-icon icon="mdi-format-letter-case" size="20" /></button>
-        <button v-if="!cloud && !selectionCount" type="button" class="vn-fm-outline-btn" :disabled="browsing || !currentPath || currentPath === '/' || submitting"
+        <button v-if="!selectionCount && (!cloud || cloudIds.has(currentPath))" type="button" class="vn-fm-outline-btn" :disabled="browsing || !currentPath || currentPath === '/' || submitting"
           title="在后台命名当前文件夹、分季目录及其中的媒体文件" @click="submitDirect([currentPath])">命名当前目录</button>
       </div>
 
@@ -1652,8 +1685,8 @@ onBeforeUnmount(() => {
 
         <span class="vn-fm-selected-count num">已选 {{ selectionCount }} 项</span>
         <div class="vn-fm-selection-actions">
-          <button v-if="cloud" type="button" class="vn-fm-outline-btn" @click="previewCloud([...selected])">预览所选</button>
-          <button v-else type="button" class="vn-fm-outline-btn vn-fm-batch-btn" :disabled="submitting" @click="submitDirect(selected)">
+          <button v-if="cloud && !cloudHasFolder" type="button" class="vn-fm-outline-btn" @click="previewCloud([...selected])">预览所选</button>
+          <button type="button" class="vn-fm-outline-btn vn-fm-batch-btn" :disabled="submitting" @click="submitDirect(selected)">
             <v-icon icon="mdi-rename-box" size="18" />
             <span>{{ submitting ? '提交中…' : '直接命名' }}</span>
           </button>
@@ -1727,7 +1760,7 @@ onBeforeUnmount(() => {
                   <div class="vn-fm-name">
                     <span class="vn-fm-check-wrap" @click.stop>
                       <input
-                        v-if="(!cloud && entry.type === 'dir') || entry.is_media"
+                        v-if="entry.type === 'dir' || entry.is_media"
                         type="checkbox"
                         class="vn-fm-check"
                         :checked="selected.includes(entry.path)"
@@ -1748,7 +1781,7 @@ onBeforeUnmount(() => {
                   <span class="vn-fm-time num">{{ formatTime(entry.mtime) }}</span>
                   <span class="vn-fm-row-actions" @click.stop>
                     <button v-if="cloud && entry.is_media" type="button" class="vn-fm-menu-btn" @click.stop="previewCloud([entry.path])">预览</button>
-                    <button v-else-if="!cloud && (entry.type === 'dir' || entry.is_media)" type="button" class="vn-fm-menu-btn"
+                    <button v-if="entry.type === 'dir' || entry.is_media" type="button" class="vn-fm-menu-btn"
                       :disabled="submitting" :aria-label="'直接命名 ' + entry.name" title="提交后台命名"
                       @click.stop="submitDirect([entry.path])">命名</button>
 
@@ -2328,7 +2361,7 @@ onBeforeUnmount(() => {
               @click="cloudProgress.stop = true">{{ cloudProgress.stop ? '正在完成当前项…' : '停止并查看结果' }}</button>
           </template>
           <span v-else class="vn-summary">{{ cloudPreview ? cloudSummary : '预览为实时推算结果，不会修改文件。' }}</span>
-          <button type="button" class="vn-btn" @click="closeModal">{{ cloudPreview ? '返回网盘' : '返回记录' }}</button>
+          <button type="button" class="vn-btn" @click="closeModal">{{ cloudPreview ? '关闭预览' : '返回记录' }}</button>
         </footer>
         <footer v-else-if="preview && actionItems.length" class="vn-modal-foot">
           <div class="vn-summary" role="status">
@@ -4022,7 +4055,7 @@ onBeforeUnmount(() => {
 }
 .vn-fm-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 6rem 10rem 2.75rem;
+  grid-template-columns: minmax(0, 1fr) 6rem 10rem var(--vn-actions, 2.75rem);
   align-items: center;
   gap: 1rem;
   flex: 0 0 2rem;
@@ -4067,7 +4100,7 @@ onBeforeUnmount(() => {
 }
 .vn-fm-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 6rem 10rem 2.75rem;
+  grid-template-columns: minmax(0, 1fr) 6rem 10rem var(--vn-actions, 2.75rem);
   align-items: center;
   gap: 1rem;
   min-height: 3.625rem;
@@ -4096,6 +4129,12 @@ onBeforeUnmount(() => {
   font-size: var(--mp-text-body, 14px);
   white-space: nowrap;
 }
+.vn-is-cloud { --vn-actions: 5.75rem; }
+.vn-cloud-confirm { margin:auto; width:min(440px,92vw); padding:22px; border-radius:16px; border:1px solid var(--vn-border); background:rgb(var(--v-theme-surface)); color:inherit; overflow-wrap:anywhere; }
+.vn-cloud-confirm::backdrop { background:rgba(0,0,0,.6); }
+.vn-cloud-confirm strong { display:block; margin:16px 0; }
+.vn-cloud-confirm p { margin:8px 0; font-size:14px; opacity:.82; }
+.vn-cloud-confirm div { display:flex; justify-content:flex-end; gap:10px; margin-top:20px; }
 .vn-fm-row-actions { display: flex; align-items: center; justify-content: center; }
 .vn-fm-menu-btn {
   appearance: none;
@@ -4259,7 +4298,7 @@ onBeforeUnmount(() => {
   .vn-batch-shared-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vn-file-manager { height: calc(100vh - 160px); }
   .vn-fm-columns,
-  .vn-fm-row { grid-template-columns: minmax(0, 1fr) 2.75rem; gap: 0.375rem; padding-inline: 0.5rem; }
+  .vn-fm-row { grid-template-columns: minmax(0, 1fr) var(--vn-actions, 2.75rem); gap: 0.375rem; padding-inline: 0.5rem; }
   .vn-fm-columns > :nth-child(2),
   .vn-fm-columns > :nth-child(3),
   .vn-fm-size,

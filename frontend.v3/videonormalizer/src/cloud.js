@@ -33,3 +33,24 @@ export function probeInput(storage, entry) {
   if (!storage || !entry?.is_media || !entry.fileid || !entry.modified || !entry.size) return null
   return { storage, path:entry.path, fileid:entry.fileid, size:entry.size, mtime:entry.modified }
 }
+
+// Keep native IDs as strings even when they exceed Number.MAX_SAFE_INTEGER.
+export function cloudSelection(storage, entries, paths) {
+  const lookup = new Map(entries.map(e => [e.path, e]))
+  const items = paths.map(path => {
+    const entry = lookup.get(path)
+    if (!entry || typeof entry.fileid !== 'string' || !entry.fileid)
+      throw new Error('网盘项目已变化，请刷新后再试')
+    if (entry.type === 'dir') return { path, fileid:entry.fileid, folder:true }
+    if (!probeInput(storage, entry)) throw new Error('网盘文件信息不完整，请刷新后再试')
+    return { path, fileid:entry.fileid, size:entry.size, mtime:entry.modified }
+  })
+  return { storage, mode:'direct', items }
+}
+
+export function cloudRecords(items) {
+  const storage = items[0]?.storage
+  if (!storage || items.some(r => r.storage !== storage || !r.fileid || !r.operation_id))
+    throw new Error('请选择同一网盘中的有效记录')
+  return { storage, records:items.map(({fileid,operation_id}) => ({fileid,operation_id})) }
+}

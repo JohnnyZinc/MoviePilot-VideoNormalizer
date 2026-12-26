@@ -1,4 +1,4 @@
-"""Serial local rename queue. Only unfinished tasks keep an execution plan."""
+"""Serial local and native 115 rename queue. Only unfinished tasks keep an execution plan."""
 import asyncio
 import json
 import logging
@@ -29,7 +29,7 @@ _SEASON = re.compile(r"(?:s(?:eason)?[ ._-]*\d{1,3}(?!\d|e\d)|第[零一二三�
 _EXTRAS = re.compile(r"^(?:extras?|bonus|samples?|trailers?|特典|花絮|预告)(?:$|[ ._-])", re.I)
 
 
-def season_folders(roots, files):
+def season_folders(roots, files, remote=False):
     """Only infer season folders inside the requested roots, never loose files."""
     roots = set(roots)
     result = set()
@@ -38,7 +38,7 @@ def season_folders(roots, files):
         for parent in path.parents:
             if parent.parent not in roots or parent in roots or parent.parent == parent:
                 continue
-            if _EXTRAS.match(parent.name) or re.search(r"S\d+E\d+", parent.name, re.I) or parent.is_symlink():
+            if _EXTRAS.match(parent.name) or re.search(r"S\d+E\d+", parent.name, re.I) or (not remote and parent.is_symlink()):
                 continue
             if _SEASON.search(parent.name) or re.fullmatch(r"\d{1,3}", parent.name):
                 result.add(parent)
@@ -170,17 +170,21 @@ class TaskQueue:
     def save(self, job, step=None):
         # Checkpoint one item at a time. A 500-file job must not rewrite 500
         # serialized preview plans on every progress update.
-        header = {k: v for k, v in job.items() if k != "rows"}
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("INSERT INTO jobs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
-                       (job["id"], json.dumps(header, ensure_ascii=False)))
-            if step is None:
-                db.execute("DELETE FROM steps WHERE job=?", (job["id"],))
-                steps = enumerate(job["rows"])
-            else:
-                steps = [(step["pos"], step)]
-            db.executemany("INSERT OR REPLACE INTO steps VALUES (?,?,?)",
-                           ((job["id"], pos, json.dumps(row, ensure_ascii=False)) for pos, row in steps))
+            self._save_to(db, job, step)
+
+    @staticmethod
+    def _save_to(db, job, step=None):
+        header = {k: v for k, v in job.items() if k != "rows"}
+        db.execute("INSERT INTO jobs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+                   (job["id"], json.dumps(header, ensure_ascii=False)))
+        if step is None:
+            db.execute("DELETE FROM steps WHERE job=?", (job["id"],))
+            steps = enumerate(job["rows"])
+        else:
+            steps = [(step["pos"], step)]
+        db.executemany("INSERT OR REPLACE INTO steps VALUES (?,?,?)",
+                       ((job["id"], pos, json.dumps(row, ensure_ascii=False)) for pos, row in steps))
 
     def submit(self, body):
         from . import DIRECTORY_MAX_FILES, PREVIEW_TTL_SECONDS, _is_media_path, _now_iso
@@ -250,7 +254,7 @@ class TaskQueue:
         if not rows or sum(not x["folder"] for x in rows.values()) > DIRECTORY_MAX_FILES or len(rows) > 2 * DIRECTORY_MAX_FILES:
             raise ValueError(f"请选择 1 至 {DIRECTORY_MAX_FILES} 个媒体文件")
         for existing in self.jobs.values():
-            if existing["state"] in ACTIVE:
+            if not existing.get("storage") and existing["state"] in ACTIVE:
                 for row in existing["rows"]:
                     p = Path(row["path"])
                     if any(p == q or p in q.parents or q in p.parents for q in map(Path, rows)):
@@ -299,11 +303,28 @@ class TaskQueue:
                 return
             try:
                 job["state"] = "running"
-                await self.execute(job)
+                if job.get("storage"):
+                    await self.execute_cloud(job)
+                else:
+                    await self.execute(job)
             except Exception as exc:
                 log.exception("后台改名中断")
                 job.update(state="interrupted", message=str(exc))
                 self.save(job)
+
+    async def execute_cloud(self, job):
+        from . import cloud_tasks
+        try:
+            await cloud_tasks.execute(self, job)
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, cloud_tasks.Uncertain) else "网盘操作中断，请核对存储状态"
+            job.update(state="interrupted", message=message)
+            self.save(job)
+            try:
+                await asyncio.to_thread(self.plugin.post_message, title="115 视频规范命名中断",
+                                        text=job["title"] + " · " + message + "。请在任务记录中继续或取消。")
+            except Exception:
+                log.warning("网盘任务中断通知未发送")
 
     async def prepare(self, job, row, index):
         path = Path(row["path"])
@@ -426,7 +447,7 @@ class TaskQueue:
         ids = {r["record_id"] for r in handled if r.get("record_id")}
         paths = {r["path"] for r in handled}
         for previous in self.jobs.values():
-            if previous is job or previous["state"] in ACTIVE:
+            if previous is job or previous.get("storage") or previous["state"] in ACTIVE:
                 continue
             keep = [r for r in previous["rows"] if r.get("record_id") not in ids and r.get("path") not in paths]
             if len(keep) != len(previous["rows"]):
@@ -441,19 +462,23 @@ class TaskQueue:
         errors = [r for r in job["rows"] if r["state"] == "failed"]
         state = "cancelled" if job.get("cancel") else "partial" if errors else "completed"
         names = notification_names(job)
-        self.retire_previous_rows(job)
-        # Rows without a history ID (e.g. already-normalized episodes) also
-        # follow their renamed ancestors, deepest first.
-        for parent in job["rows"]:
-            if not parent["folder"] or parent["state"] != "ok":
-                continue
-            src = Path(parent["path"])
-            for child in job["rows"]:
-                if child.get("record_id"):
+        if job.get("storage"):
+            from . import cloud_tasks
+            updates = cloud_tasks.compact(self, job)
+        else:
+            self.retire_previous_rows(job)
+            # Rows without a history ID (e.g. already-normalized episodes) also
+            # follow their renamed ancestors, deepest first.
+            for parent in job["rows"]:
+                if not parent["folder"] or parent["state"] != "ok":
                     continue
-                path = Path(child["path"])
-                if src in path.parents:
-                    child["path"] = str(src.with_name(parent["target"]) / path.relative_to(src))
+                src = Path(parent["path"])
+                for child in job["rows"]:
+                    if child.get("record_id"):
+                        continue
+                    path = Path(child["path"])
+                    if src in path.parents:
+                        child["path"] = str(src.with_name(parent["target"]) / path.relative_to(src))
         job.update(state=state, finished=_now_iso(), current="", stats=stats)
         job.pop("settings", None)
         for row in job["rows"]:
@@ -461,7 +486,14 @@ class TaskQueue:
                 row.pop(key, None)
             if row.get("record_id") or row["state"] == "cancelled":
                 row.pop("path", None)
-        self.save(job)
+        if job.get("storage"):
+            # Retire old rows and update descendants in the same commit as the new paths.
+            with closing(sqlite3.connect(self.path)) as db, db:
+                for changed in updates:
+                    self._save_to(db, changed)
+                self._save_to(db, job)
+        else:
+            self.save(job)
         try:
             self.prune()
             await self.notify(job, errors, stats, state, names)
@@ -473,6 +505,8 @@ class TaskQueue:
     async def notify(self, job, errors, stats, state, names):
         title = ("恢复原名" if job["mode"] == "restore" else "视频规范命名") + {
             "completed": "完成", "partial": "有待处理项", "cancelled": "已取消"}[state]
+        if job.get("storage"):
+            title = "115 · " + title
         text = [*names, f'成功 {stats["success"]} · 无需修改 {stats["same"]} · 失败 {stats["failed"]} · 规格例外 {stats["exceptions"]}']
         records = {r["id"]: r for r in self.plugin._load_history()}
         if stats["exceptions"]:
@@ -498,7 +532,7 @@ class TaskQueue:
         await asyncio.to_thread(self.plugin.post_message, title=title, text="\n".join(text), **kwargs)
 
     def prune(self):
-        finished = [j for j in self.jobs.values() if j["state"] in ("completed", "cancelled", "resolved")]
+        finished = [j for j in self.jobs.values() if (not j.get("storage") or not j["rows"]) and j["state"] in ("completed", "cancelled", "resolved")]
         if len(finished) <= 100:
             return
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -513,12 +547,15 @@ class TaskQueue:
         seen = set()
         result = []
         for job in reversed(list(self.jobs.values())):
-            public = {k: v for k, v in job.items() if k not in ("settings", "rows")}
+            public = {k: v for k, v in job.items() if k not in ("settings", "rows", "admin", "scan")}
             public.update(job.get("stats") or counts(job))
-            public["prepared"] = sum("plan" in r or r["state"] in DONE for r in job["rows"])
+            public["prepared"] = sum("plan" in r or (job.get("storage") and "target" in r) or r["state"] in DONE for r in job["rows"])
             public["items"] = []
             active = job["state"] in ACTIVE
-            for row in job["rows"]:
+            if job.get("storage"):
+                from . import cloud_tasks
+                public["items"] = list(cloud_tasks.public_rows(job, seen))
+            for row in ([] if job.get("storage") else job["rows"]):
                 rid = row.get("record_id")
                 rec = records.get(rid, {})
                 if row["state"] == "cancelled" or (rid and not rec and not active):

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { cloudRecords } from '../cloud.js'
 import { compareRecords } from '../nameDiff.js'
 import { historyTree, selectBranch } from '../historyTree.js'
 import { createClient, errText } from '../api.js'
@@ -115,7 +116,7 @@ async function send(body) {
   busy.value = true
   error.value = message.value = ''
   try {
-    await client.post('task',body)
+    await client.post(body.storage ? 'cloud_task' : 'task',body)
     if (body.mode) { page.value=1; filter.value='all'; search.value=''; expanded.value='' }
     if (body.action==='forget') message.value='已删除记录，磁盘文件未变动。'
     await refresh()
@@ -124,12 +125,14 @@ async function send(body) {
   finally { busy.value=false }
 }
 function control(j,action) {
-  if (action==='cancel') return ask('取消剩余任务？已完成的项目将保持当前名称。', () => send({action,id:j.id}))
-  send({action,id:j.id})
+  if (action==='cancel') return ask('取消剩余任务？已完成的项目将保持当前名称。', () => send({action,id:j.id,storage:j.storage}))
+  send({action,id:j.id,storage:j.storage})
 }
 function restore(items) {
   const records = items.filter(r=>r.id).map(({id,operation_id})=>({id,operation_id}))
-  if (records.length) ask('将 ' + records.length + ' 项恢复为最初名称？同名目标将跳过。', () => send({mode:'restore',records}))
+  const cloud = items[0]?.storage
+  const payload = cloud ? cloudRecords(items.filter(r=>r.id)) : {records}
+  if (records.length) ask('将 ' + records.length + (cloud ? ' 个 115 网盘项目' : ' 项') + '恢复为最初名称？同名目标将跳过。', () => send({mode:'restore',...payload}))
 }
 function forget(r) {
   ask('仅删除该记录，文件保持原样。之后无法再按最初名称识别或恢复，确定继续？',
@@ -168,7 +171,7 @@ function elapsed(j) {
           <span class="arrow">{{ expanded===j.id?'▾':'▸' }}</span>
           <span class="name">
             <strong>{{ j.mode==='restore'?'恢复原名 · ':'' }}{{ j.title }}</strong>
-            <small>{{ j.created.slice(0,16).replace('T',' ') }} · 本地 · {{ j.total }} 项{{ elapsed(j) }}</small>
+            <small>{{ j.created.slice(0,16).replace('T',' ') }} · {{ j.storage ? '115 网盘' : '本地' }} · {{ j.total }} 项{{ elapsed(j) }}</small>
           </span>
         </button>
         <span class="status" :class="{warning:j.pending || j.state==='interrupted', live:active(j)}">{{ labels[j.state] }}</span>
@@ -177,6 +180,7 @@ function elapsed(j) {
           <button :disabled="busy" v-else @click="control(j,'pause')">暂停</button>
           <button :disabled="busy" @click="control(j,'cancel')">取消</button>
         </div>
+        <button class="primary" v-else-if="j.storage && j.mode==='restore' && j.pending" @click="restore(j.items.filter(r=>r.state==='failed'))">重试恢复</button>
         <button class="primary" v-else-if="defaults(j).length" @click="reopen(defaults(j),j)">重新命名</button>
         <button @click="toggle(j)">{{ expanded===j.id?'收起':'详情' }}</button>
       </div>
@@ -206,7 +210,7 @@ function elapsed(j) {
             :indeterminate="count>0 && count<node.branch.length" :aria-label="'选择 '+basename(r.path)"
             @change="selected=selectBranch(selected,node,$event.target.checked)" />
           <button class="entry" :title="r.path" :aria-expanded="node.children.length ? open : undefined"
-            :disabled="!node.children.length && active(j)"
+            :disabled="!node.children.length && (active(j) || (r.storage && r.folder))"
             @click="node.children.length ? toggleFolder(r.path) : emit('inspect',node.branch)">
             <span class="arrow">{{ node.children.length ? (open?'▾':'▸') : '' }}</span>
             <v-icon :icon="r.folder ? (open?'mdi-folder-open':'mdi-folder') : 'mdi-file-video-outline'"
@@ -227,15 +231,15 @@ function elapsed(j) {
             <span v-if="r.folder && node.exceptions" class="warning">规格例外 {{ node.exceptions }}</span>
           </span>
           <template v-if="!active(j) && !(onlyExceptions && r.folder)">
-            <button class="link" @click="emit('inspect',node.branch)">预览</button>
+            <button v-if="!r.storage || node.branch.some(x=>!x.folder)" class="link" @click="emit('inspect',node.branch)">预览</button>
             <button class="link retry" @click="reopen(node.branch,j)">重新命名</button>
             <details>
               <summary aria-label="更多操作">•••</summary>
               <div class="menu">
                 <button class="mobile" @click="reopen(node.branch,j)">重新命名</button>
-                <button @click="emit('reopen',{directory:directory(r.path)})">打开所在目录</button>
+                <button @click="emit('reopen',{storage:r.storage,directory:directory(r.path)})">打开所在目录</button>
                 <button v-if="r.id" @click="restore([r])">恢复原名</button>
-                <button v-if="r.id" @click="forget(r)">删除记录</button>
+                <button v-if="r.id && !r.storage" @click="forget(r)">删除记录</button>
               </div>
             </details>
           </template>

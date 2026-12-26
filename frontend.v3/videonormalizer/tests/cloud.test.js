@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cloudDirectory, cloudInput, cloudOptions, probeInput } from '../src/cloud.js'
+import { cloudDirectory, cloudInput, cloudOptions, probeInput, cloudSelection, cloudRecords } from '../src/cloud.js'
 
 test('115 instances use MP IDs, preserving separate accounts and ignoring unrelated stores', async () => {
   const options = await cloudOptions({ get:async () => [
@@ -26,4 +26,17 @@ test('browse a single folder with a string ID and pass names only to the preview
   })
   assert.equal(probeInput('a',result.entries[1]),null)
   await assert.rejects(cloudDirectory(api,'local','/'))
+})
+
+test('cloud writes only submit selected identities or versioned records', () => {
+  const file = {path:'/A.mp4', type:'file', fileid:'9007199254740999', size:77, modified:222, is_media:true, url:'secret'}
+  const dir = {path:'/S01', type:'dir', fileid:'234'}
+  assert.deepEqual(cloudSelection('a', [dir,file], [file.path,dir.path]), {
+    storage:'a', mode:'direct', items:[{path:'/A.mp4', fileid:file.fileid, size:77, mtime:222},
+      {path:'/S01', folder:true, fileid:'234'}]
+  })
+  assert.throws(() => cloudSelection('a', [dir], [file.path]))
+  const record = {...file, storage:'a', operation_id:'job'}
+  assert.deepEqual(cloudRecords([record]), {storage:'a', records:[{fileid:file.fileid,operation_id:'job'}]})
+  assert.throws(() => cloudRecords([record,{...record, storage:'b'}]))
 })

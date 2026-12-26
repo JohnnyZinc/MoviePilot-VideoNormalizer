@@ -826,3 +826,223 @@ def test_cloud_identity_checked_before_stream(monkeypatch):
     monkeypatch.setitem(sys.modules, "app.chain.storage", types.SimpleNamespace(StorageChain=Chain))
     with pytest.raises(mod.ProbeFailure, match="已变化"):
         mod.fetch(("native", "/video.mp4", "123", 1000, 10))
+
+# Isolated native 115 adapter. No MP account, network, or local media writes.
+@pytest.fixture
+def drive(tmp_path, monkeypatch):
+    import importlib
+    import asyncio
+    from pathlib import PurePosixPath as P
+    mod = importlib.import_module(plugin.__name__ + ".cloud_tasks")
+    api, notices = _local_queue(tmp_path)
+
+    class Drive:
+        def __init__(self):
+            self.files, self.calls, self.inputs = {}, [], []
+            self.lost = self.refused = False
+
+        def add(self, path, fid, folder=False):
+            self.files[path] = types.SimpleNamespace(name=P(path).name, path=path, fileid=str(fid),
+                type="dir" if folder else "file", size=None if folder else 100, modify_time=2)
+            return dict(path=path, fileid=str(fid), folder=folder, size=100, mtime=2)
+
+        def get_file_item_strict(self, storage, path):
+            assert storage == "native"
+            return self.files.get(path.as_posix())
+
+        def list_files(self, fileitem, recursion):
+            return [o for p, o in self.files.items() if str(P(p).parent) == fileitem.path]
+
+        def rename_file(self, fileitem, name):
+            self.calls.append((fileitem.fileid, name))
+            if self.refused:
+                return False
+            old = P(fileitem.path)
+            new = old.with_name(name)
+            assert str(new) not in self.files
+            for path, item in list(self.files.items()):
+                if old == P(path) or old in P(path).parents:
+                    del self.files[path]
+                    item.path = str(new / P(path).relative_to(old))
+                    item.name = P(item.path).name
+                    self.files[item.path] = item
+            fileitem.modify_time += 1
+            if self.lost:
+                raise TimeoutError("SECRET")
+            return True
+
+        async def preview(self, path, **opts):
+            self.inputs.append(path.name)
+            assert opts["names_only"] and not opts["probe_enabled"]
+            title = opts["overrides"].get("title") or "Show"
+            return dict(status="ready", recognized=dict(type="电视剧", tmdb_id=1,
+                title=title, season=1, episode=1), probe=opts["remote_probe"],
+                new_name=title+".S01E01.1080p.mkv")
+
+        async def run(self, **body):
+            res = await api.api_cloud_task(plugin.task_mod.Payload(storage="native", **body),
+                                           types.SimpleNamespace(is_superuser=True))
+            assert res["success"], res
+            await api._queue().worker
+            return api._queue().listing()[0]
+
+        def records(self, job):
+            return [dict(fileid=r["fileid"], operation_id=r["operation_id"]) for r in job["items"]]
+
+    drive = Drive()
+    drive.api, drive.notices, drive.mod = api, notices, mod
+    api._preview_one = drive.preview
+    monkeypatch.setattr(mod, "native", lambda: drive)
+    monkeypatch.setattr(mod, "WRITE_INTERVAL", 0)
+    monkeypatch.setattr(mod, "SCAN_INTERVAL", 0)
+    monkeypatch.setattr(mod.cloud_probe, "resolve_store", lambda s: s == "native")
+    monkeypatch.setattr(mod.cloud_probe.cache, "read", lambda key:
+        (dict(ok=True, video_format="1080p", video_codec="H265"), "实测"))
+    return drive
+
+
+def test_native_rename_reprocess_restore(drive):
+    import asyncio
+
+    async def check():
+        a = drive.add("/folder/A.mkv", 123)
+        first = await drive.run(mode="direct", items=[a])
+        assert first["success"] == 1 and first["storage"] == "native"
+        assert not (await drive.api.api_tasks())["data"]["items"]
+        assert (await drive.api.api_tasks(types.SimpleNamespace(is_superuser=True)))["data"]["items"] == [first]
+        assert "115" in drive.notices[0]["title"]
+        assert "A.mkv" in drive.notices[0]["text"] and "Show.S01" in drive.notices[0]["text"]
+        drive.api._rename_queue = plugin.task_mod.TaskQueue(drive.api)
+        second = await drive.run(mode="direct", records=drive.records(first), overrides={"title":"B"})
+        assert drive.inputs == ["A.mkv", "A.mkv"]
+        assert second["items"][0]["original"] == "A.mkv"
+        assert len(drive.api._queue().listing()) == 1
+        with pytest.raises(ValueError):
+            drive.mod.submit(drive.api._queue(), dict(storage="native", mode="restore",
+                                                      records=drive.records(first)), True)
+        last = await drive.run(mode="restore", records=drive.records(second))
+        assert last["success"] == 1 and list(drive.files) == ["/folder/A.mkv"]
+        assert last["items"][0]["id"] is None
+        assert not drive.api._load_history()
+    asyncio.run(check())
+
+
+def test_native_folder_and_season_paths(drive):
+    import asyncio
+
+    async def check():
+        root = drive.add("/Original", 1, True)
+        drive.add("/Original/S01", 2, True)
+        drive.add("/Original/S01/A.mkv", 3)
+        result = await drive.run(mode="direct", items=[root])
+        assert result["success"] == 3, result
+        assert [x[0] for x in drive.calls] == ["3", "2", "1"]
+        assert all(r["path"] in drive.files for r in result["items"])
+        restored = await drive.run(mode="restore", records=drive.records(result))
+        assert restored["success"] == 3 and "/Original/S01/A.mkv" in drive.files
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("case", ["collision", "identity", "probe", "duplicate"])
+def test_native_no_unsafe_writes(drive, case, monkeypatch):
+    import asyncio
+    items = [drive.add("/A.mkv", 1)]
+    if case == "collision":
+        drive.add("/Show.S01E01.1080p.mkv", 2)
+    elif case == "identity":
+        drive.add("/A.mkv", 2)
+    elif case == "duplicate":
+        items.append(drive.add("/B.mkv", 2))
+    else:
+        monkeypatch.setattr(drive.mod.cloud_probe.cache, "read", lambda key: (None, "探测失败"))
+    result = asyncio.run(drive.run(mode="direct", items=items))
+    assert result["failed"] == len(items) and not drive.calls
+    assert result["items"][0]["error"] and drive.notices
+
+
+def test_native_interrupted_and_retry(drive):
+    import asyncio
+
+    async def check():
+        drive.refused = True
+        job = await drive.run(mode="direct", items=[drive.add("/A.mkv", 1), drive.add("/other/B.mkv", 2)])
+        assert job["state"] == "interrupted" and len(drive.calls) == 1
+        bad = await drive.api.api_task(plugin.task_mod.Payload(action="resume", id=job["id"]))
+        assert not bad["success"]
+        drive.api._rename_queue = plugin.task_mod.TaskQueue(drive.api)
+        drive.refused = False
+        result = await drive.run(action="resume", id=job["id"])
+        assert result["failed"] == result["success"] == 1
+        assert [c[0] for c in drive.calls] == ["1", "2"]
+        drive.lost = True
+        retry = await drive.run(mode="direct", records=drive.records(result)[:1])
+        assert retry["success"] == 1
+        assert len(drive.calls) == 3
+    asyncio.run(check())
+
+
+def test_native_rejects_unknown_inputs(drive):
+    import asyncio
+    item = drive.add("/A.mkv", 1)
+    for extra in ({"target":"B.mkv"}, {"path":"/../A.mkv"}, {"fileid":"0"}, {"path":"/"}):
+        with pytest.raises(ValueError):
+            drive.mod.submit(drive.api._queue(), dict(storage="native", mode="direct", items=[{**item, **extra}]), True)
+    for store in ("local", "plus", ""):
+        with pytest.raises(ValueError):
+            drive.mod.submit(drive.api._queue(), dict(storage=store, mode="direct", items=[item]), True)
+    assert not drive.calls
+
+def test_native_restart_and_cancel_reconciles_written_item(drive):
+    import asyncio
+
+    async def check():
+        queue = drive.api._queue()
+        specs = [drive.add("/A.mkv", 1), drive.add("/other/B.mkv", 2)]
+        result = drive.mod.submit(queue, dict(storage="native", mode="direct", items=specs), True)
+        queue.worker.cancel()
+        job = queue.jobs[result["id"]]
+        job["state"] = "running"
+        first = job["rows"][0]
+        await drive.mod.prepare(queue, job, first, 0)
+        await drive.mod.apply(queue, job, first)
+        # Simulate losing the process before the verified result reaches SQLite.
+        resumed = plugin.task_mod.TaskQueue(drive.api)
+        assert resumed.listing()[0]["state"] == "interrupted"
+        resumed.control(job["id"], "cancel")
+        await resumed.worker
+        latest = resumed.listing()[0]
+        assert latest["state"] == "cancelled" and latest["success"] == 1
+        assert latest["items"][0]["path"] in drive.files
+        assert len(drive.calls) == 1 and "/other/B.mkv" in drive.files
+    asyncio.run(check())
+
+
+def test_native_restore_collision_keeps_original_and_retry(drive):
+    import asyncio
+
+    async def check():
+        result = await drive.run(mode="direct", items=[drive.add("/A.mkv", 1)])
+        drive.add("/A.mkv", 2)
+        blocked = await drive.run(mode="restore", records=drive.records(result))
+        assert blocked["failed"] == 1 and blocked["items"][0]["original"] == "A.mkv"
+        assert drive.files["/A.mkv"].fileid == "2"
+        del drive.files["/A.mkv"]
+        done = await drive.run(mode="restore", records=drive.records(blocked))
+        assert done["success"] == 1 and drive.files["/A.mkv"].fileid == "1"
+    asyncio.run(check())
+
+
+def test_native_pause_and_cancel_before_write(drive):
+    import asyncio
+
+    async def check():
+        queue = drive.api._queue()
+        spec = drive.add("/A.mkv", 1)
+        result = drive.mod.submit(queue, dict(storage="native", mode="direct", items=[spec]), True)
+        queue.control(result["id"], "pause")
+        await queue.worker
+        assert queue.listing()[0]["state"] == "paused"
+        queue.control(result["id"], "cancel")
+        await queue.worker
+        assert not queue.listing() and not drive.calls
+    asyncio.run(check())

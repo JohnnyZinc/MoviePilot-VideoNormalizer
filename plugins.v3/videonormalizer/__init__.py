@@ -777,12 +777,12 @@ class VideoNormalizer(_PluginBase):
     """手动选择文件/目录 → 识别 → 预览 → 确认改名 → 历史与回滚。"""
 
     plugin_name = "视频规范命名"
-    plugin_desc = "一键提交后台命名，自动处理分季目录，通知列出改名前后名称，支持重新识别和恢复。"
+    plugin_desc = "本地与 MP 原生 115 后台命名，支持分季目录、任务通知、重新识别和恢复原名。"
     plugin_icon = (
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "2.0.0-alpha.2.3"
+    plugin_version = "2.0.0-beta.1"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -848,20 +848,37 @@ class VideoNormalizer(_PluginBase):
 
     def get_api(self) -> List[Dict[str, Any]]:
         routes = []
+        list_tasks = self.api_tasks
         try:
             from app.api.dependencies.auth import require_web_operation
             from fastapi import Depends
         except ImportError:
             pass  # Older hosts retain name-only preview.
         else:
-            async def probe_115(request: Request, _: Any = Depends(require_web_operation("storage.list"))):
-                return await self.api_cloud_probe(request)
+            async def probe_115(request: Request, user: Any = Depends(require_web_operation("storage.list"))):
+                return await self.api_cloud_probe(request, user)
 
+            try:
+                from app.api.dependencies.auth import get_current_active_user, is_web_operation_allowed
+            except ImportError:
+                pass
+            else:
+                async def list_tasks(user: Any = Depends(get_current_active_user)):
+                    allowed = is_web_operation_allowed(user, "storage.list")
+                    return await self.api_tasks(user if allowed else None)
+
+            async def task_115(request: Request,
+                               user: Any = Depends(require_web_operation("storage.rename")),
+                               _: Any = Depends(require_web_operation("storage.list"))):
+                return await self.api_cloud_task(request, user)
+
+            routes.append({"path": "/cloud_task", "endpoint": task_115, "methods": ["POST"],
+                           "auth": "bear", "summary": "管理原生 115 后台改名和恢复任务"})
             routes.append({"path": "/cloud_probe", "endpoint": probe_115, "methods": ["POST"],
                            "auth": "bear", "summary": "只读探测 MP 原生 115 视频规格"})
         return routes + [
             {
-                "path": "/tasks", "methods": ["GET"], "endpoint": self.api_tasks,
+                "path": "/tasks", "methods": ["GET"], "endpoint": list_tasks,
                 "auth": "bear", "summary": "查询后台改名任务",
             },
             {
@@ -963,11 +980,45 @@ class VideoNormalizer(_PluginBase):
             self._rename_queue = task_mod.TaskQueue(self)
         return self._rename_queue
 
-    async def api_tasks(self) -> Dict[str, Any]:
+    async def api_tasks(self, user=None) -> Dict[str, Any]:
+        from . import cloud_tasks
         try:
-            return _ok({"items": self._queue().listing()})
+            visible = []
+            for job in self._queue().listing():
+                if job.get("storage"):
+                    if user is None:
+                        continue
+                    if not getattr(user, "is_superuser", False):
+                        try:
+                            for row in job["items"]:
+                                cloud_tasks.check_scope(job["storage"], row["path"], False)
+                        except ValueError:
+                            continue
+                visible.append(job)
+            return _ok({"items": visible})
         except Exception as exc:
             return _fail("读取任务失败：%s" % exc)
+
+    async def api_cloud_task(self, request: Request, user: Any) -> Dict[str, Any]:
+        from . import cloud_tasks
+        try:
+            body = await request.json()
+            if not isinstance(body, dict) or not hasattr(user, "is_superuser"):
+                return _fail("无效的网盘请求或操作身份")
+            queue = self._queue()
+            if body.get("action"):
+                job = queue.jobs.get(body.get("id"))
+                if not job or not job.get("storage") or job["storage"] != body.get("storage"):
+                    return _fail("网盘任务不存在")
+                if job.get("admin") and not user.is_superuser:
+                    return _fail("需要原任务的管理权限")
+                queue.control(job["id"], body["action"])
+                return _ok()
+            return _ok(cloud_tasks.submit(queue, body, bool(user.is_superuser)))
+        except ValueError as exc:
+            return _fail(str(exc) or "请刷新网盘目录后重新选择")
+        except Exception:
+            return _fail("请检查网盘存储授权和项目身份")
 
     async def api_task(self, request: Request) -> Dict[str, Any]:
         try:
@@ -976,6 +1027,8 @@ class VideoNormalizer(_PluginBase):
                 return _fail("请求必须为对象")
             queue = self._queue()
             action = body.get("action")
+            if body.get("storage") or (action and queue.jobs.get(body.get("id"), {}).get("storage")):
+                return _fail("网盘任务需通过 115 接口操作")
             if action == "forget":
                 if any(j["state"] in task_mod.ACTIVE for j in queue.jobs.values()):
                     return _fail("请先结束未完成的任务")
@@ -1554,9 +1607,12 @@ class VideoNormalizer(_PluginBase):
                 return result
         return None
 
-    async def api_cloud_probe(self, request: Request) -> Dict[str, Any]:
+    async def api_cloud_probe(self, request: Request, user=None) -> Dict[str, Any]:
         try:
             key = cloud_probe.identity(await request.json())
+            if user is not None:
+                from . import cloud_tasks
+                cloud_tasks.check_scope(key[0], key[1], getattr(user, "is_superuser", False))
             result, status = await asyncio.to_thread(cloud_probe.cache.read, key)
         except (ValueError, TypeError):
             return _fail("需要 MP 原生 115 存储与有效文件信息，请刷新目录")
