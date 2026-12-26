@@ -4,7 +4,11 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v2.0.0-alpha.2.2 操作指南
+## v2.0.0-alpha.2.3 操作指南
+
+### 多音轨命名
+
+本地和 115 实测时优先选择正片音轨，按声道数、无损、空间音频、编码偏好、码率、默认标记依次比较，完全相同时取第一条。多音轨数量仍统计全部音轨。 例如默认 FLAC 2.0 与 DDP 5.1 并存时，采用 DDP.5.1.2Audio。预览中可分别查看「默认音轨」和「命名采用」，不会改变播放设置。
 
 ### 115 网盘（只读）
 
@@ -163,5 +167,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 245 个测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=2.0.0-alpha.2.2）
+package.v3.json               # V3 插件市场索引（version=2.0.0-alpha.2.3）
 ```

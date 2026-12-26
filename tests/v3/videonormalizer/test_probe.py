@@ -239,7 +239,8 @@ def test_real_1080p_x265_ac3_3audios():
     assert result["video_bit"] == "10bit"
     assert result["fps"] == 24
     assert result["effects"] == []
-    assert result["audio_codec"] == "AC3"
+    assert result["audio_codec"] == "DTS"
+    assert result["audio_tracks"][1]["selected_for_naming"]
     assert result["audio_channels"] == "5.1"
     assert result["atmos"] is False
     assert result["audio_count"] == 3
@@ -262,7 +263,8 @@ def test_real_2160p_hdr10_dts_3audios_ignores_attached_pic():
     assert result["fps"] == 24
     assert result["effects"] == ["HDR10"]
     assert result["dynamic_range"] == "HDR10"
-    assert result["audio_codec"] == "DTS"
+    assert result["audio_codec"] == "EAC3"
+    assert result["audio_tracks"][1]["selected_for_naming"]
     assert result["audio_channels"] == "5.1"
     assert result["atmos"] is False
     assert result["audio_count"] == 3
@@ -362,7 +364,7 @@ def test_effect_tokens(video_extra, expected):
     assert result["effects"] == expected
 
 
-def test_default_audio_track_wins_over_first_audio():
+def test_lossless_surround_wins_over_stereo():
     doc = _doc(
         _video(),
         _audio(index=1, codec_name="aac", default=0, channels=2, channel_layout="stereo"),
@@ -381,17 +383,54 @@ def test_default_audio_track_wins_over_first_audio():
     assert result["audio_channels"] == "5.1"
 
 
-def test_falls_back_to_first_audio_without_default():
+def test_prefers_surround_without_default():
     doc = _doc(
         _video(),
         _audio(index=1, codec_name="aac", default=0, channels=2, channel_layout="stereo"),
         _audio(index=2, codec_name="ac3", default=0, channels=6, channel_layout="5.1(side)"),
     )
     result = probe.parse_ffprobe(doc)
-    assert result["audio_codec"] == "AAC"
-    assert result["audio_channels"] == "2.0"
+    assert result["audio_codec"] == "AC3"
+    assert result["audio_channels"] == "5.1"
     assert result["audio_tracks"][0]["default"] is False
     assert result["audio_tracks"][1]["default"] is False
+
+
+@pytest.mark.parametrize("codec", ["flac", "aac"])
+def test_multichannel_over_default_stereo(codec):
+    stereo = _audio(codec, 2, "stereo")
+    surround = _audio("eac3", default=0, index=2)
+    for streams in ((stereo, surround), (surround, stereo)):
+        result = probe.parse_ffprobe(_doc(_video(), *streams))
+        assert (result["audio_codec"], result["audio_channels"], result["audio_count"]) == ("EAC3", "5.1", 2)
+        assert [t["index"] for t in result["audio_tracks"] if t["selected_for_naming"]] == [2]
+        assert [t["index"] for t in result["audio_tracks"] if t["default"]] == [1]
+
+
+@pytest.mark.parametrize("other", [
+    _audio("truehd", 8, "7.1", tags={"title": "Director's Commentary"}),
+    _audio("truehd", 8, "7.1", tags={"title": "口述影像"}),
+    _audio(disposition={"visual_impaired": 1}),
+    _audio(disposition={"comment": 1}),
+    _audio(tags={"title": "导评"}),
+])
+def test_auxiliary_tracks_do_not_override_main(other):
+    main = _audio("aac", 2, "stereo", default=0, index=2)
+    result = probe.parse_ffprobe(_doc(_video(), other, main))
+    assert result["audio_codec"] == "AAC"
+    assert result["audio_count"] == 2
+
+
+@pytest.mark.parametrize("first,second", [
+    (_audio("eac3"), _audio("flac", default=0)),
+    (_audio("eac3"), _audio("eac3", default=0, tags={"title": "Atmos"})),
+    (_audio("aac"), _audio("eac3", default=0)),
+    (_audio(bit_rate="128000"), _audio(default=0, tags={"BPS": "640000"})),
+    (_audio(default=0), _audio(default=1)),
+])
+def test_equal_channels_ranking(first, second):
+    result = probe.parse_ffprobe(_doc(_video(), first, second))
+    assert [t["selected_for_naming"] for t in result["audio_tracks"]] == [False, True]
 
 
 def test_dolby_truehd_atmos_and_channel_layout():

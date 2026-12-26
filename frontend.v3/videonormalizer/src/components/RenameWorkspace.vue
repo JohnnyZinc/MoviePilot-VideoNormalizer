@@ -2287,7 +2287,8 @@ onBeforeUnmount(() => {
                       <li v-for="(t, ti) in item.probe.audio_tracks" :key="ti">
                         <span class="vn-muted">音轨 {{ ti + 1 }}</span>
                         {{ [t.codec, t.audio_channels, t.language, t.title].filter(Boolean).join(' · ') || '—' }}
-                        <span v-if="t.default" class="vn-tag">默认</span>
+                        <span v-if="t.default" class="vn-tag">默认音轨</span>
+                        <span v-if="t.selected_for_naming" class="vn-tag vn-tag-accent">命名采用</span>
                         <span v-if="t.atmos" class="vn-tag">Atmos</span>
                       </li>
                     </ul>

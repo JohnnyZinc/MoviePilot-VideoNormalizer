@@ -465,10 +465,45 @@ def _is_attached_pic(stream: dict[str, Any]) -> bool:
     return False
 
 
+_AUXILIARY_AUDIO = re.compile(
+    r"\b(?:commentary|audio description|descriptive audio|described video)\b"
+    r"|(?:导演|導演|主创|主創|制作人|製作人)(?:评论|評論|讲评|講評|解说|解說)"
+    r"|口述影像|导评|導評|視障|视障|无障碍|無障礙|解说|解說|コメンタリー",
+    re.IGNORECASE,
+)
+_AUDIO_PREFERENCE = {
+    "DTS-HD HR": 5, "EAC3": 4, "DDP": 4, "DTS": 3, "DTS-ES": 3,
+    "AC3": 2, "AAC": 1, "OPUS": 1,
+}
+
+
+def _audio_rank(stream: dict[str, Any]) -> tuple:
+    """Choose a representative main track for naming, independent of playback."""
+    track = _audio_track_summary(stream)
+    tags = stream.get("tags") if isinstance(stream.get("tags"), dict) else {}
+    disp = stream.get("disposition") if isinstance(stream.get("disposition"), dict) else {}
+    auxiliary = any(disp.get(key) in (1, True, "1") for key in
+                    ("comment", "visual_impaired", "descriptions", "karaoke"))
+    title = str(track["title"] or tags.get("TITLE") or stream.get("title") or "")
+    codec = track["codec"] or ""
+    lossless = codec in {"Dolby TrueHD", "DTS-HD MA", "FLAC", "ALAC", "MLP"} or codec.startswith("PCM_")
+    channels = track["channels"] or 0
+    layout = track["audio_channels"] or ""
+    if not channels and re.fullmatch(r"\d+(?:\.\d+)+", layout):
+        channels = sum(map(int, layout.split(".")))
+    bitrate = (_as_int(stream.get("bit_rate")) or _as_int(tags.get("BPS"))
+               or _as_int(tags.get("BPS-eng")) or 0)
+    return (
+        not (auxiliary or _AUXILIARY_AUDIO.search(title)),
+        channels, lossless or codec == "DTS-X", track["atmos"] or codec == "DTS-X",
+        _AUDIO_PREFERENCE.get(codec, 0), bitrate, track["default"],
+    )
+
+
 def _pick_streams(
     streams: list[Any],
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]]]:
-    """Pick the first real video stream and the default-preferred audio stream."""
+    """Pick the first real video stream and the highest-ranked main audio stream."""
 
     videos: list[dict[str, Any]] = []
     audios: list[dict[str, Any]] = []
@@ -484,14 +519,7 @@ def _pick_streams(
     real_videos = [stream for stream in videos if not _is_attached_pic(stream)]
     video = real_videos[0] if real_videos else (videos[0] if videos else None)
 
-    audio = None
-    for stream in audios:
-        disp = stream.get("disposition")
-        if isinstance(disp, dict) and disp.get("default") in (1, True, "1"):
-            audio = stream
-            break
-    if audio is None and audios:
-        audio = audios[0]
+    audio = max(audios, key=_audio_rank, default=None)
     return video, audio, audios
 
 
@@ -590,7 +618,9 @@ def parse_ffprobe(data: Any) -> dict[str, Any]:
     out["dynamic_range"] = dynamic_range
 
     out["audio_count"] = len(audios)
-    out["audio_tracks"] = [_audio_track_summary(s) for s in audios]
+    out["audio_tracks"] = [
+        {**_audio_track_summary(s), "selected_for_naming": s is audio_s} for s in audios
+    ]
     if audio_s is not None:
         out["audio_codec"] = _map_audio_codec(audio_s.get("codec_name"), audio_s)
         out["audio_channels"] = _normalize_audio_channel_tag(
