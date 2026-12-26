@@ -3868,6 +3868,9 @@ function selectBranch(selected, node, checked) {
 	if (!checked) for (let parent = node.parent; parent; parent = parent.parent) next.delete(parent.item.path);
 	return [...next];
 }
+function defaultSelection(job) {
+	return job.pending ? job.items.filter((row) => row.state === "failed") : job.items;
+}
 // src/components/HistoryWorkspace.vue
 var _hoisted_1$1 = { class: "jobs" };
 var _hoisted_2$1 = ["aria-pressed", "onClick"];
@@ -4045,12 +4048,6 @@ var HistoryWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			onlyExceptions.value = !onlyExceptions.value;
 			collapsed.value.clear();
 		}
-		function defaults(j) {
-			if (!j.pending) return j.items;
-			const failed = j.items.filter((r) => r.state === "failed");
-			const files = failed.filter((r) => !r.folder);
-			return files.length ? files : failed;
-		}
 		const opened = __mf_45(/* @__PURE__ */ new Set());
 		const roots = __mf_80(() => historyTree(tasks.value.find((j) => j.id === expanded.value)?.items || []));
 		const rows = __mf_80(() => {
@@ -4079,7 +4076,7 @@ var HistoryWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			onlyExceptions.value = false;
 			opened.value.clear();
 			expanded.value = expanded.value === job.id ? "" : job.id;
-			selected.value = defaults(job).map((r) => r.path);
+			selected.value = defaultSelection(job).map((r) => r.path);
 		}
 		let timer, version = 0;
 		async function refresh() {
@@ -4095,7 +4092,7 @@ var HistoryWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 				if (loading.value && expanded.value) {
 					const index = tasks.value.findIndex((j) => j.id === expanded.value);
 					if (index >= 0) {
-						selected.value = defaults(tasks.value[index]).map((r) => r.path);
+						selected.value = defaultSelection(tasks.value[index]).map((r) => r.path);
 						page.value = Math.floor(index / 20) + 1;
 					}
 				}
@@ -4246,10 +4243,10 @@ var HistoryWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 								key: 1,
 								class: "primary",
 								onClick: ($event) => restore(j.items.filter((r) => r.state === "failed"))
-							}, "重试恢复", 8, _hoisted_14)) : defaults(j).length ? (__mf_132(), __mf_83("button", {
+							}, "重试恢复", 8, _hoisted_14)) : __mf_55(defaultSelection)(j).length ? (__mf_132(), __mf_83("button", {
 								key: 2,
 								class: "primary",
-								onClick: ($event) => reopen(defaults(j), j)
+								onClick: ($event) => reopen(__mf_55(defaultSelection)(j), j)
 							}, "重新命名", 8, _hoisted_15)) : __mf_82("", true),
 							__mf_84("button", { onClick: ($event) => toggle(j) }, __mf_61(expanded.value === j.id ? "收起" : "详情"), 9, _hoisted_16)
 						]),
@@ -4382,7 +4379,7 @@ var HistoryWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			]);
 		};
 	}
-}, [["__scopeId", "data-v-6167e308"]]);
+}, [["__scopeId", "data-v-ea5d60bf"]]);
 // src/components/VideoNormalizerPanel.vue
 var _hoisted_1 = {
 	key: 0,

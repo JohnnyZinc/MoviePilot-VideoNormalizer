@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { historyTree, selectBranch } from '../src/historyTree.js'
+import { historyTree, selectBranch, defaultSelection } from '../src/historyTree.js'
 
 test('multiple seasons attach to actual directories even if files arrive first', () => {
   const items = [
@@ -20,4 +20,15 @@ test('multiple seasons attach to actual directories even if files arrive first',
   assert.deepEqual(selectBranch([],season,true),season.branch.map(r=>r.path))
   const all = selectBranch([],root,true)
   assert.deepEqual(selectBranch(all,season.children[0],false), ['/show/S2/10.mkv','/show/S10','/show/missing/1.mkv'])
+})
+
+test('retry includes failed ancestors alongside videos without selecting successful siblings', () => {
+  const file = {path:'/show/S01/A.mkv', state:'failed'}
+  const season = {path:'/show/S01', folder:true, state:'failed'}
+  const root = {path:'/show', folder:true, state:'failed'}
+  const done = {path:'/show/S01/B.mkv', state:'ok'}
+  const same = {path:'/show/S01/C.mkv', state:'same'}
+  assert.deepEqual(defaultSelection({pending:3, items:[file,done,season,same,root]}), [file,season,root])
+  assert.deepEqual(defaultSelection({pending:1, items:[done,root]}), [root])
+  assert.deepEqual(defaultSelection({pending:0, items:[done,same]}), [done,same])
 })

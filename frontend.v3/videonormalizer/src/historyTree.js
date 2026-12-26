@@ -45,3 +45,8 @@ export function selectBranch(selected, node, checked) {
   }
   return [...next]
 }
+
+// A deferred parent is a separate failed operation, even when its video failed too.
+export function defaultSelection(job) {
+  return job.pending ? job.items.filter(row => row.state === 'failed') : job.items
+}

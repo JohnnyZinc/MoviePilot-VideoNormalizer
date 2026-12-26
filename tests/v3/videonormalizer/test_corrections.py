@@ -1107,3 +1107,20 @@ def test_115_matroska_large_attachments(monkeypatch, size, signature, needed, ex
         with pytest.raises(mod.ProbeFailure):
             mod.sample_stream("https://example.invalid/video", size, ".mkv")
     assert calls == expected and not samples[0].exists()
+
+
+def test_native_failed_video_and_folder_retry_together(drive, monkeypatch):
+    import asyncio
+
+    async def check():
+        root = drive.add("/犯罪都市3", 10, True)
+        drive.add("/犯罪都市3/Movie.mkv", 11)
+        with monkeypatch.context() as patch:
+            patch.setattr(drive.mod.cloud_probe.cache, "read", lambda key: (None, "探测失败"))
+            failed = await drive.run(mode="direct", items=[root])
+        assert failed["pending"] == 2 and not drive.calls
+        retried = await drive.run(mode="direct", records=drive.records(failed))
+        assert retried["success"] == 2 and retried["pending"] == 0
+        assert [fid for fid, _ in drive.calls] == ["11", "10"]
+        assert plugin.task_mod.TaskQueue(drive.api).listing() == [retried]
+    asyncio.run(check())

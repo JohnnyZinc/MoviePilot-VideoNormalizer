@@ -2,7 +2,7 @@
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { cloudRecords } from '../cloud.js'
 import { compareRecords } from '../nameDiff.js'
-import { historyTree, selectBranch } from '../historyTree.js'
+import { historyTree, selectBranch, defaultSelection } from '../historyTree.js'
 import { createClient, errText } from '../api.js'
 
 const props = defineProps({ api:Object, pluginId:String, taskId:String })
@@ -50,12 +50,6 @@ function filterExceptions(job) {
   onlyExceptions.value = !onlyExceptions.value
   collapsed.value.clear()
 }
-function defaults(j) {
-  if (!j.pending) return j.items
-  const failed = j.items.filter(r=>r.state==='failed')
-  const files = failed.filter(r=>!r.folder)
-  return files.length ? files : failed
-}
 const opened = ref(new Set())
 const roots = computed(() => historyTree(tasks.value.find(j => j.id === expanded.value)?.items || []))
 const rows = computed(() => {
@@ -79,7 +73,7 @@ function toggle(job) {
   onlyExceptions.value = false
   opened.value.clear()
   expanded.value = expanded.value === job.id ? '' : job.id
-  selected.value = defaults(job).map(r=>r.path)
+  selected.value = defaultSelection(job).map(r=>r.path)
 }
 let timer, version=0
 async function refresh() {
@@ -95,7 +89,7 @@ async function refresh() {
     if (loading.value && expanded.value) {
       const index = tasks.value.findIndex(j=>j.id===expanded.value)
       if (index>=0) {
-        selected.value = defaults(tasks.value[index]).map(r=>r.path)
+        selected.value = defaultSelection(tasks.value[index]).map(r=>r.path)
         page.value = Math.floor(index/20)+1
       }
     }
@@ -181,7 +175,7 @@ function elapsed(j) {
           <button :disabled="busy" @click="control(j,'cancel')">取消</button>
         </div>
         <button class="primary" v-else-if="j.storage && j.mode==='restore' && j.pending" @click="restore(j.items.filter(r=>r.state==='failed'))">重试恢复</button>
-        <button class="primary" v-else-if="defaults(j).length" @click="reopen(defaults(j),j)">重新命名</button>
+        <button class="primary" v-else-if="defaultSelection(j).length" @click="reopen(defaultSelection(j),j)">重新命名</button>
         <button @click="toggle(j)">{{ expanded===j.id?'收起':'详情' }}</button>
       </div>
       <div class="stats">
