@@ -1071,3 +1071,39 @@ def test_native_invalid_time_is_not_a_valid_identity(invalid):
     spec = dict(storage="native", path="/A.mkv", fileid="1", size=123, mtime=invalid)
     with pytest.raises(ValueError):
         plugin.cloud_probe.identity(spec)
+
+
+@pytest.mark.parametrize("size,signature,needed,expected", [
+    (100, True, 4, [(0, 3)]),
+    (100, True, 13, [(0, 3), (4, 15)]),
+    (10, True, 9, [(0, 3), (4, 9)]),
+    (100, True, 20, [(0, 3), (4, 15)]),
+    (100, False, 9, [(0, 3)]),
+    (4, True, 8, [(0, 3)]),
+])
+def test_115_matroska_large_attachments(monkeypatch, size, signature, needed, expected):
+    mod = plugin.cloud_probe
+    monkeypatch.setattr(mod, "HEAD", 4)
+    monkeypatch.setattr(mod, "MATROSKA_LIMIT", 16)
+    data = (b"\x1a\x45\xdf\xa3" if signature else b"HTML") + bytes(range(size - 4))
+    calls, samples = [], []
+
+    def read(url, start, end, total):
+        assert total == size and 0 <= start <= end < size
+        calls.append((start, end))
+        return data[start:end+1]
+
+    def inspect(path):
+        samples.append(path)
+        buf = path.read_bytes()
+        assert buf == data[:len(buf)]
+        return {"ok": True} if len(buf) >= needed else None
+
+    monkeypatch.setattr(mod, "_read_range", read)
+    monkeypatch.setattr(mod, "_inspect", inspect)
+    if signature and needed <= min(16, size):
+        assert mod.sample_stream("https://example.invalid/video", size, ".mkv")["ok"]
+    else:
+        with pytest.raises(mod.ProbeFailure):
+            mod.sample_stream("https://example.invalid/video", size, ".mkv")
+    assert calls == expected and not samples[0].exists()

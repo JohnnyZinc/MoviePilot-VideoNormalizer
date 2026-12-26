@@ -12,6 +12,7 @@ from . import probe
 
 HEAD = 4 * 1024 * 1024
 TAIL = 8 * 1024 * 1024
+MATROSKA_LIMIT = 16 * 1024 * 1024
 TTL = 6 * 3600
 INTERVAL = 3
 FORMATS = {".mkv", ".webm", ".mp4", ".m4v", ".mov", ".avi", ".ts", ".m2ts", ".mts", ".flv"}
@@ -86,6 +87,8 @@ def _read_range(url, start, end, size):
 def _inspect(sample):
     data, error = probe._run_ffprobe(str(sample), 7, sample=True)
     if error:
+        if "超时" in error or "未找到 ffprobe" in error:
+            raise ProbeFailure(error)
         return None
     result = probe.parse_ffprobe(data)
     if result.get("ok") and result.get("video_format") and result.get("video_codec"):
@@ -99,8 +102,19 @@ def sample_stream(url, size, suffix):
     with TemporaryDirectory(prefix="vn115-") as tmp:
         sample = Path(tmp) / ("sample" + suffix)
         length = min(size, HEAD)
-        sample.write_bytes(_read_range(url, 0, length - 1, size))
+        head = _read_range(url, 0, length - 1, size)
+        sample.write_bytes(head)
         result = _inspect(sample)
+        # Matroska can put large font attachments before the first Cluster.
+        # Extend the contiguous sample once, without requesting the head again.
+        if (not result and suffix in (".mkv", ".webm") and head.startswith(b"\x1a\x45\xdf\xa3")
+                and length < min(size, MATROSKA_LIMIT)):
+            end = min(size, MATROSKA_LIMIT)
+            with sample.open("ab") as out:
+                out.write(_read_range(url, length, end - 1, size))
+            result = _inspect(sample)
+            if not result:
+                raise ProbeFailure(f"ffprobe 读取前 {end / 1024**2:g} MiB 仍未识别视频规格，可能是片头过大或封装异常")
         # Non-faststart MP4 often stores moov at EOF. Keep original offsets via a sparse file.
         if not result and suffix in (".mp4", ".mov", ".m4v") and size > length:
             offset = max(length, size - TAIL)
