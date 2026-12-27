@@ -1,6 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { cloudDirectory, cloudInput, cloudOptions, probeInput, cloudSelection, cloudRecords } from '../src/cloud.js'
+import { createClient } from '../src/api.js'
+
+test('expired selection replies signal a refresh without creating another task', async () => {
+  const client = createClient({ get: async()=>{}, post:async()=>({
+    success:false, code:'stale_selection', message:'请刷新目录'
+  }) }, 'VideoNormalizer')
+  await assert.rejects(client.post('cloud_task',{}), {code:'stale_selection',message:'请刷新目录'})
+})
 
 test('115 instances use MP IDs, preserving separate accounts and ignoring unrelated stores', async () => {
   const options = await cloudOptions({ get:async () => [

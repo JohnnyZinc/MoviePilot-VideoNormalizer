@@ -9,7 +9,9 @@
 export function unwrap(res) {
   if (res && typeof res === 'object' && Object.prototype.hasOwnProperty.call(res, 'success')) {
     if (res.success === false) {
-      throw new Error(res.message || '操作失败')
+      const error = new Error(res.message || '操作失败')
+      error.code = res.code
+      throw error
     }
     return res.data
   }

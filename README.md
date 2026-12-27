@@ -4,7 +4,13 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v2.0.0-beta.8 操作指南
+## v2.0.0-beta.9 操作指南
+
+### 115 目录已变化
+
+后台改名后再次选中列表里的旧名称时，插件会核对网盘项目 ID。旧路径已失效时不再创建命名任务，文件浏览会刷新。要重新命名，请选刷新后的项目。
+
+旧版任务中若出现「目录已变化」，请点「核对目录」。插件只读取网盘信息，在原任务和当前 115 目录 ID 对应时补回目录成功记录，不再次改名。无法确认时，可从「详情 → 打开所在目录」查看现状。确认不再需要处理时可点「忽略提醒」，该任务会标为已处理，保留记录，不计为改名成功。
 
 ### 失败重试
 
@@ -178,5 +184,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 后端单元测试与任务回归测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=2.0.0-beta.8）
+package.v3.json               # V3 插件市场索引（version=2.0.0-beta.9）
 ```

@@ -110,7 +110,8 @@ async function send(body) {
   busy.value = true
   error.value = message.value = ''
   try {
-    await client.post(body.storage ? 'cloud_task' : 'task',body)
+    const response = await client.post(body.storage ? 'cloud_task' : 'task',body)
+    if (response?.message) message.value = response.message
     if (body.mode) { page.value=1; filter.value='all'; search.value=''; expanded.value='' }
     if (body.action==='forget') message.value='已删除记录，磁盘文件未变动。'
     await refresh()
@@ -119,6 +120,7 @@ async function send(body) {
   finally { busy.value=false }
 }
 function control(j,action) {
+  if (action==='dismiss') return ask('忽略这次过期选择的提醒？记录会标为已处理，网盘文件和原任务不受影响。', () => send({action,id:j.id,storage:j.storage}))
   if (action==='cancel') return ask('取消剩余任务？已完成的项目将保持当前名称。', () => send({action,id:j.id,storage:j.storage}))
   send({action,id:j.id,storage:j.storage})
 }
@@ -168,17 +170,26 @@ function elapsed(j) {
             <small>{{ j.created.slice(0,16).replace('T',' ') }} · {{ j.storage ? '115 网盘' : '本地' }} · {{ j.total }} 项{{ elapsed(j) }}</small>
           </span>
         </button>
-        <span class="status" :class="{warning:j.pending || j.state==='interrupted', live:active(j)}">{{ labels[j.state] }}</span>
+        <span class="status" :class="{warning:j.pending || j.state==='interrupted', live:active(j)}">{{ j.stale_selection && j.pending ? '目录已变化' : labels[j.state] }}</span>
         <div v-if="active(j)" class="actions">
           <button :disabled="busy" v-if="['paused','interrupted'].includes(j.state)" @click="control(j,'resume')">继续</button>
           <button :disabled="busy" v-else @click="control(j,'pause')">暂停</button>
           <button :disabled="busy" @click="control(j,'cancel')">取消</button>
         </div>
+        <div v-else-if="j.stale_selection && j.pending" class="actions">
+          <button v-if="j.items.length===1 && j.items[0].folder" class="primary" :disabled="busy" @click="control(j,'reconcile')">核对目录</button>
+          <button :disabled="busy" @click="control(j,'dismiss')">忽略提醒</button>
+        </div>
         <button class="primary" v-else-if="j.storage && j.mode==='restore' && j.pending" @click="restore(j.items.filter(r=>r.state==='failed'))">重试恢复</button>
         <button class="primary" v-else-if="defaultSelection(j).length" @click="reopen(defaultSelection(j),j)">重新命名</button>
         <button @click="toggle(j)">{{ expanded===j.id?'收起':'详情' }}</button>
       </div>
-      <div class="stats">
+      <div v-if="j.stale_selection" class="stats">
+        <span v-if="!j.pending">已忽略过期选择，网盘未改动。</span>
+        <span v-else-if="j.items.length===1 && j.items[0].folder">旧目录已失效，本次未改名。核对 115 目录 ID 后可找回原任务记录。</span>
+        <span v-else>目录已变化，本批未改名。请刷新文件浏览后重新选择。</span>
+      </div>
+      <div v-else class="stats">
         <span v-if="active(j)">{{ j.mode==='direct' && j.prepared < j.total ? '已检查 '+j.prepared : '已处理 '+j.done }} / {{ j.total }}</span>
         <span>成功 {{ j.success }}</span>
         <span v-if="j.same">无需修改 {{ j.same }}</span>
@@ -189,7 +200,13 @@ function elapsed(j) {
       <progress v-if="active(j)" :value="j.mode==='direct' ? j.done+j.prepared : j.done" :max="j.mode==='direct' ? 2*j.total : j.total" />
       <small v-if="active(j) && j.current">{{ j.current }}</small>
       <p v-if="j.message" role="alert">{{ j.message }}</p>
-      <div v-if="expanded===j.id" class="details">
+      <div v-if="expanded===j.id && j.stale_selection" class="details">
+        <div class="tools" v-for="r in j.items" :key="r.fileid">
+          <span>{{ r.path }}</span>
+          <button @click="emit('reopen',{storage:j.storage,directory:directory(r.path)})">打开所在目录</button>
+        </div>
+      </div>
+      <div v-else-if="expanded===j.id" class="details">
         <p v-if="!j.items.length">正在准备任务…</p>
         <div v-else-if="!active(j)" class="tools">
           <label><input type="checkbox" :indeterminate="chosen(j).length>0 && chosen(j).length<scope(j).length"

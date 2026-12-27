@@ -1521,6 +1521,7 @@ async function submitDirect(paths) {
 async function sendDirect(endpoint, body) {
   const paths = body.items || body.paths
   if (submitting.value || !paths.length) return
+  const version = browseVersion
   submitting.value = true
   try {
     const result = await client.value.post(endpoint, body)
@@ -1528,6 +1529,13 @@ async function sendDirect(endpoint, body) {
     notify('success', (body.storage ? '已加入 115 命名队列 · ' : '已提交后台命名 · ') + result.total + ' 项，完成后将发送通知')
     emit('changed')
   } catch (e) {
+    if (body.storage && e?.code === 'stale_selection' && version === browseVersion && storage.value === body.storage) {
+      clearSelection()
+      const target = paths.some(r => r.path === currentPath.value) ? parentPath.value : currentPath.value
+      await loadDirectory(target || '/')
+      if (!browseError.value) notify('info', '所选项目已变化，已刷新列表。本次未提交，原任务记录不受影响。')
+      return
+    }
     notify('error', errText(e))
   } finally {
     submitting.value = false

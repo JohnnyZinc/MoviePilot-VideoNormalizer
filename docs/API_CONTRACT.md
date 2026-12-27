@@ -18,6 +18,13 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 ## 端点
 
+### 115 目录失效处理（v2.0.0-beta.9）
+
+- `POST /cloud_task` 提交的旧名称与同一网盘、同一 ID 的历史记录不符时，先查询所选路径。核对失败返回 `success: false` 和 `code: "stale_selection"`，不创建任务。
+- `GET /tasks` 对扫描时发现目录已变化的任务返回 `stale_selection: true`。这类记录不能用于重新命名或恢复原名。
+- `POST /cloud_task` 传入 `{storage, id, action: "reconcile"}`，仅核对单个失效目录。匹配唯一原任务且 115 ID 一致时，在一次数据库事务中恢复原任务明细并结束重复记录。核对失败保留待处理状态。
+- `POST /cloud_task` 传入 `{storage, id, action: "dismiss"}`，将失效提醒标为已处理，保留明细。两项操作都沿用 MP 浏览、重命名权限和路径范围检查，不写入网盘。
+
 ### GET `/config`
 
 返回 `{enabled: bool, start_path: str}`。不再返回 `allowed_roots`（旧配置里的该字段会被忽略）。

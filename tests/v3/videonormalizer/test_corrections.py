@@ -935,6 +935,196 @@ def test_native_rename_reprocess_restore(drive):
     asyncio.run(check())
 
 
+def test_native_duplicate_old_folder_does_not_replace_success(drive):
+    import asyncio
+
+    async def check():
+        old = drive.add("/Original", 1, True)
+        drive.add("/Original/A.mkv", 2)
+        first = await drive.run(mode="direct", items=[old])
+        assert first["success"] == 2
+        q = drive.api._queue()
+        result = await drive.api.api_cloud_task(
+            plugin.task_mod.Payload(storage="native", mode="direct", items=[old]),
+            types.SimpleNamespace(is_superuser=True))
+        await q.worker
+        pending = [i["error"] for j in q.listing() for i in j["items"] if i["state"] == "failed"]
+        assert not pending, pending
+        assert q.listing() == [first]
+        assert not result["success"] and "刷新" in result["message"] and result["code"] == "stale_selection"
+        assert len(drive.calls) == 2
+        restored = await drive.run(mode="restore", records=drive.records(first))
+        assert restored["success"] == 2 and "/Original/A.mkv" in drive.files
+    asyncio.run(check())
+
+
+async def _native_action(drive, **body):
+    return await drive.api.api_cloud_task(
+        plugin.task_mod.Payload(storage="native", **body), types.SimpleNamespace(is_superuser=True))
+
+
+async def _legacy_duplicate(drive):
+    # beta.8 compacted the original folder out of the successful task, but
+    # retained its totals and the video with both the old and new paths.
+    root = drive.add("/Original", 1, True)
+    drive.add("/Original/A.mkv", 2)
+    first = await drive.run(mode="direct", items=[root])
+    q = drive.api._queue()
+    previous = q.jobs[first["id"]]
+    previous["rows"] = [r for r in previous["rows"] if not r["folder"]]
+    q.save(previous)
+    row = dict(path=root["path"], origin=root["path"], fileid="1", folder=True,
+               state="failed", size=None, mtime=None, error="目录已发生变化，请刷新后重新提交")
+    failed = dict(id="duplicate", title="Original", storage="native", state="partial",
+                  mode="direct", created=first["created"], rows=[row])
+    q.save(failed)
+    drive.api._rename_queue = plugin.task_mod.TaskQueue(drive.api)
+    return first, failed
+
+
+def test_native_reconcile_legacy_duplicate_restores_original_task(drive):
+    import asyncio
+
+    async def check():
+        first, failed = await _legacy_duplicate(drive)
+        q = drive.api._queue()
+        assert q.listing()[0]["stale_selection"]
+        blocked = await _native_action(drive, mode="direct", records=drive.records(q.listing()[0]))
+        assert not blocked["success"] and "核对" in blocked["message"]
+        done = await _native_action(drive, action="reconcile", id=failed["id"])
+        assert done["success"], done
+        assert len(drive.calls) == 2 and drive.inputs == ["A.mkv"]
+        assert q.listing() == [first]
+        assert plugin.task_mod.TaskQueue(drive.api).listing() == [first]
+        assert not (await _native_action(drive, action="reconcile", id=failed["id"]))["success"]
+        restored = await drive.run(mode="restore", records=drive.records(first))
+        assert restored["success"] == 2 and "/Original/A.mkv" in drive.files
+    asyncio.run(check())
+
+
+def test_native_stale_scan_preserves_prior_record_and_rechecks_selection(drive):
+    import asyncio
+
+    async def check():
+        root = drive.add("/Original", 1, True)
+        drive.add("/Original/A.mkv", 2)
+        first = await drive.run(mode="direct", items=[root])
+        folder = first["items"][1]["path"]
+        # Files were moved between listing and the actual scan.
+        real = drive.files.pop(folder)
+        stale = await drive.run(mode="direct", items=[dict(root, path=folder)])
+        assert stale["stale_selection"] and stale["items"][0]["id"] is None
+        assert drive.api._queue().listing()[1] == first
+        again = await _native_action(drive, mode="direct", items=[dict(root, path=folder)])
+        assert not again["success"] and again["code"] == "stale_selection"
+        drive.files[folder] = real
+        assert (await _native_action(drive, action="reconcile", id=stale["id"]))["success"]
+        assert drive.api._queue().listing() == [first]
+        assert len(drive.calls) == 2
+    asyncio.run(check())
+
+
+def test_native_reconcile_rollback_on_sqlite_error(drive, monkeypatch):
+    import asyncio
+    import sqlite3
+
+    async def check():
+        first, failed = await _legacy_duplicate(drive)
+        q = drive.api._queue()
+        before = q.listing()
+        save = q._save_to
+
+        def fail(db, job):
+            if job["id"] == first["id"]:
+                raise sqlite3.OperationalError("write failure")
+            save(db, job)
+
+        monkeypatch.setattr(q, "_save_to", fail)
+        assert not (await _native_action(drive, action="reconcile", id=failed["id"]))["success"]
+        assert q.listing() == before == plugin.task_mod.TaskQueue(drive.api).listing()
+        assert len(drive.calls) == 2
+    asyncio.run(check())
+
+
+def test_native_reconcile_rechecks_after_lookup(drive, monkeypatch):
+    import asyncio
+
+    async def check():
+        _, failed = await _legacy_duplicate(drive)
+        lookup = drive.mod.lookup
+
+        async def dismiss_during_lookup(job, path):
+            assert (await _native_action(drive, action="dismiss", id=failed["id"]))["success"]
+            return await lookup(job, path)
+
+        monkeypatch.setattr(drive.mod, "lookup", dismiss_during_lookup)
+        assert not (await _native_action(drive, action="reconcile", id=failed["id"]))["success"]
+        current, prior = drive.api._queue().listing()
+        assert current["state"] == "resolved" and prior["success"] == 1
+        assert len(drive.calls) == 2
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("case", ["replaced", "missing", "other_store", "ambiguous", "busy", "offline"])
+def test_native_reconcile_cannot_guess_or_write(drive, case, monkeypatch):
+    import asyncio
+
+    async def check():
+        first, failed = await _legacy_duplicate(drive)
+        q = drive.api._queue()
+        folder = first["items"][1]["path"]
+        if case == "replaced":
+            drive.add(folder, 55, True)
+        elif case == "missing":
+            del drive.files[folder]
+        elif case == "other_store":
+            q.jobs[first["id"]]["storage"] = "another"
+        elif case == "ambiguous":
+            q.jobs["another"] = dict(q.jobs[first["id"]], id="another")
+        elif case == "busy":
+            q.jobs["busy"] = dict(q.jobs[first["id"]], id="busy", state="paused")
+        else:
+            monkeypatch.setattr(drive.mod.cloud_probe, "resolve_store", lambda store: False)
+        result = await _native_action(drive, action="reconcile", id=failed["id"])
+        assert not result["success"]
+        assert q.jobs[failed["id"]]["state"] == "partial"
+        assert len(drive.calls) == 2
+        assert not (await _native_action(drive, action="dismiss", id=first["id"]))["success"]
+    asyncio.run(check())
+
+
+def test_native_stale_scan_can_be_dismissed_without_rename(drive):
+    import asyncio
+
+    async def check():
+        old = drive.add("/Original", 1, True)
+        drive.add("/Original", 2, True)
+        failed = await drive.run(mode="direct", items=[old])
+        assert failed["stale_selection"] and failed["pending"] == 1
+        assert (await _native_action(drive, action="dismiss", id=failed["id"]))["success"]
+        current, = plugin.task_mod.TaskQueue(drive.api).listing()
+        assert current["pending"] == current["success"] == 0
+        assert current["state"] == "resolved" and not drive.calls
+        assert not (await _native_action(drive, mode="direct", records=drive.records(current)))["success"]
+    asyncio.run(check())
+
+
+def test_native_fresh_external_move_is_still_selectable(drive):
+    import asyncio
+
+    async def check():
+        old = drive.add("/A.mkv", 1)
+        first = await drive.run(mode="direct", items=[old])
+        assert not (await _native_action(drive, mode="direct", items=[old]))["success"]
+        assert drive.api._queue().listing() == [first]
+        del drive.files[first["items"][0]["path"]]
+        moved = drive.add("/other/B.mkv", 1)
+        second = await drive.run(mode="direct", items=[moved])
+        assert second["success"] == 1 and len(drive.calls) == 2
+        assert second["items"][0]["original"] == "A.mkv"
+    asyncio.run(check())
+
+
 def test_native_folder_and_season_paths(drive):
     import asyncio
 

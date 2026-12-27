@@ -782,7 +782,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "2.0.0-beta.8"
+    plugin_version = "2.0.0-beta.9"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1012,9 +1012,16 @@ class VideoNormalizer(_PluginBase):
                     return _fail("网盘任务不存在")
                 if job.get("admin") and not user.is_superuser:
                     return _fail("需要原任务的管理权限")
+                if body["action"] in ("reconcile", "dismiss"):
+                    return _ok(await cloud_tasks.review_stale(
+                        queue, job, bool(user.is_superuser), body["action"]))
                 queue.control(job["id"], body["action"])
                 return _ok()
-            return _ok(cloud_tasks.submit(queue, body, bool(user.is_superuser)))
+            return _ok(await cloud_tasks.submit_checked(queue, body, bool(user.is_superuser)))
+        except cloud_tasks.CheckSelection as exc:
+            return {**_fail(str(exc)), "code": "stale_selection"}
+        except cloud_tasks.Uncertain:
+            return _fail("115 暂时无法核对路径，未修改记录或提交任务，请稍后再试")
         except ValueError as exc:
             return _fail(str(exc) or "请刷新网盘目录后重新选择")
         except Exception:

@@ -12,6 +12,19 @@ from . import cloud_probe, naming, tasks
 
 WRITE_INTERVAL = 5.0
 SCAN_INTERVAL = 0.5
+DIRECTORY_CHANGED = "目录已发生变化，请刷新后重新提交"
+
+
+class CheckSelection(ValueError):
+    """Browser selection differs from our last snapshot of the same native ID."""
+
+    def __init__(self, rows):
+        super().__init__("网盘列表中的名称或文件信息已过期，本次未提交。请刷新目录后重新选择。")
+        self.rows = rows
+
+
+class DirectoryChanged(ValueError):
+    """A scan stopped before any writes because the selected folder is stale."""
 
 
 class Uncertain(Exception):
@@ -58,7 +71,10 @@ def existing(queue, store):
     for job in queue.jobs.values():
         if job.get("storage") == store and job["state"] not in tasks.ACTIVE:
             for row in job["rows"]:
-                if row["state"] != "cancelled":
+                if job.get("stale_selection"):
+                    # Unverified snapshots never supersede a confirmed path.
+                    result.setdefault(row["fileid"], (job["id"], row))
+                elif row["state"] != "cancelled":
                     result[row["fileid"]] = (job["id"], row)
     return result
 
@@ -77,7 +93,7 @@ def check_conflicts(queue, store, rows):
                 raise ValueError("已有任务包含相同网盘项目或上、下级目录，请勿重复提交")
 
 
-def submit(queue, body, admin):
+def submit(queue, body, admin, *, checked=()):
     from . import DIRECTORY_MAX_FILES, _now_iso
     store = body.get("storage")
     mode = body.get("mode")
@@ -90,11 +106,16 @@ def submit(queue, body, admin):
     if not isinstance(specs, list) or not 1 <= len(specs) <= 2 * DIRECTORY_MAX_FILES:
         raise ValueError("请选择有效的网盘项目")
     known = existing(queue, store)
+    stale_ids = {r["fileid"] for j in queue.jobs.values()
+                 if j.get("storage") == store and j.get("stale_selection") for r in j["rows"]}
     rows = []
+    changed = []
     exact = False
     for spec in specs:
         operation, old = known.get(spec["fileid"], (None, None))
         if records is not None:
+            if queue.jobs.get(spec.get("operation_id"), {}).get("stale_selection"):
+                raise ValueError("旧目录已失效，请核对目录或从文件浏览重新选择")
             if not old or operation != spec["operation_id"]:
                 raise ValueError("网盘记录已更新，请刷新后重试")
             spec = old
@@ -106,6 +127,10 @@ def submit(queue, body, admin):
         if records is not None and (not row["folder"] or old.get("folder_only")):
             exact = True
         check_scope(store, row["path"], admin)
+        if records is None and old and (operation, row["fileid"]) not in checked:
+            if (row["fileid"] in stale_ids or
+                    any(row[k] != old.get(k) for k in ("path", "folder", "mtime", "size"))):
+                changed.append((operation, row))
         if mode == "restore":
             row["target"] = row["initial"]
         rows.append(row)
@@ -114,6 +139,8 @@ def submit(queue, body, admin):
     if sum(not r["folder"] for r in rows) > DIRECTORY_MAX_FILES:
         raise ValueError("单次最多处理 500 个视频")
     check_conflicts(queue, store, rows)
+    if changed:
+        raise CheckSelection(changed)
     job = dict(id=uuid.uuid4().hex, created=_now_iso(), title=P(rows[0]["path"]).name,
                storage=store, admin=admin, mode=mode, settings=tasks.options(body),
                scan=mode == "direct" and any(r["folder"] for r in rows),
@@ -124,6 +151,23 @@ def submit(queue, body, admin):
     queue.jobs[job["id"]] = job
     queue.start()
     return dict(id=job["id"], total=len(rows))
+
+
+async def submit_checked(queue, body, admin):
+    try:
+        return submit(queue, body, admin)
+    except CheckSelection as exc:
+        # A real move outside MP is valid if the newly selected path still
+        # identifies that object. Never silently retarget a stale click.
+        checked = set()
+        for operation, row in exc.rows:
+            path = P(row["path"])
+            current = await lookup(dict(storage=body["storage"], admin=admin), path)
+            if not matches(current, row, path, True):
+                raise
+            checked.add((operation, row["fileid"]))
+        # Another task may have completed while the provider was queried.
+        return submit(queue, body, admin, checked=checked)
 
 
 def order(rows):
@@ -161,6 +205,97 @@ def matches(item, row, path, stamp=False):
                  (not stamp or item.modify_time == row["mtime"]))))
 
 
+def legacy_stale(job):
+    """beta.8 and earlier stored only this scan error, without a reason code."""
+    return (job["mode"] == "direct" and job["state"] == "partial"
+            and any(r["folder"] for r in job["rows"])
+            and all(r["state"] == "failed" and r.get("error") == DIRECTORY_CHANGED
+                    for r in job["rows"]))
+
+
+def previous_folder(queue, job, row):
+    """Find one prior result. Paths are hints only, never proof of identity."""
+    origin = P(row["origin"])
+    candidates = []
+    newer = False
+    for prior in queue.jobs.values():
+        if prior is job:
+            newer = True
+            continue
+        if (prior.get("storage") != job["storage"] or prior["mode"] != "direct"
+                or prior["state"] != "completed"):
+            continue
+        rows = prior["rows"]
+        recorded = next((r for r in rows if r["fileid"] == row["fileid"] and r["folder"]), None)
+        if recorded:
+            if newer:
+                raise ValueError("目录已有更新的记录，请刷新")
+            candidates.append((prior, P(recorded["path"]), False))
+            continue
+        # A stale resubmission used to remove the success row. Only repair
+        # an exact one-row deficit supported by the surviving video paths.
+        stats = prior.get("stats", {})
+        if (stats.get("total") != len(rows) + 1 or
+                stats.get("success") != tasks.counts(prior)["success"] + 1):
+            continue
+        parents = {P(r["path"]).parent for r in rows if not r["folder"]
+                   and r["state"] in ("ok", "same") and P(r["origin"]).parent == origin}
+        if len(parents) == 1:
+            path = parents.pop()
+            if path != origin and path.parent == origin.parent:
+                if newer:
+                    raise ValueError("目录已有更新的记录，请刷新")
+                candidates.append((prior, path, True))
+    if len(candidates) != 1:
+        raise ValueError("无法唯一确认原任务，请在文件浏览刷新目录。若已自行处理，可忽略此提醒。")
+    return candidates[0]
+
+
+async def review_stale(queue, job, admin, action):
+    """Only repair local task records. Never probe, enqueue or rename in 115."""
+    store = job["storage"]
+    if (not job.get("stale_selection") or job["state"] != "partial" or not job["rows"]
+            or any(r["state"] != "failed" for r in job["rows"])):
+        raise ValueError("记录已更新或不属于失效目录，请刷新")
+    for row in job["rows"]:
+        check_scope(store, row["path"], admin)
+    if action == "dismiss":
+        rows = [dict(r, state="ignored") for r in job["rows"]]
+        queue.replace_finished(dict(job, rows=rows, state="resolved", message=""))
+        return {"message": "已忽略此提醒，网盘未改动。"}
+    if len(job["rows"]) != 1 or not job["rows"][0]["folder"]:
+        raise ValueError("请从文件浏览刷新后重新选择这些项目")
+    row = job["rows"][0]
+    if not cloud_probe.resolve_store(store):
+        raise ValueError("原生 115 存储不可用，请检查 MP 授权")
+
+    def check_idle():
+        if any(j.get("storage") == store and j["state"] in tasks.ACTIVE for j in queue.jobs.values()):
+            raise ValueError("请等同一网盘的任务结束后再核对")
+
+    check_idle()
+    prior, path, missing = previous_folder(queue, job, row)
+    check_scope(store, row["origin"], admin)
+    for item in prior["rows"]:
+        check_scope(store, item["path"], admin)
+    item = await lookup(dict(storage=store, admin=admin), path)
+    if not matches(item, row, path) or P(str(item.path)) != path:
+        raise ValueError("当前目录与记录中的 115 ID 不符，未变更记录。请刷新目录核实，或忽略此提醒。")
+    check_idle()
+    if (queue.jobs.get(job["id"]) is not job or job["state"] != "partial" or row not in job["rows"]
+            or queue.jobs.get(prior["id"]) is not prior
+            or previous_folder(queue, job, row) != (prior, path, missing)):
+        raise ValueError("核对期间记录已更新，请刷新")
+    updates = [dict(job, rows=[], state="resolved")]
+    if missing:
+        recovered = dict(row, path=str(path), state="ok")
+        recovered.pop("error", None)
+        recovered.pop("folder_only", None)
+        updates.append(dict(prior, rows=[*prior["rows"], recovered]))
+    queue.replace_finished(*updates)
+    return {"message": "115 目录 ID 已核实，已保留原任务的成功记录，网盘未改动。"}
+
+
 async def scan(queue, job):
     """Discover the full selection before allowing any write."""
     from . import DIRECTORY_MAX_FILES, _is_media_path
@@ -181,7 +316,7 @@ async def scan(queue, job):
         job["current"] = "扫描 " + path.name
         folder = await lookup(job, path)
         if not matches(folder, entries[path], path):
-            raise ValueError("目录已发生变化，请刷新后重新提交")
+            raise DirectoryChanged(DIRECTORY_CHANGED)
         children = await call(native().list_files, fileitem=folder, recursion=False)
         if children is None:
             raise Uncertain("无法确认目录内容，请稍后继续")
@@ -339,6 +474,8 @@ async def execute(queue, job):
         try:
             await scan(queue, job)
         except ValueError as exc:
+            if isinstance(exc, DirectoryChanged):
+                job["stale_selection"] = True
             for row in job["rows"]:
                 row.update(state="failed", error=str(exc) or "网盘目录信息不完整")
             if job["state"] == "running":
@@ -387,6 +524,11 @@ async def execute(queue, job):
 
 def compact(queue, job):
     """Keep one current record per storage and stable ID, including failed retries."""
+    if job.get("stale_selection"):
+        # A failed lookup is not evidence that the old path is current.
+        job.pop("admin", None)
+        job.pop("scan", None)
+        return []
     handled = [r for r in job["rows"] if r["state"] != "cancelled"]
     ids = {r["fileid"] for r in handled}
     moves = [(P(r["path"]), P(r["path"]).with_name(r["target"])) for r in handled
@@ -423,9 +565,11 @@ def compact(queue, job):
 def public_rows(job, seen):
     for row in job["rows"]:
         key = (job["storage"], row["fileid"])
-        if key in seen or row["state"] == "cancelled":
+        stale = job.get("stale_selection")
+        if (not stale and key in seen) or row["state"] == "cancelled":
             continue
-        seen.add(key)
+        if not stale:
+            seen.add(key)
         path = P(row["path"])
         if job["state"] in tasks.ACTIVE:
             if row["state"] == "ok":
@@ -440,5 +584,5 @@ def public_rows(job, seen):
                    folder_only=row.get("folder_only", False),
                    fileid=row["fileid"], size=row["size"], modified=row["mtime"],
                    is_media=not row["folder"], state=row["state"], error=row.get("error"),
-                   exception=row.get("exception"), id=row["fileid"] if original != path.name else None,
+                   exception=row.get("exception"), id=row["fileid"] if not stale and original != path.name else None,
                    operation_id=job["id"])

@@ -220,6 +220,10 @@ class TaskQueue:
                 self.jobs[key]["rows"].append(json.loads(body))
         for job in self.jobs.values():
             if job["state"] not in ACTIVE:
+                if job.get("storage") and job["state"] == "partial":
+                    from . import cloud_tasks
+                    if cloud_tasks.legacy_stale(job):
+                        job["stale_selection"] = True
                 continue
             if job["mode"] == "direct" and "exact" not in job:
                 self._upgrade_selection(job)
@@ -254,6 +258,14 @@ class TaskQueue:
         # serialized preview plans on every progress update.
         with closing(sqlite3.connect(self.path)) as db, db:
             self._save_to(db, job, step)
+
+    def replace_finished(self, *jobs):
+        """Publish reconciled history only after the entire transaction commits."""
+        with closing(sqlite3.connect(self.path)) as db, db:
+            for job in jobs:
+                self._save_to(db, job)
+        for job in jobs:
+            self.jobs[job["id"]] = job
 
     @staticmethod
     def _save_to(db, job, step=None):
@@ -660,7 +672,9 @@ class TaskQueue:
             record = records.get(row.get("record_id"), {})
             name = Path(row.get("path") or record.get("new_path") or "文件").name
             text.append(f'{name}：{row["error"]}')
-        if errors:
+        if job.get("stale_selection"):
+            text.append("目录选择已失效，本次未写入。请在任务记录核对目录，或刷新文件浏览后重新选择。")
+        elif errors:
             text.append("在「视频规范命名 → 任务记录」中选择重新命名。")
         from app.schemas import types
         kwargs = {}

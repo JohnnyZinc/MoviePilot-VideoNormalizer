@@ -41,3 +41,10 @@ test('a deferred folder retry differs from a failed initial directory scan', () 
   assert.equal(retryFoldersOnly([deferred, {folder:false, state:'failed'}]), false)
   assert.equal(retryFoldersOnly([]), false)
 })
+
+test('expired cloud selections never offer rename, even after dismissal', () => {
+  const items = [{folder:true, state:'failed', path:'/Original'}]
+  assert.deepEqual(defaultSelection({stale_selection:true, pending:1, items}), [])
+  assert.deepEqual(defaultSelection({stale_selection:true, pending:0, items}), [])
+  assert.deepEqual(defaultSelection({pending:1, items}), items)
+})
