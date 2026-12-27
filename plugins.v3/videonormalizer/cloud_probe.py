@@ -20,6 +20,7 @@ MATROSKA_LIMIT = 16 * 1024 * 1024
 TTL = 6 * 3600
 INTERVAL = 3
 LOCK_TIMEOUT = 4
+AUTH_REQUIRED = "MP 未取得该 115 网盘的有效授权。请在「设定 → 储存 & 整理 → 存储」检查原网盘，必要时重新扫码授权"
 FORMATS = {".mkv", ".webm", ".mp4", ".m4v", ".mov", ".avi", ".ts", ".m2ts", ".mts", ".flv"}
 
 
@@ -55,6 +56,22 @@ def http_retry(response):
     return "network", max(0, delay)
 
 
+def _causes(exc):
+    # MP wraps provider errors in StorageQueryError. An incidental __context__
+    # or a provider message can be unrelated to the failure being reported.
+    for _ in range(5):
+        if exc is None:
+            return
+        yield exc
+        exc = exc.__cause__
+
+
+def needs_authorization(exc):
+    # Match only MP's native provider, without importing or initializing it.
+    return any(type(e).__module__ == "app.modules.filemanager.storages.u115"
+               and type(e).__name__ == "NoCheckInException" for e in _causes(exc))
+
+
 def network_retry(exc):
     """Classify without retaining exception text, headers, or a signed URL."""
     temporary = (TimeoutError, ConnectionError)
@@ -67,17 +84,14 @@ def network_retry(exc):
     else:
         permanent += (req.SSLError, req.ProxyError)
         temporary += (req.Timeout, req.ConnectionError, req.ChunkedEncodingError, raw.TimeoutError, raw.ProtocolError)
-    # MP's strict lookup can raise StorageQueryError from the provider exception.
-    # Only follow explicit causes. Do not guess from error text or incidental context.
-    for _ in range(5):
-        if exc is None or isinstance(exc, permanent):
+    for cause in _causes(exc):
+        if isinstance(cause, permanent):
             break
-        response = getattr(exc, "response", None)
+        response = getattr(cause, "response", None)
         if response is not None:
             return http_retry(response)
-        if isinstance(exc, temporary):
+        if isinstance(cause, temporary):
             return "network", 0
-        exc = exc.__cause__
     return None, 0
 
 
@@ -287,6 +301,7 @@ class ProbeCache:
         self.next_start = 0
         self.cooldown = 0
         self.retry = None
+        self.auth_pauses = {}
 
     def remember(self, identity, result, ttl=TTL):
         self.results[identity] = monotonic() + ttl, deepcopy(result)
@@ -329,6 +344,10 @@ class ProbeCache:
                     result, remaining = saved
                     self.remember(memory_key, result, min(TTL, remaining))
                     return result, "缓存"
+            # A multi-file preview must not issue one failed login per item.
+            # A worker already stops this storage until the user resumes it.
+            if not background and self.auth_pauses.get(store, 0) > now:
+                return None, AUTH_REQUIRED
             if self.cooldown > now:
                 status = f"探测已暂停，约 {int(self.cooldown-now)+1} 秒后可再试"
                 if background and self.retry:
@@ -347,10 +366,16 @@ class ProbeCache:
                 return self.unavailable(str(exc), background)
             except Exception as exc:
                 # Network exceptions can include signed URLs.
+                if needs_authorization(exc):
+                    self.auth_pauses[store] = monotonic() + 60
+                    if background:
+                        raise ProbeFailure(AUTH_REQUIRED) from None
+                    return None, AUTH_REQUIRED
                 self.retry, delay = network_retry(exc)
                 delay = max(60, delay)
                 self.cooldown = monotonic() + delay
                 return self.unavailable(f"远程探测暂时不可用，已暂停 {delay:.0f} 秒", background)
+            self.auth_pauses.pop(store, None)
             self.remember(memory_key, result)
             probe_cache.save(database, fingerprint, result)
             return result, "实测"

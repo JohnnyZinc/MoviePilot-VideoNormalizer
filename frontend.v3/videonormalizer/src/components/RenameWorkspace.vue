@@ -1,5 +1,5 @@
 <script setup>
-import { cloudOptions, cloudDirectory, cloudInput, probeInput, cloudSelection } from '../cloud.js'
+import { cloudOptions, cloudDirectory, cloudInput, probeInput, cloudSelection, cloudAuthNotice } from '../cloud.js'
 import { compareEpisodes } from '../nameDiff.js'
 import NamingDialog from './NamingDialog.vue'
 import PreviewHeading from './PreviewHeading.vue'
@@ -1456,6 +1456,7 @@ const probeCloud = ref(true)
 const forceProbe = ref(false)
 const cloudProgress = reactive({ done:0, total:0, stop:false })
 const measured = item => !!item.probe?.ok && !item.probe._from_filename
+const authNotice = computed(() => cloudPreview.value && cloudAuthNotice(mediaItems.value))
 const cloudSummary = computed(() => {
   const items = mediaItems.value
   const cached = items.filter(item => item.cloud_status === '缓存').length
@@ -1757,7 +1758,12 @@ onBeforeUnmount(() => {
             <template v-else>
               <div v-if="!entries.length" class="vn-fm-empty">
                 <v-icon icon="mdi-folder-open-outline" size="40" />
-                <p>此目录为空</p>
+                <p v-if="browseError">未能读取此目录</p>
+                <template v-else-if="cloud && currentPath === '/'">
+                  <p>MP 未返回文件或目录</p>
+                  <p>如果网盘里有文件，请在「设定 → 储存 & 整理 → 存储」检查该 115 网盘的授权。</p>
+                </template>
+                <p v-else>此目录为空</p>
               </div>
               <div v-else-if="!displayedEntries.length" class="vn-fm-empty">
                 <v-icon icon="mdi-folder-open-outline" size="40" />
@@ -1845,6 +1851,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div v-if="preview.state === 'error' && !previewError" class="vn-error">{{ preview.error || '预览任务失败' }}</div>
+            <p v-if="authNotice" class="vn-banner vn-banner-warning" role="alert">{{ authNotice }}</p>
 
             <PreviewHeading v-if="!isJobRunning && mediaItems.length" :items="mediaItems" :fallback="primaryPreviewRecognition">
               <button v-if="showBatchPanel" type="button" class="vn-btn vn-btn-sm" :aria-expanded="batchOpen" @click="batchOpen = !batchOpen">{{ batchOpen ? '收起编辑' : mediaItems.length > 1 ? '整批指定剧集 / TMDB' : '指定剧集 / TMDB' }}</button>

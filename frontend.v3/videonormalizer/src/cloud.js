@@ -29,6 +29,12 @@ export function cloudInput(path) {
   return { name, parents:parts.slice(-2) }
 }
 
+export function cloudAuthNotice(items) {
+  const affected = items.filter(item => item.cloud_error === 'auth_required')
+  if (!affected.length) return ''
+  return `${affected[0].cloud_status}。本批有 ${affected.length} 个视频仅按文件名推断。首次授权失败后，该网盘的预览实测暂停 60 秒。`
+}
+
 export function probeInput(storage, entry, force = false) {
   if (!storage || !entry?.is_media || !entry.fileid || !entry.modified || !entry.size) return null
   const input = { storage, path:entry.path, fileid:entry.fileid, size:entry.size, mtime:entry.modified }

@@ -1,7 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cloudDirectory, cloudInput, cloudOptions, probeInput, cloudSelection, cloudRecords } from '../src/cloud.js'
+import { cloudAuthNotice, cloudDirectory, cloudInput, cloudOptions, probeInput, cloudSelection, cloudRecords } from '../src/cloud.js'
 import { createClient, submissionNotice } from '../src/api.js'
+
+test('only an explicit native authorization failure shows the batch notice', () => {
+  const other = [{cloud_status:'实测'}, {cloud_status:'缓存'}, {cloud_status:'文件名含扫码授权'}, {}]
+  assert.equal(cloudAuthNotice(other), '')
+  const blocked = {cloud_error:'auth_required', cloud_status:'请检查原网盘授权'}
+  const notice = cloudAuthNotice([...other, blocked, blocked])
+  assert.match(notice, /请检查原网盘授权.*2 个视频.*仅按文件名推断.*60 秒/)
+  assert.doesNotMatch(notice, /文件名含|已改名|自动重试/)
+})
 
 test('duplicate submissions report only newly queued items and never promise a second notification', () => {
   const duplicate = submissionNotice({id:null, total:0, skipped:2}, true)

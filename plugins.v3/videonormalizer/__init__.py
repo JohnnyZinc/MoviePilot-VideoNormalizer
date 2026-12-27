@@ -783,7 +783,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "2.0.0-beta.13"
+    plugin_version = "2.0.0-beta.14"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1018,6 +1018,8 @@ class VideoNormalizer(_PluginBase):
             return _ok(await cloud_tasks.submit_checked(queue, body, bool(user.is_superuser)))
         except cloud_tasks.CheckSelection as exc:
             return {**_fail(str(exc)), "code": "stale_selection"}
+        except cloud_tasks.AuthorizationRequired:
+            return _fail(cloud_probe.AUTH_REQUIRED + "。未修改记录或提交任务")
         except cloud_tasks.Uncertain:
             return _fail("115 暂时无法核对路径，未修改记录或提交任务，请稍后再试")
         except ValueError as exc:
@@ -1648,6 +1650,8 @@ class VideoNormalizer(_PluginBase):
                                        names_only=True, remote_probe=result)
         item["cloud_status"] = status
         if not result:
+            if status == cloud_probe.AUTH_REQUIRED:
+                item["cloud_error"] = "auth_required"
             item["warnings"].insert(0, status + "，仅按文件名推断")
         return _ok(item)
 

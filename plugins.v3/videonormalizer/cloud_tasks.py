@@ -39,6 +39,10 @@ class Uncertain(Exception):
         self.delay = delay
 
 
+class AuthorizationRequired(Uncertain):
+    """A native login check failed before a storage operation could proceed."""
+
+
 class ControlChanged(Exception):
     """Stop a read-only stage after a pause or cancellation."""
 
@@ -253,6 +257,8 @@ async def call(fn, **kwargs):
         return await asyncio.to_thread(fn, **kwargs)
     except Exception as exc:
         # Never persist provider errors containing tokens or signed URLs.
+        if cloud_probe.needs_authorization(exc):
+            raise AuthorizationRequired(cloud_probe.AUTH_REQUIRED) from None
         hint = cloud_probe.network_retry(exc)
         raise Uncertain("115 请求异常，已停止后续操作。请检查授权或稍后继续", *hint) from None
 

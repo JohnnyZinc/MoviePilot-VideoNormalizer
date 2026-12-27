@@ -4,7 +4,7 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v2.0.0-beta.13 操作指南
+## v2.0.0-beta.14 操作指南
 
 ### 任务记录
 
@@ -63,6 +63,8 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 旧任务若提示「读取前 16 MiB 仍未识别视频规格」，可在「任务记录 → 详情」展开目录，点击失败视频旁的「预览」核对实测结果。预览不会改名或清除待处理记录。确认后从该任务点「重新命名」，保留默认勾选的失败项即可。因视频失败而暂缓改名的父目录也会一起重试。
 
 每个插件进程串行探测，未命中缓存的文件至少间隔 3 秒启动。手动预览占用探测时，后台任务会等待，不消耗重试次数。临时网络错误通常暂停探测 60 秒，HTTP 429 至少等待 5 分钟，网盘要求更长时以其要求为准。分段读取收到 401 或 403 会暂停探测 5 分钟，请检查授权。限流能减少请求，无法保证不触发平台风控。
+
+如果显示「已配置」却看不到文件，可以先在 MP「文件管理」中刷新同一个原生 115 实例。若 MP 明确提示无法取得有效授权，请到「设定 → 储存 & 整理 → 存储」检查原网盘，必要时在原实例上重新扫码。插件会对受影响网盘的新预览探测暂停 60 秒，仍可使用已有实测缓存。已中断的后台任务可在授权恢复后点「继续」，插件会先核对尚未确认的改名结果。
 
 115 预览和后台命名共用实测规格。内存最多保留 512 项、6 小时，插件数据目录中的 `115-probes.sqlite3` 最多保留 10,000 项、30 天。按 MP 存储实例、文件 ID、大小和修改时间匹配，受限账号还须匹配访问路径。缓存不保存路径原文、下载链接、授权信息或视频分段。缓存不可用时照常探测。
 
@@ -217,5 +219,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 后端单元测试与任务回归测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=2.0.0-beta.13）
+package.v3.json               # V3 插件市场索引（version=2.0.0-beta.14）
 ```
