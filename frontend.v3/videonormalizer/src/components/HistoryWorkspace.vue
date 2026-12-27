@@ -4,6 +4,7 @@ import { cloudRecords } from '../cloud.js'
 import { active, createTaskFeed } from '../taskFeed.js'
 import { historyTree, selectBranch, defaultSelection } from '../historyTree.js'
 import { createClient, errText } from '../api.js'
+import TaskProgress from './TaskProgress.vue'
 
 const props = defineProps({ api:Object, pluginId:String, taskId:String })
 const emit = defineEmits(['reopen','changed','inspect'])
@@ -251,16 +252,18 @@ function elapsed(j) {
         <span v-else-if="j.can_reconcile">旧目录已失效，本次未改名。核对 115 目录 ID 后可找回原任务记录。</span>
         <span v-else>目录已变化，本批未改名。请刷新文件浏览后重新选择。</span>
       </div>
-      <div v-else class="stats">
-        <span v-if="active(j)">{{ j.mode==='direct' && j.prepared < j.total ? '已检查 '+j.prepared : '已处理 '+j.done }} / {{ j.total }}</span>
-        <span>成功 {{ j.success }}</span>
+      <div v-else-if="!active(j) || j.done || j.progress?.probed" class="stats">
+        <template v-if="j.mode==='direct' && j.progress?.files && j.progress.stage!=='scan'">
+          <span>规格确认 {{ j.progress.probed }} / {{ j.progress.files }}<template v-if="j.progress.cached">（缓存 {{ j.progress.cached }}）</template></span>
+          <span>识别通过 {{ j.progress.recognized }} / {{ j.progress.files }}</span>
+        </template>
+        <span v-if="!active(j) || j.done">成功 {{ j.success }}</span>
         <span v-if="j.same">无需修改 {{ j.same }}</span>
         <span v-if="j.failed" :class="{warning:j.pending}">失败 {{ j.failed }} · 待处理 {{ j.pending }}</span>
         <button v-if="j.exceptions && !active(j)" class="exceptions" :aria-pressed="expanded===j.id && onlyExceptions"
           @click="filterExceptions(j)">{{ expanded===j.id && onlyExceptions ? '显示全部' : '只看例外' }} · {{ j.exceptions }}</button>
       </div>
-      <progress v-if="active(j)" :value="j.mode==='direct' ? j.done+j.prepared : j.done" :max="j.mode==='direct' ? 2*j.total : j.total" />
-      <small v-if="active(j) && j.current">{{ j.current }}</small>
+      <TaskProgress v-if="active(j) && (j.state!=='queued' || j.done || j.prepared)" :job="j" />
       <p v-if="j.message" role="alert">{{ j.message }}</p>
       <div v-if="expanded===j.id && !j.items" class="details tools">
         <template v-if="detailError"><span role="alert">{{ detailError }}</span><button @click="feed.open(j.id)">重试</button></template>
@@ -346,7 +349,7 @@ button:disabled { opacity:.42; cursor:default }
 button[aria-pressed=true],button.primary { color:rgb(var(--v-theme-primary,105,65,210)); background:var(--vn-accent-soft); font-weight:600 }
 nav button,.heading,.link,.menu button { border:none }
 input[type=search] { width:min(255px,74%); font-size:13px }
-input[type=checkbox],progress { accent-color:var(--vn-accent) }
+input[type=checkbox] { accent-color:var(--vn-accent) }
 article { padding:16px 18px; border:1px solid var(--vn-line); border-radius:12px; margin-bottom:10px; background:rgb(var(--v-theme-surface,255,255,255)) }
 .heading { flex:1; display:flex; align-items:center; gap:12px; text-align:left; padding:0; font-size:16px }
 .heading:hover { background:transparent; color:rgb(var(--v-theme-primary,105,65,210)) }
@@ -362,7 +365,6 @@ button.exceptions[aria-pressed=true],button.exceptions:hover { background:#ffc45
 .status.live { background:var(--vn-accent-soft) }
 .warning,[role=alert] { color:rgb(var(--v-theme-warning,164,88,0)); opacity:1 }
 .status.warning { background:rgba(216,144,33,.12) }
-progress { width:100%; height:7px; margin:12px 0 4px }
 .tools,.row { margin-top:12px; border-top:1px solid var(--vn-line); padding-top:12px }
 .tools { font-size:13px }
 .row { flex-wrap:nowrap; gap:8px; margin:0; padding:7px 0 7px calc(var(--level) * 22px) }

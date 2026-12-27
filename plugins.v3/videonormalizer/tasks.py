@@ -11,6 +11,8 @@ from collections import Counter
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 
+from .task_progress import TaskProgress
+
 log = logging.getLogger(__name__)
 ACTIVE = {"queued", "running", "paused", "interrupted"}
 DONE = {"ok", "failed", "same", "cancelled"}
@@ -240,6 +242,8 @@ class TaskQueue:
     def __init__(self, plugin):
         self.plugin = plugin
         self.worker = None
+        self.progress = TaskProgress()
+        self.cloud_read_limits = {}
         self.history = None
         self.scan_lock = asyncio.Lock()
         self.stopped = False
@@ -469,6 +473,7 @@ class TaskQueue:
         job = self.jobs.get(key)
         if not job or job["state"] not in ACTIVE:
             raise ValueError("任务已结束，请刷新")
+        running = job["state"] == "running"
         if action == "pause" and job["state"] in ("queued", "running"):
             job["state"] = "paused"
         elif action == "resume" and job["state"] in ("paused", "interrupted"):
@@ -477,6 +482,8 @@ class TaskQueue:
             job.update(cancel=True, state="queued")
         else:
             raise ValueError("操作与任务状态不匹配")
+        if running:
+            self.progress.wake.set()
         self.save(job)
         self.start()
 
@@ -503,6 +510,7 @@ class TaskQueue:
                 return
             try:
                 job["state"] = "running"
+                self.progress = TaskProgress()
                 if job.get("storage"):
                     await self.execute_cloud(job)
                 else:
@@ -516,6 +524,8 @@ class TaskQueue:
         from . import cloud_tasks
         try:
             await cloud_tasks.execute(self, job)
+        except cloud_tasks.ControlChanged:
+            return
         except Exception as exc:
             message = str(exc) if isinstance(exc, cloud_tasks.Uncertain) else "网盘操作中断，请核对存储状态"
             job.update(state="interrupted", message=message, hold_storage=True)
@@ -556,7 +566,9 @@ class TaskQueue:
             if item["status"] not in ("ready", "same", "collection"):
                 raise ValueError(item.get("error") or "文件夹识别失败")
         else:
-            item = await self.plugin._preview_one(path, probe_enabled=True, **for_index(job["settings"], index))
+            item = await self.plugin._preview_one(path, probe_enabled=True,
+                on_probe=lambda result: self.progress.probe_complete(row, result),
+                **for_index(job["settings"], index))
             error = auto_error(item, job["settings"])
             if error:
                 raise ValueError(error)
@@ -576,13 +588,15 @@ class TaskQueue:
                     return
                 if job.get("cancel") or row["state"] != "pending" or "plan" in row:
                     continue
-                job["current"] = "识别 " + Path(row["path"]).name
+                job["current"] = Path(row["path"]).name
+                self.progress.begin("folder" if row["folder"] else "probe")
                 try:
                     if row["folder"] and job["exact"] and known is None:
                         known = self.local_media()
                     await self.prepare(job, row, index, known)
                 except Exception as exc:
                     row.update(state="failed", error=str(exc))
+                self.progress.sample(row)
                 self.save(job, row)
                 await asyncio.sleep(0)
         if job["state"] != "running":
@@ -602,6 +616,7 @@ class TaskQueue:
                 continue
             path = Path(row["path"])
             job["current"] = path.name
+            self.progress.begin("check")
             if job.get("cancel") and (row["state"] != "writing" or path.exists()):
                 row["state"] = "cancelled"
                 continue
@@ -613,6 +628,7 @@ class TaskQueue:
                 await self.apply(job, row)
             except (OSError, ValueError) as exc:
                 row.update(state="failed", error=str(exc))
+            self.progress.sample(row)
             self.save(job, row)
             await asyncio.sleep(0.01)
         if job["state"] == "running":
@@ -622,6 +638,7 @@ class TaskQueue:
         path = Path(row["path"])
         restore = job["mode"] == "restore"
         if row["state"] == "writing":
+            self.progress.stage = "verify"
             # A restart may have happened after the rename but before checkpoint.
             dest = path.with_name(row["target"])
             if not path.exists() and dest.exists() and identity(dest) == row["identity"]:
@@ -638,6 +655,7 @@ class TaskQueue:
         if path.resolve() != path or identity(path) != row["identity"]:
             raise ValueError("源文件已变化，已停止处理此项")
         row["state"] = "writing"
+        self.progress.stage = "write"
         self.save(job, row)
         if restore:
             result = await self.plugin.api_rollback(Payload(id=row["record_id"], operation_id=row["operation"]))
@@ -725,7 +743,7 @@ class TaskQueue:
                 row["media"] = {k: rec.get(k) for k in ("type", "title", "tmdb_id", "media_id", "season")}
                 if not job.get("storage"):
                     row["stamp"] = row["identity"]
-            for key in ("child", "plan", "target", "operation", "identity", "pos", "initial"):
+            for key in ("child", "plan", "target", "operation", "identity", "pos", "initial", "probe_status"):
                 row.pop(key, None)
             if row.get("record_id") or row["state"] == "cancelled":
                 row.pop("path", None)
@@ -805,6 +823,8 @@ class TaskQueue:
                 public["message"] = "等待同一网盘的中断任务核对结果，请先继续或取消该任务"
             public.update(job.get("stats") or counts(job))
             public["prepared"] = sum("plan" in r or (job.get("storage") and "target" in r) or r["state"] in DONE for r in job["rows"])
+            if job["state"] in ACTIVE:
+                public["progress"] = self.progress.snapshot(job, public["prepared"])
             public["items"] = []
             active = job["state"] in ACTIVE
             if job.get("storage"):

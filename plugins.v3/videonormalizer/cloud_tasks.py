@@ -12,6 +12,8 @@ from . import cloud_probe, naming, tasks
 
 WRITE_INTERVAL = 5.0
 SCAN_INTERVAL = 0.5
+READ_BACKOFF = (3, 10)
+MAX_AUTO_WAIT = 3600
 DIRECTORY_CHANGED = "目录已发生变化，请刷新后重新提交"
 
 
@@ -30,6 +32,54 @@ class DirectoryChanged(ValueError):
 
 class Uncertain(Exception):
     """Remote state is unknown. Suspend the queue for this storage."""
+
+    def __init__(self, message, retry=None, delay=0):
+        super().__init__(message)
+        self.retry = retry
+        self.delay = delay
+
+
+class ControlChanged(Exception):
+    """Stop a read-only stage after a pause or cancellation."""
+
+
+def reading(job):
+    return job["state"] == "running" and not job.get("cancel")
+
+
+async def read_retry(queue, job, read):
+    """For worker reads only. Never wrap a rename or an unconfirmed write."""
+    store = job["storage"]
+    attempt = 0
+    while reading(job):
+        # Keep a provider Retry-After across pause, resume and job switches.
+        if store in queue.cloud_read_limits:
+            deadline, reason = queue.cloud_read_limits[store]
+            remaining = deadline - time.monotonic()
+            if remaining > MAX_AUTO_WAIT:
+                raise Uncertain("115 要求等待超过一小时，已停止自动重试，请稍后继续")
+            if remaining > 0:
+                await queue.progress.delay(remaining, reason)
+                continue
+            del queue.cloud_read_limits[store]
+        try:
+            return await read()
+        except (Uncertain, cloud_probe.ProbeFailure) as exc:
+            if isinstance(exc, Uncertain) and exc.retry and exc.delay > 0:
+                queue.cloud_read_limits[store] = time.monotonic() + exc.delay, exc.retry
+            if not reading(job):
+                raise ControlChanged from None
+            if not exc.retry or exc.delay > MAX_AUTO_WAIT:
+                raise Uncertain(str(exc)) from None
+            if isinstance(exc, cloud_probe.ProbeDeferred):
+                await queue.progress.delay(exc.delay, exc.retry)
+                continue
+            if attempt == len(READ_BACKOFF):
+                raise Uncertain(f"115 读取已重试 {attempt} 次仍未成功，已中断。请稍后继续") from None
+            await queue.progress.delay(max(READ_BACKOFF[attempt], exc.delay), exc.retry,
+                                       attempt=attempt + 1, limit=len(READ_BACKOFF))
+            attempt += 1
+    raise ControlChanged
 
 
 def check_scope(store, path, admin):
@@ -201,9 +251,10 @@ def native():
 async def call(fn, **kwargs):
     try:
         return await asyncio.to_thread(fn, **kwargs)
-    except Exception:
+    except Exception as exc:
         # Never persist provider errors containing tokens or signed URLs.
-        raise Uncertain("115 请求异常，已停止后续操作。请检查授权或稍后继续") from None
+        hint = cloud_probe.network_retry(exc)
+        raise Uncertain("115 请求异常，已停止后续操作。请检查授权或稍后继续", *hint) from None
 
 
 async def lookup(job, path):
@@ -321,6 +372,8 @@ async def scan(queue, job):
     entries = {P(r["path"]): r for r in job["rows"]}
     roots = [path for path, r in entries.items() if r["folder"]]
     pending, visited = list(roots), set()
+    queue.progress.stage = "scan"
+    queue.progress.found = len(entries) - len(roots)
     while pending:
         if job["state"] != "running" or job.get("cancel"):
             return
@@ -330,11 +383,17 @@ async def scan(queue, job):
         visited.add(path)
         if len(visited) > DIRECTORY_MAX_FILES:
             raise ValueError("目录过多，请分批处理")
-        job["current"] = "扫描 " + path.name
-        folder = await lookup(job, path)
-        if not matches(folder, entries[path], path):
-            raise DirectoryChanged(DIRECTORY_CHANGED)
-        children = await call(native().list_files, fileitem=folder, recursion=False)
+        job["current"] = path.name
+
+        async def read_folder():
+            folder = await lookup(job, path)
+            if not reading(job):
+                raise ControlChanged
+            if not matches(folder, entries[path], path):
+                raise DirectoryChanged(DIRECTORY_CHANGED)
+            return await call(native().list_files, fileitem=folder, recursion=False)
+
+        children = await read_retry(queue, job, read_folder)
         if children is None:
             raise Uncertain("无法确认目录内容，请稍后继续")
         for child in children:
@@ -352,8 +411,11 @@ async def scan(queue, job):
                 size=child.size, mtime=child.modify_time), prior.get(fid, (None, None))[1])
             if child.type == "dir":
                 pending.append(sub)
+            else:
+                queue.progress.found += 1
             if len(entries) > 2 * DIRECTORY_MAX_FILES:
                 raise ValueError("网盘项目过多，请分批处理")
+        queue.progress.scanned += 1
         await asyncio.sleep(SCAN_INTERVAL)
     files = sorted((p for p in entries if not entries[p]["folder"]), key=lambda p: str(p).casefold())
     if not files or len(files) > DIRECTORY_MAX_FILES:
@@ -396,22 +458,28 @@ async def prepare(queue, job, row, index):
         target = path.name if computed.get("collection") else computed.get("name")
     else:
         key = (job["storage"], row["path"], row["fileid"], row["size"], row["mtime"])
-        check_scope(job["storage"], path, job["admin"])
-        while job["state"] == "running" and not job.get("cancel"):
-            try:
-                result, status = await queue.plugin.read_cloud_probe(key, job["admin"])
-                break
-            except cloud_probe.ProbeBusy:
-                job["current"] = "等待探测 " + path.name
-        else:
-            return
+
+        async def probe():
+            while reading(job):
+                check_scope(job["storage"], path, job["admin"])
+                try:
+                    return await queue.plugin.read_cloud_probe(key, job["admin"], background=True)
+                except cloud_probe.ProbeBusy:
+                    job["current"] = "等待探测 " + path.name
+                    queue.progress.stage = "busy"
+                    await queue.progress.delay(1)
+                    if reading(job):
+                        queue.progress.stage = "probe"
+                        job["current"] = path.name
+            raise ControlChanged
+
+        result, status = await read_retry(queue, job, probe)
         if job["state"] != "running" or job.get("cancel"):
             return
-        job["current"] = "识别 " + path.name
+        job["current"] = path.name
         if not result:
-            if cloud_probe.cache.cooldown > time.monotonic():
-                raise Uncertain(status + "，已中断任务，请稍后继续")
             raise ValueError(status + "，未按推断结果写入")
+        queue.progress.probe_complete(row, result, status == "缓存")
         basis = Path(*P(row["origin"]).parts[1:][-3:])
         item = await queue.plugin._preview_one(basis, probe_enabled=False, names_only=True,
             remote_probe=result, **tasks.for_index(job["settings"], index))
@@ -443,6 +511,7 @@ async def apply(queue, job, row):
         return
     if row["state"] == "writing":
         # A lost reply is not a failed write. Reconcile before cancellation too.
+        queue.progress.stage = "verify"
         current = await lookup(job, dst)
         if matches(current, row, dst):
             confirmed(row, current)
@@ -454,23 +523,32 @@ async def apply(queue, job, row):
             row["state"] = "cancelled"
             return
         raise ValueError("上次请求未确认成功，源文件仍在。核实后可重新命名")
-    await asyncio.sleep(max(0, getattr(queue, "next_cloud_write", 0) - time.monotonic()))
+    await queue.progress.delay(getattr(queue, "next_cloud_write", 0) - time.monotonic(), "spacing")
     if job["state"] != "running" or job.get("cancel"):
         return
-    before = await lookup(job, src)
-    if not matches(before, row, src, True):
-        raise ValueError("源项目已移动、被替换或内容已变化，未改名")
-    if await lookup(job, dst) is not None:
-        raise ValueError("目标名称已存在，未覆盖")
+
+    async def check_pair():
+        before = await lookup(job, src)
+        if not reading(job):
+            raise ControlChanged
+        if not matches(before, row, src, True):
+            raise ValueError("源项目已移动、被替换或内容已变化，未改名")
+        if await lookup(job, dst) is not None:
+            raise ValueError("目标名称已存在，未覆盖")
+        return before
+
+    before = await read_retry(queue, job, check_pair)
     if job["state"] != "running" or job.get("cancel"):
         return
     row["state"] = "writing"
+    queue.progress.stage = "write"
     queue.save(job, row)
     queue.next_cloud_write = time.monotonic() + WRITE_INTERVAL
     try:
         await call(native().rename_file, fileitem=before, name=dst.name)
     except Uncertain:
         pass  # Verify even if the provider returned no response.
+    queue.progress.stage = "verify"
     current = await lookup(job, dst)
     if matches(current, row, dst):
         confirmed(row, current)
@@ -479,6 +557,7 @@ async def apply(queue, job, row):
 
 
 async def execute(queue, job):
+    queue.progress.interval = WRITE_INTERVAL
     if job.get("cancel") and not any(r["state"] == "writing" for r in job["rows"]):
         for row in job["rows"]:
             if row["state"] not in tasks.DONE:
@@ -505,11 +584,13 @@ async def execute(queue, job):
                 return
             if job.get("cancel") or row["state"] != "pending" or "target" in row:
                 continue
-            job["current"] = "识别 " + P(row["path"]).name
+            job["current"] = P(row["path"]).name
+            queue.progress.begin("folder" if row["folder"] else "probe")
             try:
                 await prepare(queue, job, row, index)
             except ValueError as exc:
                 row.update(state="failed", error=str(exc) or "无法确认视频规格")
+            queue.progress.sample(row)
             queue.save(job, row)
         tasks.mark_exceptions(rows)
         titles = {r["child"]["recognized"]["title"] for r in rows if "child" in r}
@@ -522,7 +603,8 @@ async def execute(queue, job):
         if row["state"] in tasks.DONE:
             continue
         path = P(row["path"])
-        job["current"] = "核对 " + path.name
+        job["current"] = path.name
+        queue.progress.begin("check", getattr(queue, "next_cloud_write", 0))
         if job.get("cancel") and row["state"] != "writing":
             row["state"] = "cancelled"
             continue
@@ -534,6 +616,7 @@ async def execute(queue, job):
             await apply(queue, job, row)
         except ValueError as exc:
             row.update(state="failed", error=str(exc))
+        queue.progress.sample(row)
         queue.save(job, row)
     if job["state"] == "running":
         await queue.finish(job)

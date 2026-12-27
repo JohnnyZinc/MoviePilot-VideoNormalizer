@@ -1,6 +1,7 @@
 """Read-only task views. The SQLite search index is disposable, never a second history."""
 import re
 import sqlite3
+import time
 import uuid
 from collections import Counter
 from threading import Lock
@@ -157,6 +158,10 @@ class TaskHistory:
         job = self.jobs[key]
         card = {k: v for k, v in job.items() if k not in ("items", "stats")}
         card["revision"] = self.revisions[key]
+        if "progress" in card:
+            # Date offsets between the browser and NAS must not affect a countdown.
+            # Add the time after revision comparison, never to the indexed job.
+            card["progress"] = dict(card["progress"], server_time=time.time())
         if job.get("stale_selection"):
             card["can_reconcile"] = len(job["items"]) == 1 and job["items"][0]["folder"]
         return card

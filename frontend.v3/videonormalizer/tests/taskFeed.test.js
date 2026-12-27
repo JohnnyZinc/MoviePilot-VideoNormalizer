@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createTaskFeed } from '../src/taskFeed.js'
+import { progressView } from '../src/taskProgress.js'
 
 const card = (id, revision, state='completed') => ({id, revision, state})
 const response = (order, items) => ({page:1, pages:1, total:order.length, order, items, polling:true})
@@ -72,4 +73,27 @@ test('pages merge only changed cards and fetch rows only for the expanded task',
   await feed.load({page:1})
   assert.equal(feed.expanded.value, '')
   assert.equal(feed.detail.value, null)
+})
+
+test('expanded progress keeps its clock on unchanged polls and discards it on pause', async t => {
+  let now = 500
+  t.mock.method(Date, 'now', () => now * 1000)
+  const row = {path:'/Demo.mkv', state:'pending'}
+  const active = {...card('a','a.1','running'), total:1, done:0, prepared:0, mode:'direct',
+    progress:{stage:'probe', server_time:10000, wait:{reason:'probe_spacing',until:10003}}}
+  const paused = {...active, state:'paused', revision:'a.2', progress:{stage:'paused'}}
+  const replies = [response(['a'],[active]), {item:{...active,items:[row]}},
+    {...response([],[]), unchanged:true, total:1}, response(['a'],[paused]), {item:paused,patch:[]}]
+  const feed = createTaskFeed({get:async () => replies.shift()})
+  await feed.load({page:1})
+  await feed.open('a')
+  assert.match(progressView(feed.detail.value).wait, /探测间隔.*3 秒/)
+  now += 2
+  await feed.load({page:1})
+  assert.match(progressView(feed.detail.value).wait, /探测间隔.*1 秒/)
+  assert.match(progressView(feed.page.value.items[0]).wait, /探测间隔.*1 秒/)
+  await feed.load({page:1})
+  assert.equal(progressView(feed.detail.value).wait, '')
+  assert.equal(feed.detail.value.items[0], row)
+  assert.equal(replies.length, 0)
 })

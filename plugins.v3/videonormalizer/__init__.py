@@ -783,7 +783,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "2.0.0-beta.11"
+    plugin_version = "2.0.0-beta.12"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1618,13 +1618,13 @@ class VideoNormalizer(_PluginBase):
                 return result
         return None
 
-    async def read_cloud_probe(self, key, admin, force=False):
+    async def read_cloud_probe(self, key, admin, force=False, *, background=False):
         try:
             database = self.get_data_path() / "115-probes.sqlite3"
         except (OSError, AttributeError, TypeError):
             database = None
         return await asyncio.to_thread(cloud_probe.cache.read, key, database=database,
-                                       force=force, restricted=not admin)
+                                       force=force, restricted=not admin, background=background)
 
     async def api_cloud_probe(self, request: Request, user=None) -> Dict[str, Any]:
         try:
@@ -1678,6 +1678,7 @@ class VideoNormalizer(_PluginBase):
         probe_enabled: bool,
         names_only: bool = False,
         remote_probe: Optional[Dict[str, Any]] = None,
+        on_probe=None,
         candidate: Optional[Mapping] = None,
         fallback_media: Any = None,
         overrides: Optional[Mapping[str, Any]] = None,
@@ -1764,6 +1765,8 @@ class VideoNormalizer(_PluginBase):
                 probe_result = remote_probe
             elif probe_enabled and not names_only:
                 probe_result = await asyncio.to_thread(probe_mod.probe_media, str(path))
+                if on_probe:
+                    on_probe(probe_result)
             else:
                 probe_result = dict(BATCH_PROBE_PLACEHOLDER)
             item["probe"] = probe_result

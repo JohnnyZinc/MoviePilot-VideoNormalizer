@@ -3,11 +3,12 @@ import hashlib
 import json
 from collections import OrderedDict
 from copy import deepcopy
+from email.utils import parsedate_to_datetime
 from math import isfinite
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from threading import Lock
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from urllib.parse import urlsplit
 
 from . import probe, probe_cache
@@ -27,9 +28,57 @@ class ProbeBusy(Exception):
 
 
 class ProbeFailure(Exception):
-    def __init__(self, message, delay=0):
+    def __init__(self, message, delay=0, retry=None):
         super().__init__(message)
         self.delay = delay
+        self.retry = retry
+
+
+class ProbeDeferred(ProbeFailure):
+    """No upstream request was made. Waiting does not consume a retry."""
+
+
+def http_retry(response):
+    status = getattr(response, "status_code", None)
+    if status not in (408, 429, 500, 502, 503, 504):
+        return None, 0
+    after = str((getattr(response, "headers", None) or {}).get("Retry-After", "")).strip()
+    try:
+        if after.isdecimal():
+            delay = int(after) if len(after) < 10 else 86400
+        else:
+            delay = parsedate_to_datetime(after).timestamp() - time()
+    except (ValueError, TypeError, OverflowError, OSError):
+        delay = 0
+    if status == 429:
+        return "rate_limit", max(300, delay)
+    return "network", max(0, delay)
+
+
+def network_retry(exc):
+    """Classify without retaining exception text, headers, or a signed URL."""
+    temporary = (TimeoutError, ConnectionError)
+    permanent = (PermissionError,)
+    try:
+        from requests import exceptions as req
+        from urllib3 import exceptions as raw
+    except ImportError:
+        pass
+    else:
+        permanent += (req.SSLError, req.ProxyError)
+        temporary += (req.Timeout, req.ConnectionError, req.ChunkedEncodingError, raw.TimeoutError, raw.ProtocolError)
+    # MP's strict lookup can raise StorageQueryError from the provider exception.
+    # Only follow explicit causes. Do not guess from error text or incidental context.
+    for _ in range(5):
+        if exc is None or isinstance(exc, permanent):
+            break
+        response = getattr(exc, "response", None)
+        if response is not None:
+            return http_retry(response)
+        if isinstance(exc, temporary):
+            return "network", 0
+        exc = exc.__cause__
+    return None, 0
 
 
 def identity(body):
@@ -72,8 +121,12 @@ def _read_range(url, start, end, size):
     # Only consume the requested range, even if a CDN ignores Range or a link expires.
     with requests.get(url, headers=_range_headers(start, end),
                       allow_redirects=False, stream=True, timeout=(4, 6)) as response:
-        if response.status_code in (401, 403, 429):
-            raise ProbeFailure(f"视频流请求返回 HTTP {response.status_code}，已暂停探测 5 分钟", 300)
+        if response.status_code in (401, 403):
+            raise ProbeFailure(f"视频流请求返回 HTTP {response.status_code}，请检查授权，已暂停探测 5 分钟", 300)
+        retry, delay = http_retry(response)
+        if retry:
+            delay = max(60, delay)
+            raise ProbeFailure(f"视频流请求返回 HTTP {response.status_code}，已暂停探测约 {delay:.0f} 秒", delay, retry)
         if (response.status_code != 206 or
                 response.headers.get("Content-Range") != f"bytes {start}-{end}/{size}" or
                 response.headers.get("Content-Encoding", "identity") != "identity"):
@@ -82,13 +135,13 @@ def _read_range(url, start, end, size):
         data = bytearray()
         while len(data) < end - start + 1:
             if monotonic() > deadline:
-                raise ProbeFailure("分段读取超时", 60)
+                raise ProbeFailure("分段读取超时", 60, "network")
             chunk = response.raw.read(min(65536, end - start + 1 - len(data)))
             if not chunk:
                 break
             data.extend(chunk)
         if len(data) != end - start + 1:
-            raise ProbeFailure("视频分段不完整", 60)
+            raise ProbeFailure("视频分段不完整", 60, "network")
         return data
 
 
@@ -187,8 +240,12 @@ def fetch(key):
 
     store, path, fid, size, stamp = key
     chain = StorageChain()
-    item = chain.get_file_item(storage=store, path=Path(path))
+    # Only strict lookup distinguishes verified absence from a transport error.
+    strict = getattr(chain, "get_file_item_strict", None)
+    item = (strict or chain.get_file_item)(storage=store, path=Path(path))
     if not item:
+        if strict:
+            raise ProbeFailure("文件信息已变化，请刷新目录")
         raise ProbeFailure("MP 无法读取 115 文件信息，请检查授权", 60)
     if (item.type != "file" or str(item.fileid) != fid or item.size != size or
             item.name != Path(path).name or item.modify_time != stamp):
@@ -209,6 +266,7 @@ class ProbeCache:
         self.results = OrderedDict()
         self.next_start = 0
         self.cooldown = 0
+        self.retry = None
 
     def remember(self, identity, result, ttl=TTL):
         self.results[identity] = monotonic() + ttl, deepcopy(result)
@@ -216,7 +274,14 @@ class ProbeCache:
         if len(self.results) > 512:
             self.results.popitem(last=False)
 
-    def read(self, key, *, force=False, restricted=False, database=None):
+    def unavailable(self, message, background):
+        # Capture the reason and remaining cooldown under the same lock as fetch.
+        delay = self.cooldown - monotonic()
+        if background and delay > 0:
+            raise ProbeFailure(message, delay, self.retry) from None
+        return None, message
+
+    def read(self, key, *, force=False, restricted=False, database=None, background=False):
         if not resolve_store(key[0]):
             raise ValueError
         if PurePosixPath(key[1]).suffix.lower() not in FORMATS:
@@ -228,7 +293,9 @@ class ProbeCache:
         fingerprint = hashlib.sha256(json.dumps(signature).encode()).hexdigest()
         database = database or self.database
         memory_key = (database, fingerprint)
-        if not self.lock.acquire(timeout=LOCK_TIMEOUT):
+        # Background work can yield to the queue controller instead of leaving
+        # a thread that might start a fetch after the user pressed cancel.
+        if not self.lock.acquire(timeout=0 if background else LOCK_TIMEOUT):
             raise ProbeBusy("已有探测正在执行，稍后再试")
         try:
             now = monotonic()
@@ -243,19 +310,27 @@ class ProbeCache:
                     self.remember(memory_key, result, min(TTL, remaining))
                     return result, "缓存"
             if self.cooldown > now:
-                return None, f"探测已暂停，约 {int(self.cooldown-now)+1} 秒后可再试"
+                status = f"探测已暂停，约 {int(self.cooldown-now)+1} 秒后可再试"
+                if background and self.retry:
+                    raise ProbeDeferred(status, self.cooldown - now, self.retry)
+                return self.unavailable(status, background)
             if now < self.next_start:
+                if background:
+                    raise ProbeDeferred("等待探测间隔", self.next_start - now, "probe_spacing")
                 sleep(self.next_start - now)
             self.next_start = monotonic() + INTERVAL
             try:
                 result = fetch(key)
             except ProbeFailure as exc:
                 self.cooldown = monotonic() + exc.delay
-                return None, str(exc)
-            except Exception:
+                self.retry = exc.retry
+                return self.unavailable(str(exc), background)
+            except Exception as exc:
                 # Network exceptions can include signed URLs.
-                self.cooldown = monotonic() + 60
-                return None, "远程探测暂时不可用，已暂停 60 秒"
+                self.retry, delay = network_retry(exc)
+                delay = max(60, delay)
+                self.cooldown = monotonic() + delay
+                return self.unavailable(f"远程探测暂时不可用，已暂停 {delay:.0f} 秒", background)
             self.remember(memory_key, result)
             probe_cache.save(database, fingerprint, result)
             return result, "实测"

@@ -18,7 +18,7 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 ## 端点
 
-### GET `/tasks`（v2.0.0-beta.11）
+### GET `/tasks`（v2.0.0-beta.12）
 
 无查询参数时继续提供旧版的完整 `items`。记录页使用 `?page=1&page_size=20&status=all`，后端在内存 SQLite 中索引有效记录，先检查 MP 的网盘浏览权限和目录范围，再统计、筛选和分页。索引可在重启后重建，不改动任务和文件谱系。
 
@@ -26,6 +26,23 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 - `data` 包含 `page, page_size, pages, total, counts, polling, order, items`。`counts` 是当前账号可见的各状态总数，`total` 是筛选后的结果数。`order` 是本页所有任务 ID，`items` 只返回摘要，附带 `revision`。失效目录的 `can_reconcile` 指示能否核对单目录。
 - 有排队或执行中任务时 `polling=true`。刷新可传 `known=<本页 revision 按顺序用逗号连接>`。客户端按 ID 合并返回的摘要，按 `order` 排序并移除离开本页的项目。整页无变化时返回 `unchanged=true, items=[]`，省略 `order`，仍需更新页数、统计和轮询标志。
 - `?detail=<任务 ID>` 返回 `data.item`，包含该任务的 `items` 完整明细。传入该任务的 `known=<revision>` 后，未变化时只返回 `unchanged=true`。可增量合并时，`item` 只包含摘要，`patch` 中的每个 `[从 0 开始的行号, 新行]` 替换对应明细。重启或明细数量变化后返回完整明细。不可见或已失效任务返回相同错误。
+
+#### 任务进度
+
+未结束的任务带有 `progress` 对象。已结束任务省略该字段，旧版客户端仍可用顶层的 `total, prepared, done, success, failed, same, current`。检查进度用 `prepared / total`，进入写入阶段后用 `progress.write_done / progress.write_total`，两者分开显示。
+
+| 字段 | 含义 |
+| --- | --- |
+| `stage` | 非运行任务使用 `queued, paused, interrupted`。运行阶段有 `prepare, scan, probe, busy, recognize, folder, check, write, verify`。`busy` 表示等待其他探测结束。 |
+| `scanned, found` | 仅在扫描中提供，分别表示已扫描目录和已发现视频数量。此时总数尚未确定。 |
+| `files, probed, cached, recognized` | 视频数、规格已确认数、其中命中缓存数、识别通过数。文件夹不计入这些数字。恢复和已确认的预览不重新探测。 |
+| `write_total, write_done` | 有改名目标且需要修改的项数及其中已处理的项数。写入前检查失败和无需修改的项不重复计入。 |
+| `server_time, eta_at` | 分页及详情响应附带服务器时间。可估算时提供预计完成时间。两者均为 Unix 秒。 |
+| `wait` | 等待时提供 `reason, until`。原因包括探测间隔 `probe_spacing`、写入间隔 `spacing`、网络异常 `network`、限流 `rate_limit`。自动重试附带从 1 开始的 `attempt` 和上限 `limit`。 |
+
+`wait.until` 是 Unix 秒。客户端用收到响应时的 `server_time` 计算时间偏移，在页面本地更新倒计时。时钟变化不会触发任务版本变化，收到 `unchanged` 时沿用原时间基准。暂停、中断、重启后不沿用运行时的时钟或速度样本。
+
+115 后台任务只自动重试扫描、规格探测和写入前核对中的临时读取故障。每次操作最多重试两次。目录和源目标查询默认等待 3 秒、10 秒，探测网络故障至少等待 60 秒，HTTP 429 至少等待 300 秒。尊重更长的 `Retry-After`，超过一小时则中断。重试前重新核对源和目标。已发出的改名请求及随后对结果的核实不进入自动重试循环。
 
 ### POST `/cloud_probe`
 

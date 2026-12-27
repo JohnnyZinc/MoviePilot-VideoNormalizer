@@ -1,12 +1,14 @@
 import { ref, shallowRef } from 'vue'
 import { compareRecords } from './nameDiff.js'
 import { errText } from './api.js'
+import { receiveProgress } from './taskProgress.js'
 
 export const active = j => ['queued','running','paused','interrupted'].includes(j.state)
 
 function mergeCards(previous, data) {
   if (data.unchanged) return previous
-  const cards = new Map([...previous, ...data.items].map(job => [job.id, job]))
+  const cards = new Map(previous.map(job => [job.id, job]))
+  for (const job of data.items) cards.set(job.id, receiveProgress(job))
   const next = data.order.map(id => cards.get(id))
   if (next.some(job => !job)) throw new Error('记录列表已变化，请刷新')
   return next
@@ -33,7 +35,7 @@ export function createTaskFeed(client) {
   async function read(id, previous) {
     const data = await client.get('tasks', { detail:id, known:previous?.revision })
     if (data.unchanged) return previous
-    const job = data.item
+    const job = receiveProgress(data.item)
     if (!job || job.id !== id) throw new Error('记录已变化，请刷新')
     if (data.patch) {
       job.items = previous.items.slice()
