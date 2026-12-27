@@ -11,7 +11,7 @@ from threading import Lock
 from time import monotonic, sleep, time
 from urllib.parse import urlsplit
 
-from . import probe, probe_cache
+from . import matroska, probe, probe_cache
 
 HEAD = 4 * 1024 * 1024
 TAIL = 8 * 1024 * 1024
@@ -194,6 +194,21 @@ def _mp4_extra_range(head, size):
     return max(length, size - min(TAIL, budget)), size
 
 
+def _probe_past_attachment(url, size, sample, length, jump):
+    # Retain at least the old contiguous coverage for medium-sized attachments.
+    # A more distant Cluster gets a fresh HEAD-sized window, still inside the
+    # overall byte budget. Never allocate the intervening gap on disk or in RAM.
+    coverage = max(MATROSKA_LIMIT - jump.offset, HEAD)
+    stop = min(jump.segment_end, jump.offset + min(coverage, MATROSKA_LIMIT - length))
+    compact = jump.sample(_read_range(url, jump.offset, stop - 1, size))
+    if compact:
+        sample.write_bytes(compact)
+        result = _inspect(sample)
+        if result:
+            return result
+    raise ProbeFailure("跳过附件或填充后仍无法确认视频规格，请检查视频封装")
+
+
 def sample_stream(url, size, suffix):
     if urlsplit(url).scheme not in ("http", "https"):
         raise ProbeFailure("MP 未提供可用的 HTTP 视频流", 60)
@@ -201,13 +216,18 @@ def sample_stream(url, size, suffix):
         sample = Path(tmp) / ("sample" + suffix)
         length = min(size, HEAD)
         head = _read_range(url, 0, length - 1, size)
+        mkv = (suffix in (".mkv", ".webm") and head.startswith(b"\x1a\x45\xdf\xa3")
+               and length < min(size, MATROSKA_LIMIT))
+        if mkv:
+            # A truncated attachment precedes all video packets. Do not ask
+            # ffprobe to process its incomplete payload.
+            jump = matroska.plan(head, size)
+            if jump:
+                return _probe_past_attachment(url, size, sample, length, jump)
         sample.write_bytes(head)
         result = _inspect(sample)
         needs_more = not result or not result.get("video_bit") or not result.get("fps")
-        # Matroska can put large font attachments before the first Cluster.
-        # Extend the contiguous sample once, without requesting the head again.
-        if (needs_more and suffix in (".mkv", ".webm") and head.startswith(b"\x1a\x45\xdf\xa3")
-                and length < min(size, MATROSKA_LIMIT)):
+        if needs_more and mkv:
             end = min(size, MATROSKA_LIMIT)
             with sample.open("ab") as out:
                 out.write(_read_range(url, length, end - 1, size))

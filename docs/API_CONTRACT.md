@@ -48,6 +48,8 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 提交 `storage, path, fileid, size, mtime`，可选布尔字段 `force`。普通请求可复用同一 MP 存储实例、文件 ID、大小和修改时间的成功实测结果，受限账号额外匹配路径。传 `force=true` 会跳过缓存，但仍执行权限、文件身份、限流和并发检查。成功实测规格最多保留 30 天、10,000 项，失败结果不覆盖成功缓存。缓存读取失败会尝试正常探测。
 
+自 v2.0.0-beta.13 起，MKV 和 WebM 的首段最多读取 4 MiB。若首个 Cluster 前的 [Attachments](https://www.rfc-editor.org/rfc/rfc9559.html#section-6.7) 或 Void 跨过首段，且能从 Segment 直接子元素的长度确定边界，则从该元素末尾补读。临时样本使用原始 EBML 头、[未知长度的 Segment](https://www.rfc-editor.org/rfc/rfc8794.html#section-6.2)、完整的 Info 和 Tracks 及从 Cluster 开始的实际数据。无法定位时保留顺序探测逻辑。每次探测最多发起两次分段读取，合计不超过 16 MiB。预览和后台命名共用这一逻辑，接口字段不变。
+
 ### 直接命名入队去重（v2.0.0-beta.10）
 
 文件浏览通过 `POST /task` 或 `POST /cloud_task` 提交普通 `direct` 请求时，自动跳过未结束的命名任务已覆盖的项目。响应的 `data.skipped` 是跳过的输入项数，没有重复项时省略。全部重复返回 `success: true` 和 `data: {id: null, total: 0, skipped: N}`，不会创建空任务。部分重复时 `id` 和 `total` 只对应新任务。预览、纠错、恢复以及未被完整覆盖的父目录仍执行冲突检查。
