@@ -240,6 +240,10 @@ class TaskQueue:
     def __init__(self, plugin):
         self.plugin = plugin
         self.worker = None
+        self.history = None
+        self.scan_lock = asyncio.Lock()
+        self.stopped = False
+        self.local_revision = 0
         self.path = plugin.get_data_path() / "rename-tasks.sqlite3"
         with closing(sqlite3.connect(self.path)) as db:
             db.execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
@@ -296,8 +300,10 @@ class TaskQueue:
         for job in jobs:
             self.jobs[job["id"]] = job
 
-    @staticmethod
-    def _save_to(db, job, step=None):
+    def _save_to(self, db, job, step=None):
+        if self.history and step is None:
+            # Membership can change on submission, scan, retirement or reconciliation.
+            self.history.invalidate(bool(job.get("storage")))
         header = {k: v for k, v in job.items() if k != "rows"}
         db.execute("INSERT INTO jobs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
                    (job["id"], json.dumps(header, ensure_ascii=False)))
@@ -309,13 +315,41 @@ class TaskQueue:
         db.executemany("INSERT OR REPLACE INTO steps VALUES (?,?,?)",
                        ((job["id"], pos, json.dumps(row, ensure_ascii=False)) for pos, row in steps))
 
+    def _local_context(self, body):
+        history = {r["id"]: r for r in self.plugin._load_history() if r.get("status") == "completed"}
+        covered = queued_selection(self.jobs.values()) if body.get("mode") == "direct" else None
+        return history, covered
+
+    async def submit_checked(self, body):
+        if body.get("mode") != "direct":
+            return self.submit(body)
+        # Serialize local scans. The worker thread never mutates the live queue.
+        async with self.scan_lock:
+            if self.stopped:
+                raise ValueError("服务已停止，请刷新后重试")
+            history, covered = self._local_context(body)
+            revision = self.local_revision
+            plan = await asyncio.to_thread(self._plan_local, body, history, covered)
+            if self.stopped:
+                raise ValueError("服务已停止，请刷新后重试")
+            if revision != self.local_revision:
+                paths = plan[0]
+                def relevant(records):
+                    return {r["new_path"]: r for r in records if r.get("status") == "completed"
+                            and r["new_path"] in paths}
+                if relevant(history.values()) != relevant(self.plugin._load_history()):
+                    raise ValueError("扫描期间所选记录已更新，请刷新后重试")
+            return self._enqueue_local(body, *plan)
+
     def submit(self, body):
-        from . import DIRECTORY_MAX_FILES, PREVIEW_TTL_SECONDS, _is_media_path, _now_iso
+        return self._enqueue_local(body, *self._plan_local(body, *self._local_context(body)))
+
+    def _plan_local(self, body, history, covered):
+        from . import DIRECTORY_MAX_FILES, PREVIEW_TTL_SECONDS, _is_media_path
         mode = body.get("mode")
         rows = {}
         settings = {}
         skipped = 0
-        history = {r["id"]: r for r in self.plugin._load_history() if r.get("status") == "completed"}
         by_path = {r["new_path"]: r for r in history.values()}
 
         def add(path, **fields):
@@ -352,7 +386,7 @@ class TaskQueue:
             # Never silently change the scope/order of a correction or preview.
             simple = not (body.get("exact") or body.get("reset_correction")
                           or body.get("overrides") or body.get("candidate"))
-            busy, folders = queued_selection(self.jobs.values()) if simple else (set(), set())
+            busy, folders = covered if simple else (set(), set())
             selected = set()
             for raw in paths:
                 path = self.plugin._resolve_allowed(raw)
@@ -362,17 +396,18 @@ class TaskQueue:
                     skipped += 1
                     continue
                 selected.add(path)
+                if path == path.parent:
+                    raise ValueError("不能命名根目录")
                 if path.is_dir() and not body.get("exact"):
-                    children = self.plugin._collect_media_files(path, DIRECTORY_MAX_FILES + 1)
-                    if not children or len(children) > DIRECTORY_MAX_FILES:
-                        raise ValueError(f"目录没有媒体文件或超过 {DIRECTORY_MAX_FILES} 个文件：{path.name}")
+                    existing = {key for key, r in rows.items() if not r["folder"]}
+                    children = self.plugin._collect_media_files(path, existing)
+                    if not children:
+                        raise ValueError(f"目录没有媒体文件：{path.name}")
                     for child in children:
                         add(child)
                 add(path)
                 if len(rows) > 2 * DIRECTORY_MAX_FILES:
                     raise ValueError("选中的项目过多，请分批处理")
-            if not rows and skipped:
-                return submission_result(None, skipped)
             roots = [Path(key) for key, row in rows.items() if row["folder"]]
             files = [Path(key) for key, row in rows.items() if not row["folder"]]
             if not body.get("exact") or body.get("include_seasons"):
@@ -386,13 +421,22 @@ class TaskQueue:
                 add(Path(old["new_path"]), operation=old.get("operation_id"), target=old["original_name"])
         else:
             raise ValueError("未知任务类型")
+        return rows, settings, skipped
+
+    def _enqueue_local(self, body, rows, settings, skipped):
+        from . import DIRECTORY_MAX_FILES, _now_iso
+        mode = body.get("mode")
+        if not rows and skipped:
+            return submission_result(None, skipped)
         if not rows or sum(not x["folder"] for x in rows.values()) > DIRECTORY_MAX_FILES or len(rows) > 2 * DIRECTORY_MAX_FILES:
             raise ValueError(f"请选择 1 至 {DIRECTORY_MAX_FILES} 个媒体文件")
+        selected = set(map(Path, rows))
+        parents = {parent for path in selected for parent in path.parents}
         for existing in self.jobs.values():
             if not existing.get("storage") and existing["state"] in ACTIVE:
                 for row in existing["rows"]:
                     p = Path(row["path"])
-                    if any(p == q or p in q.parents or q in p.parents for q in map(Path, rows)):
+                    if p in selected or p in parents or any(parent in selected for parent in p.parents):
                         raise ValueError("已有任务正在处理这些路径，请先完成或取消该任务")
         ordered = sorted(rows.values(), key=lambda r: (r["folder"], -len(Path(r["path"]).parts) if r["folder"] else 0))
         for pos, row in enumerate(ordered):
@@ -410,12 +454,16 @@ class TaskQueue:
             self.worker = asyncio.create_task(self.run())
 
     def stop(self):
+        self.stopped = True
         if self.worker and not self.worker.done():
             self.worker.cancel()
         for job in self.jobs.values():
             if job["state"] in ("queued", "running"):
                 job["state"] = "interrupted"
                 self.save(job)
+        if self.history:
+            self.history.close()
+            self.history = None
 
     def control(self, key, action):
         job = self.jobs.get(key)
@@ -737,14 +785,21 @@ class TaskQueue:
                 db.execute("DELETE FROM steps WHERE job=?", (job["id"],))
                 db.execute("DELETE FROM jobs WHERE id=?", (job["id"],))
                 self.jobs.pop(job["id"])
+                if self.history:
+                    self.history.invalidate(bool(job.get("storage")))
 
-    def listing(self):
+    def listing(self, *, cloud=None, active_only=False):
         # Each current file is shown only in its latest task. Keep historical totals private once rows are superseded.
-        records = {r["id"]: r for r in self.plugin._load_history() if r.get("status") == "completed"}
+        jobs = [j for j in reversed(self.jobs.values())
+                if (cloud is None or bool(j.get("storage")) == cloud)
+                and (not active_only or j["state"] in ACTIVE)]
+        local = not cloud and (not active_only or any(not j.get("storage") for j in jobs))
+        records = {r["id"]: r for r in self.plugin._load_history()
+                   if r.get("status") == "completed"} if local else {}
         seen = set()
         result = []
         holds = self.cloud_holds()
-        for job in reversed(list(self.jobs.values())):
+        for job in jobs:
             public = {k: v for k, v in job.items() if k not in ("settings", "rows", "admin", "scan", "exact", "hold_storage")}
             if job["state"] == "queued" and self.blocked(job, holds):
                 public["message"] = "等待同一网盘的中断任务核对结果，请先继续或取消该任务"
@@ -776,6 +831,8 @@ class TaskQueue:
             if public["state"] == "partial" and not public["pending"]:
                 public["state"] = "resolved"
             result.append(public)
+        if active_only:
+            return result
         legacy = {}
         for rec in records.values():
             path = rec["new_path"]

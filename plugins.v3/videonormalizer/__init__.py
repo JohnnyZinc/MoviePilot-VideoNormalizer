@@ -42,6 +42,7 @@ except Exception:  # pragma: no cover - 仅本地隔离测试时
     logger = _logging.getLogger("videonormalizer")
 
 from . import tasks as task_mod
+from . import task_history
 from . import naming as naming_mod
 from . import batch as batch_mod
 from . import probe as probe_mod
@@ -782,7 +783,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "2.0.0-beta.10"
+    plugin_version = "2.0.0-beta.11"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -848,7 +849,12 @@ class VideoNormalizer(_PluginBase):
 
     def get_api(self) -> List[Dict[str, Any]]:
         routes = []
-        list_tasks = self.api_tasks
+        def task_params(request):
+            keys = ("page", "page_size", "status", "q", "focus", "detail", "known")
+            return {k: request.query_params[k] for k in keys if k in request.query_params}
+
+        async def list_tasks(request: Request):
+            return await self.api_tasks(**task_params(request))
         try:
             from app.api.dependencies.auth import require_web_operation
             from fastapi import Depends
@@ -863,9 +869,9 @@ class VideoNormalizer(_PluginBase):
             except ImportError:
                 pass
             else:
-                async def list_tasks(user: Any = Depends(get_current_active_user)):
+                async def list_tasks(request: Request, user: Any = Depends(get_current_active_user)):
                     allowed = is_web_operation_allowed(user, "storage.list")
-                    return await self.api_tasks(user if allowed else None)
+                    return await self.api_tasks(user if allowed else None, **task_params(request))
 
             async def task_115(request: Request,
                                user: Any = Depends(require_web_operation("storage.rename")),
@@ -980,22 +986,14 @@ class VideoNormalizer(_PluginBase):
             self._rename_queue = task_mod.TaskQueue(self)
         return self._rename_queue
 
-    async def api_tasks(self, user=None) -> Dict[str, Any]:
-        from . import cloud_tasks
+    async def api_tasks(self, user=None, **params) -> Dict[str, Any]:
         try:
-            visible = []
-            for job in self._queue().listing():
-                if job.get("storage"):
-                    if user is None:
-                        continue
-                    if not getattr(user, "is_superuser", False):
-                        try:
-                            for row in job["items"]:
-                                cloud_tasks.check_scope(job["storage"], row["path"], False)
-                        except ValueError:
-                            continue
-                visible.append(job)
-            return _ok({"items": visible})
+            queue = self._queue()
+            if not params:
+                return _ok({"items": [j for j in queue.listing() if task_history.allowed(j, user)]})
+            if queue.history is None:
+                queue.history = task_history.TaskHistory()
+            return _ok(queue.history.read(queue, user, **params))
         except Exception as exc:
             return _fail("读取任务失败：%s" % exc)
 
@@ -1055,7 +1053,7 @@ class VideoNormalizer(_PluginBase):
             if action:
                 queue.control(body.get("id"), action)
                 return _ok()
-            return _ok(queue.submit(body))
+            return _ok(await queue.submit_checked(body))
         except Exception as exc:
             return _fail("任务操作失败：%s" % exc)
 
@@ -1256,6 +1254,7 @@ class VideoNormalizer(_PluginBase):
             "mode": job.get("mode") or "directory",
             "job_id": job.get("id"),
             "state": job.get("state") or "running",
+            "scanning": bool(job.get("scanning") and job.get("state") == "running"),
             "directory": job.get("directory"),
             "directory_recognition": job.get("directory_recognition"),
             "items": items,
@@ -1275,7 +1274,6 @@ class VideoNormalizer(_PluginBase):
 
     def _start_directory_job(self, directory: Path) -> Dict[str, Any]:
         """Create a background directory preview and return its initial snapshot."""
-        files = self._collect_media_files(directory, DIRECTORY_MAX_FILES)
         self._prune_jobs()
         job_id = uuid.uuid4().hex
         job: Dict[str, Any] = {
@@ -1283,7 +1281,8 @@ class VideoNormalizer(_PluginBase):
             "mode": "directory",
             "directory": str(directory),
             "state": "running",
-            "total": len(files),
+            "total": 0,
+            "scanning": True,
             "processed": 0,
             "items": [],
             "folders": [],
@@ -1295,7 +1294,7 @@ class VideoNormalizer(_PluginBase):
         }
         self._jobs()[job_id] = job
         try:
-            task = asyncio.create_task(self._run_directory_job(job_id, directory, files))
+            task = asyncio.create_task(self._run_directory_job(job_id, directory))
             self._job_tasks()[job_id] = task
         except Exception as exc:
             job["state"] = "error"
@@ -1459,14 +1458,14 @@ class VideoNormalizer(_PluginBase):
         finally:
             self._job_tasks().pop(job_id, None)
 
-    async def _run_directory_job(
-        self, job_id: str, directory: Path, files: List[Path]
-    ) -> None:
+    async def _run_directory_job(self, job_id: str, directory: Path) -> None:
         """Process every file (including real ffprobe) and update the job incrementally."""
         job = self._jobs().get(job_id)
         if not isinstance(job, dict):
             return
         try:
+            files = await asyncio.to_thread(self._collect_media_files, directory)
+            job.update(scanning=False, total=len(files))
             directory_media = None
             dmeta = None
             try:
@@ -1546,6 +1545,8 @@ class VideoNormalizer(_PluginBase):
             job["batch_analysis"] = batch_mod.analyze_batch(job["_base_items"])
             job["state"] = "done"
             job["finished_at"] = time.time()
+        except ValueError as exc:
+            job.update(state="error", error=str(exc), finished_at=time.time())
         except asyncio.CancelledError:
             job["state"] = "error"
             job["error"] = "目录预览任务已取消"
@@ -1617,13 +1618,25 @@ class VideoNormalizer(_PluginBase):
                 return result
         return None
 
+    async def read_cloud_probe(self, key, admin, force=False):
+        try:
+            database = self.get_data_path() / "115-probes.sqlite3"
+        except (OSError, AttributeError, TypeError):
+            database = None
+        return await asyncio.to_thread(cloud_probe.cache.read, key, database=database,
+                                       force=force, restricted=not admin)
+
     async def api_cloud_probe(self, request: Request, user=None) -> Dict[str, Any]:
         try:
-            key = cloud_probe.identity(await request.json())
+            body = await request.json()
+            if not isinstance(body, dict) or type(body.get("force", False)) is not bool:
+                raise ValueError
+            key = cloud_probe.identity({k: v for k, v in body.items() if k != "force"})
+            admin = getattr(user, "is_superuser", False)
             if user is not None:
                 from . import cloud_tasks
-                cloud_tasks.check_scope(key[0], key[1], getattr(user, "is_superuser", False))
-            result, status = await asyncio.to_thread(cloud_probe.cache.read, key)
+                cloud_tasks.check_scope(key[0], key[1], admin)
+            result, status = await self.read_cloud_probe(key, admin, body.get("force", False))
         except cloud_probe.ProbeBusy as exc:
             result, status = None, str(exc)
         except (ValueError, TypeError):
@@ -1983,21 +1996,31 @@ class VideoNormalizer(_PluginBase):
             item["error"] = "预览失败：%s" % exc
             return item
 
-    def _collect_media_files(self, directory: Path, limit: int = DIRECTORY_MAX_FILES) -> List[Path]:
+    def _collect_media_files(self, directory: Path, existing=()) -> List[Path]:
+        """Only sort a complete, bounded selection. Never preview a truncated directory."""
         out: List[Path] = []
+        seen = set(existing)
+        extensions = _get_media_exts()
+        pending = [directory]
         try:
-            candidates = sorted(directory.rglob("*"), key=lambda p: str(p).lower())
-        except Exception:
-            return out
-        for path in candidates:
-            try:
-                if path.is_file() and _is_media_path(path):
-                    out.append(path)
-                    if len(out) >= limit:
-                        break
-            except OSError:
-                continue
-        return out
+            while pending:
+                current = pending.pop()
+                with os.scandir(current) as entries:
+                    for entry in entries:
+                        if entry.is_symlink():
+                            if Path(entry.name).suffix.lower() in extensions:
+                                raise ValueError(f"目录中存在媒体符号链接，请单独选择文件：{entry.name}")
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                        elif Path(entry.name).suffix.lower() in extensions and entry.is_file(follow_symlinks=False):
+                            seen.add(entry.path)
+                            if len(seen) > DIRECTORY_MAX_FILES:
+                                raise ValueError(f"一次最多处理 {DIRECTORY_MAX_FILES} 个媒体文件，请分批选择")
+                            out.append(Path(entry.path))
+        except OSError as exc:
+            raise ValueError(f"无法完整读取目录，请检查路径和权限：{current}") from exc
+        return sorted(out, key=lambda p: (str(p).lower(), str(p)))
 
     # ------------------------------------------------------------------
     async def _revise_in_job(self, job: Dict[str, Any], item: Dict[str, Any]) -> Dict[str, Any]:
@@ -2135,17 +2158,13 @@ class VideoNormalizer(_PluginBase):
                 if not target.exists():
                     return _fail("路径不存在：%s" % target)
                 if target.is_dir():
-                    if str(target) not in seen_folders:
-                        seen_folders.add(str(target))
-                        folder_paths.append(target)
+                    if str(target) in seen_folders:
+                        continue
+                    seen_folders.add(str(target))
+                    folder_paths.append(target)
                     if body.get("exact"):
                         continue
-                    found = self._collect_media_files(target, DIRECTORY_MAX_FILES + 1)
-                    if len(files) + len(found) > DIRECTORY_MAX_FILES:
-                        return _fail(
-                            "一次最多预览 %d 个媒体文件；所选目录内容过多，请减少选择或分批处理"
-                            % DIRECTORY_MAX_FILES
-                        )
+                    found = await asyncio.to_thread(self._collect_media_files, target, seen)
                     for file_path in found:
                         if str(file_path) not in seen:
                             seen.add(str(file_path))
@@ -2726,12 +2745,26 @@ class VideoNormalizer(_PluginBase):
 
     def _save_history(self, records: List[Dict[str, Any]]) -> None:
         self.save_data(HISTORY_KEY, records)
+        queue = getattr(self, "_rename_queue", None)
+        if queue:
+            queue.local_revision += 1
+            if queue.history:
+                queue.history.invalidate(False)
 
-    async def api_history(self, limit: Optional[int] = None) -> Dict[str, Any]:
+    async def api_history(self, limit: Optional[int] = None, page: Optional[int] = None,
+                          page_size: int = 20, q: str = "") -> Dict[str, Any]:
         try:
             records = self._load_history()
+            term = q.strip().casefold()
+            if term:
+                records = [r for r in records if any(term in str(r.get(k) or "").casefold()
+                           for k in ("title", "original_name", "new_name", "original_path", "new_path"))]
             records.sort(key=lambda item: item.get("ts") or "", reverse=True)
             total = len(records)
+            if page is not None:
+                meta = task_history.bounds(page, page_size, total)
+                start = (meta["page"] - 1) * meta["page_size"]
+                return _ok(dict(meta, items=records[start:start + meta["page_size"]]))
             if limit is not None:
                 try:
                     count = int(limit)

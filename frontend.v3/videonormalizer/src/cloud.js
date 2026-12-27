@@ -29,9 +29,11 @@ export function cloudInput(path) {
   return { name, parents:parts.slice(-2) }
 }
 
-export function probeInput(storage, entry) {
+export function probeInput(storage, entry, force = false) {
   if (!storage || !entry?.is_media || !entry.fileid || !entry.modified || !entry.size) return null
-  return { storage, path:entry.path, fileid:entry.fileid, size:entry.size, mtime:entry.modified }
+  const input = { storage, path:entry.path, fileid:entry.fileid, size:entry.size, mtime:entry.modified }
+  if (force) input.force = true
+  return input
 }
 
 // Keep native IDs as strings even when they exceed Number.MAX_SAFE_INTEGER.

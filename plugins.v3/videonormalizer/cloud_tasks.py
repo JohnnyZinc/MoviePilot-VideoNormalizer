@@ -399,7 +399,7 @@ async def prepare(queue, job, row, index):
         check_scope(job["storage"], path, job["admin"])
         while job["state"] == "running" and not job.get("cancel"):
             try:
-                result, status = await asyncio.to_thread(cloud_probe.cache.read, key)
+                result, status = await queue.plugin.read_cloud_probe(key, job["admin"])
                 break
             except cloud_probe.ProbeBusy:
                 job["current"] = "等待探测 " + path.name
@@ -580,6 +580,9 @@ def compact(queue, job):
 
 
 def public_rows(job, seen):
+    active = job["state"] in tasks.ACTIVE
+    moves = [(P(r["path"]), P(r["path"]).with_name(r["target"])) for r in job["rows"]
+             if r["folder"] and r["state"] == "ok"] if active else []
     for row in job["rows"]:
         key = (job["storage"], row["fileid"])
         stale = job.get("stale_selection")
@@ -587,19 +590,19 @@ def public_rows(job, seen):
             continue
         if not stale:
             seen.add(key)
-        path = P(row["path"])
-        if job["state"] in tasks.ACTIVE:
+        path = row["path"]
+        if active and (moves or row["state"] == "ok"):
+            path = P(path)
             if row["state"] == "ok":
                 path = path.with_name(row["target"])
-            for parent in job["rows"]:
-                if parent["folder"] and parent["state"] == "ok":
-                    src = P(parent["path"])
-                    if src in path.parents:
-                        path = src.with_name(parent["target"]) / path.relative_to(src)
-        original = P(row["origin"]).name
-        yield dict(path=str(path), original=original, folder=row["folder"], storage=job["storage"],
+            for src, dst in moves:
+                if src in path.parents:
+                    path = dst / path.relative_to(src)
+            path = str(path)
+        original = row["origin"].rsplit("/", 1)[-1]
+        yield dict(path=path, original=original, folder=row["folder"], storage=job["storage"],
                    folder_only=row.get("folder_only", False),
                    fileid=row["fileid"], size=row["size"], modified=row["mtime"],
                    is_media=not row["folder"], state=row["state"], error=row.get("error"),
-                   exception=row.get("exception"), id=row["fileid"] if not stale and original != path.name else None,
+                   exception=row.get("exception"), id=row["fileid"] if not stale and original != path.rsplit("/", 1)[-1] else None,
                    operation_id=job["id"])

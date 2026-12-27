@@ -44,6 +44,9 @@ test('browse a single folder with a string ID and pass names only to the preview
     storage:'a',path:'/one/two/three/Film.MKV',fileid:'123',size:999,mtime:111,
   })
   assert.equal(probeInput('a',result.entries[1]),null)
+  assert.equal(probeInput('a',result.entries[0],true).force,true)
+  assert.equal(probeInput('a',result.entries[0]).force,undefined)
+  assert.equal(probeInput('a',result.entries[1],true),null)
   await assert.rejects(cloudDirectory(api,'local','/'))
 })
 

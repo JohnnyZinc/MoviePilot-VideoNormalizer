@@ -1,15 +1,17 @@
 <script setup>
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
 import { cloudRecords } from '../cloud.js'
-import { compareRecords } from '../nameDiff.js'
+import { active, createTaskFeed } from '../taskFeed.js'
 import { historyTree, selectBranch, defaultSelection } from '../historyTree.js'
 import { createClient, errText } from '../api.js'
 
 const props = defineProps({ api:Object, pluginId:String, taskId:String })
 const emit = defineEmits(['reopen','changed','inspect'])
 const client = createClient(props.api, props.pluginId)
-const tasks = ref([])
-const error = ref('')
+const feed = createTaskFeed(client)
+const { page:result, expanded, detail, detailError, loading, error } = feed
+const header = ref()
+const actionError = ref('')
 const message = ref('')
 const busy = ref(false)
 const confirmBox = ref()
@@ -20,45 +22,36 @@ function ask(text, action) {
   pendingAction = action
   confirmBox.value.showModal()
 }
-const loading = ref(true)
-const expanded = ref(props.taskId || '')
 const selected = ref([])
 const search = ref('')
 const filter = ref('all')
 const page = ref(1)
+const pageSize = ref(20)
+const changingPage = ref(false)
 const labels = { queued:'排队中', running:'执行中', paused:'已暂停', interrupted:'已中断', completed:'已完成', cancelled:'已取消', partial:'待处理', resolved:'已处理' }
-const active = j => ['queued','running','paused','interrupted'].includes(j.state)
-const filters = {
-  all:['全部',()=>true], active:['进行中',active], pending:['待处理',j=>j.pending || j.state==='interrupted'],
-  completed:['已完成',j=>['completed','resolved'].includes(j.state)]
-}
-const filtered = computed(() => {
-  const q = search.value.toLowerCase().trim()
-  return tasks.value.filter(j => filters[filter.value][1](j) && (!q || j.title.toLowerCase().includes(q) ||
-    j.items.some(r => [r.path,r.original,r.error].some(s=>s?.toLowerCase().includes(q)))))
-})
-const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / 20)))
-const visible = computed(() => filtered.value.slice((page.value-1)*20,page.value*20))
+const filters = { all:'全部', active:'进行中', pending:'待处理', completed:'已完成' }
+const visible = computed(() => changingPage.value ? [] :
+  result.value.items.map(j => j.id === detail.value?.id ? detail.value : j))
 const basename = path => path.split('/').pop()
 const directory = path => path.slice(0,path.lastIndexOf('/')) || '/'
 const onlyExceptions = ref(false)
 const collapsed = ref(new Set())
 const scope = j => onlyExceptions.value ? j.items.filter(r => r.exception) : j.items
-const chosen = j => scope(j).filter(r=>selected.value.includes(r.path))
+const checked = computed(() => new Set(selected.value))
+const chosen = computed(() => detail.value ? scope(detail.value).filter(r=>checked.value.has(r.path)) : [])
 function filterExceptions(job) {
   if (expanded.value !== job.id) toggle(job)
   onlyExceptions.value = !onlyExceptions.value
   collapsed.value.clear()
 }
 const opened = ref(new Set())
-const roots = computed(() => historyTree(tasks.value.find(j => j.id === expanded.value)?.items || []))
+const roots = computed(() => historyTree(detail.value?.items || []))
 const rows = computed(() => {
-  const checked = new Set(selected.value)
   function flatten(nodes) {
     return nodes.flatMap(node => {
       if (onlyExceptions.value && !node.exceptions) return []
       const open = onlyExceptions.value ? !collapsed.value.has(node.item.path) : opened.value.has(node.item.path)
-      const count = node.branch.filter(r => checked.has(r.path)).length
+      const count = node.branch.filter(r => checked.value.has(r.path)).length
       return [{ node, r:node.item, open, count }, ...(open ? flatten(node.children) : [])]
     })
   }
@@ -72,51 +65,107 @@ function toggleFolder(path) {
 function toggle(job) {
   onlyExceptions.value = false
   opened.value.clear()
-  expanded.value = expanded.value === job.id ? '' : job.id
-  selected.value = defaultSelection(job).map(r=>r.path)
+  if (expanded.value === job.id) feed.close()
+  else feed.open(job.id)
 }
-let timer, version=0
+watch(detail, (job, previous) => {
+  if (!job) {
+    selected.value = []
+    opened.value.clear()
+    collapsed.value.clear()
+    return
+  }
+  if (!job.exceptions) onlyExceptions.value = false
+  if (!previous || previous.id !== job.id || (active(previous) && !active(job))) {
+    selected.value = defaultSelection(job).map(r => r.path)
+  } else {
+    const paths = new Set(job.items.map(r => r.path))
+    selected.value = selected.value.filter(p => paths.has(p))
+  }
+})
+
+let timer, version = 0, navigation = 0, focus = props.taskId || '', disposed = false
 async function refresh() {
   clearTimeout(timer)
   const id = ++version
-  try {
-    const data = await client.get('tasks')
-    if (id !== version) return
-    const jobs = data.items || []
-    for (const job of jobs) if (!active(job)) compareRecords(job)
-    tasks.value = jobs
-    if (!jobs.find(j => j.id === expanded.value)?.exceptions) onlyExceptions.value = false
-    if (loading.value && expanded.value) {
-      const index = tasks.value.findIndex(j=>j.id===expanded.value)
-      if (index>=0) {
-        selected.value = defaultSelection(tasks.value[index]).map(r=>r.path)
-        page.value = Math.floor(index/20)+1
-      }
-    }
-    page.value = Math.min(page.value,pages.value)
-    error.value = ''
-  } catch (e) { if (id===version) error.value = errText(e) }
-  finally {
-    if (id===version) {
-      loading.value = false
-      if (tasks.value.some(j=>['running','queued'].includes(j.state))) timer=setTimeout(refresh,1800)
+  await feed.load({ page:page.value, page_size:pageSize.value, status:filter.value, q:search.value.trim(), focus })
+  if (id !== version) return
+  if (!error.value) {
+    changingPage.value = false
+    page.value = result.value.page
+    if (focus) {
+      focus = ''
+      await nextTick()
+      header.value?.parentElement.querySelector('[aria-expanded=true].heading')?.scrollIntoView({ block:'center' })
     }
   }
+  if (id === version && !document.hidden && (result.value.polling || error.value)) {
+    timer = setTimeout(refresh, error.value ? 8000 : 1800)
+  }
 }
-onMounted(refresh)
-onBeforeUnmount(()=>{ clearTimeout(timer); version++ })
+function goPage(number, status = filter.value, delay = 0) {
+  clearTimeout(timer)
+  ++version
+  ++navigation
+  changingPage.value = true
+  feed.cancel()
+  focus = actionError.value = message.value = ''
+  page.value = number
+  filter.value = status
+  if (delay) timer = setTimeout(refresh, delay)
+  else {
+    refresh()
+    if (header.value?.getBoundingClientRect().top < 0) header.value.scrollIntoView({ block:'start' })
+  }
+}
+watch(search, () => goPage(1, filter.value, 260))
+function visibilityChanged() {
+  clearTimeout(timer)
+  if (!document.hidden) refresh()
+}
+onMounted(() => {
+  document.addEventListener('visibilitychange', visibilityChanged)
+  refresh()
+})
+onBeforeUnmount(() => {
+  disposed = true
+  document.removeEventListener('visibilitychange', visibilityChanged)
+  clearTimeout(timer)
+  ++version
+  feed.cancel()
+})
+async function quickAction(card, retryRestore = false) {
+  if (busy.value) return
+  const id = navigation
+  busy.value = true
+  actionError.value = ''
+  try {
+    const job = await feed.read(card.id, detail.value?.id === card.id ? detail.value : null)
+    if (disposed || id !== navigation) return
+    if (job.revision !== card.revision || active(job) || job.stale_selection ||
+        !visible.value.some(j => j.id === card.id && j.revision === card.revision)) {
+      actionError.value = '任务记录已更新，请核对后再操作。'
+      await refresh()
+      return
+    }
+    if (retryRestore) restore(job.items.filter(r=>r.state==='failed'))
+    else reopen(defaultSelection(job), job)
+  } catch (e) { actionError.value = errText(e) }
+  finally { busy.value = false }
+}
 async function send(body) {
   if (busy.value) return
   busy.value = true
-  error.value = message.value = ''
+  actionError.value = message.value = ''
   try {
     const response = await client.post(body.storage ? 'cloud_task' : 'task',body)
+    if (disposed) return
     if (response?.message) message.value = response.message
-    if (body.mode) { page.value=1; filter.value='all'; search.value=''; expanded.value='' }
+    if (body.mode) { page.value=1; filter.value='all'; search.value=''; feed.close(); await nextTick() }
     if (body.action==='forget') message.value='已删除记录，磁盘文件未变动。'
     await refresh()
     emit('changed')
-  } catch(e) { error.value=errText(e) }
+  } catch(e) { actionError.value=errText(e) }
   finally { busy.value=false }
 }
 function control(j,action) {
@@ -151,16 +200,29 @@ function elapsed(j) {
       <p>{{ prompt }}</p>
       <footer><button autofocus @click="confirmBox.close()">返回</button><button class="primary" @click="confirmBox.close(); pendingAction()">确认</button></footer>
     </dialog>
-    <header>
+    <header ref="header">
       <nav>
-        <button v-for="([label,test],key) in filters" :key="key" :aria-pressed="filter===key" @click="filter=key;page=1">{{ label }} {{ tasks.filter(test).length }}</button>
+        <button v-for="(label,key) in filters" :key="key" :aria-pressed="filter===key" @click="goPage(1,key)">{{ label }} {{ result.counts[key] ?? 0 }}</button>
       </nav>
-      <input type="search" v-model="search" placeholder="搜索作品、原名或当前名称" aria-label="搜索记录" @input="page=1" />
+      <input type="search" v-model="search" placeholder="搜索作品、原名或当前名称" aria-label="搜索记录" />
       <button @click="refresh">刷新</button>
     </header>
-    <p v-if="error" role="alert">{{ error }}</p>
+    <div v-if="result.counts.all > 20 || search" class="pager">
+      <small>共 {{ result.total }} 条</small>
+      <select v-model.number="pageSize" aria-label="每页任务数" @change="goPage(1)">
+        <option v-for="n in [20,50,100]" :key="n" :value="n">每页 {{ n }} 条</option>
+      </select>
+      <template v-if="result.pages > 1">
+        <button :disabled="page <= 1" @click="goPage(page-1)" aria-label="上一页">‹</button>
+        <select aria-label="跳转到任务页" :value="page" @change="goPage(Number($event.target.value))">
+          <option v-for="n in result.pages" :key="n" :value="n">{{ n }} / {{ result.pages }}</option>
+        </select>
+        <button :disabled="page >= result.pages" @click="goPage(page+1)" aria-label="下一页">›</button>
+      </template>
+    </div>
+    <p v-if="error || actionError" role="alert">{{ error || actionError }}</p>
     <p v-if="message" role="status">{{ message }}</p>
-    <p v-if="!visible.length && !error" class="empty">{{ loading?'读取任务中…':tasks.length?'没有匹配的任务':'还没有改名任务' }}</p>
+    <p v-if="!visible.length && !error" class="empty">{{ loading || changingPage ? '读取任务中…':result.counts.all?'没有匹配的任务':'还没有改名任务' }}</p>
     <article v-for="j in visible" :key="j.id">
       <div class="top">
         <button class="heading" :aria-expanded="expanded===j.id" @click="toggle(j)">
@@ -177,16 +239,16 @@ function elapsed(j) {
           <button :disabled="busy" @click="control(j,'cancel')">取消</button>
         </div>
         <div v-else-if="j.stale_selection && j.pending" class="actions">
-          <button v-if="j.items.length===1 && j.items[0].folder" class="primary" :disabled="busy" @click="control(j,'reconcile')">核对目录</button>
+          <button v-if="j.can_reconcile" class="primary" :disabled="busy" @click="control(j,'reconcile')">核对目录</button>
           <button :disabled="busy" @click="control(j,'dismiss')">忽略提醒</button>
         </div>
-        <button class="primary" v-else-if="j.storage && j.mode==='restore' && j.pending" @click="restore(j.items.filter(r=>r.state==='failed'))">重试恢复</button>
-        <button class="primary" v-else-if="defaultSelection(j).length" @click="reopen(defaultSelection(j),j)">重新命名</button>
+        <button class="primary" :disabled="busy" v-else-if="j.storage && j.mode==='restore' && j.pending" @click="quickAction(j,true)">重试恢复</button>
+        <button class="primary" :disabled="busy" v-else-if="!j.stale_selection && j.total" @click="quickAction(j)">重新命名</button>
         <button @click="toggle(j)">{{ expanded===j.id?'收起':'详情' }}</button>
       </div>
       <div v-if="j.stale_selection" class="stats">
         <span v-if="!j.pending">已忽略过期选择，网盘未改动。</span>
-        <span v-else-if="j.items.length===1 && j.items[0].folder">旧目录已失效，本次未改名。核对 115 目录 ID 后可找回原任务记录。</span>
+        <span v-else-if="j.can_reconcile">旧目录已失效，本次未改名。核对 115 目录 ID 后可找回原任务记录。</span>
         <span v-else>目录已变化，本批未改名。请刷新文件浏览后重新选择。</span>
       </div>
       <div v-else class="stats">
@@ -200,7 +262,11 @@ function elapsed(j) {
       <progress v-if="active(j)" :value="j.mode==='direct' ? j.done+j.prepared : j.done" :max="j.mode==='direct' ? 2*j.total : j.total" />
       <small v-if="active(j) && j.current">{{ j.current }}</small>
       <p v-if="j.message" role="alert">{{ j.message }}</p>
-      <div v-if="expanded===j.id && j.stale_selection" class="details">
+      <div v-if="expanded===j.id && !j.items" class="details tools">
+        <template v-if="detailError"><span role="alert">{{ detailError }}</span><button @click="feed.open(j.id)">重试</button></template>
+        <small v-else role="status">正在读取明细…</small>
+      </div>
+      <div v-else-if="expanded===j.id && j.stale_selection" class="details">
         <div class="tools" v-for="r in j.items" :key="r.fileid">
           <span>{{ r.path }}</span>
           <button @click="emit('reopen',{storage:j.storage,directory:directory(r.path)})">打开所在目录</button>
@@ -209,11 +275,11 @@ function elapsed(j) {
       <div v-else-if="expanded===j.id" class="details">
         <p v-if="!j.items.length">正在准备任务…</p>
         <div v-else-if="!active(j)" class="tools">
-          <label><input type="checkbox" :indeterminate="chosen(j).length>0 && chosen(j).length<scope(j).length"
-            :checked="chosen(j).length===scope(j).length" @change="selected=$event.target.checked?scope(j).map(r=>r.path):[]" />
+          <label><input type="checkbox" :indeterminate="chosen.length>0 && chosen.length<scope(j).length"
+            :checked="chosen.length===scope(j).length" @change="selected=$event.target.checked?scope(j).map(r=>r.path):[]" />
             {{ onlyExceptions ? '全选例外' : '全选' }} {{ scope(j).length }} 项</label>
-          <button :disabled="!chosen(j).length" @click="reopen(chosen(j),j)">重新命名（{{ chosen(j).length }}）</button>
-          <button :disabled="busy || !chosen(j).some(r=>r.id)" @click="restore(chosen(j))">恢复原名</button>
+          <button :disabled="!chosen.length" @click="reopen(chosen,j)">重新命名（{{ chosen.length }}）</button>
+          <button :disabled="busy || !chosen.some(r=>r.id)" @click="restore(chosen)">恢复原名</button>
         </div>
         <div class="row" v-for="{node,r,open,count} in rows" :key="r.path"
           :style="{ '--level': Math.min(node.depth, 5) }" :class="{ branch:r.folder }">
@@ -257,7 +323,7 @@ function elapsed(j) {
         </div>
       </div>
     </article>
-    <footer v-if="pages>1"><button :disabled="page<=1" @click="page--">上一页</button>{{ page }} / {{ pages }}<button :disabled="page>=pages" @click="page++">下一页</button></footer>
+    <footer v-if="result.pages>1"><button :disabled="page<=1" @click="goPage(page-1)">上一页</button>{{ page }} / {{ result.pages }}<button :disabled="page>=result.pages" @click="goPage(page+1)">下一页</button></footer>
   </section>
 </template>
 
@@ -267,7 +333,11 @@ dialog::backdrop { background:#09091888 }
 dialog footer { padding:20px 0 0; justify-content:flex-end }
 .jobs { min-width:0; overflow-wrap:anywhere; padding-bottom:130px }
 header,nav,.top,.actions,.tools,.row,footer,.stats,label { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
-header { margin:4px 0 16px }
+header { margin:4px 0 16px; scroll-margin-top:84px }
+.pager { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin:-4px 0 12px; font-size:13px }
+.pager small { margin-right:auto }
+.pager button { padding:1px 10px; font-size:18px; line-height:24px }
+.pager select { appearance:auto; cursor:pointer; color:inherit; background:rgb(var(--v-theme-surface,255,255,255)); padding:3px 6px; border:1px solid var(--vn-line); border-radius:7px }
 nav { margin-right:auto; gap:4px }
 button,input[type=search] { font:inherit; color:inherit; border:1px solid var(--vn-line); padding:6px 12px; border-radius:8px; background:transparent; min-width:0 }
 button,summary { cursor:pointer; font-size:13px }

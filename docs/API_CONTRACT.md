@@ -18,6 +18,19 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 ## 端点
 
+### GET `/tasks`（v2.0.0-beta.11）
+
+无查询参数时继续提供旧版的完整 `items`。记录页使用 `?page=1&page_size=20&status=all`，后端在内存 SQLite 中索引有效记录，先检查 MP 的网盘浏览权限和目录范围，再统计、筛选和分页。索引可在重启后重建，不改动任务和文件谱系。
+
+- `page` 从 1 开始，越界时调整至最近的有效页。每页 1 到 100 条。可按 `status=all|active|pending|completed` 筛选，`q` 在任务标题、文件路径、最初名称和错误信息中查找字面子串，忽略大小写。可传 `focus=<任务 ID>` 定位到该任务所在页。
+- `data` 包含 `page, page_size, pages, total, counts, polling, order, items`。`counts` 是当前账号可见的各状态总数，`total` 是筛选后的结果数。`order` 是本页所有任务 ID，`items` 只返回摘要，附带 `revision`。失效目录的 `can_reconcile` 指示能否核对单目录。
+- 有排队或执行中任务时 `polling=true`。刷新可传 `known=<本页 revision 按顺序用逗号连接>`。客户端按 ID 合并返回的摘要，按 `order` 排序并移除离开本页的项目。整页无变化时返回 `unchanged=true, items=[]`，省略 `order`，仍需更新页数、统计和轮询标志。
+- `?detail=<任务 ID>` 返回 `data.item`，包含该任务的 `items` 完整明细。传入该任务的 `known=<revision>` 后，未变化时只返回 `unchanged=true`。可增量合并时，`item` 只包含摘要，`patch` 中的每个 `[从 0 开始的行号, 新行]` 替换对应明细。重启或明细数量变化后返回完整明细。不可见或已失效任务返回相同错误。
+
+### POST `/cloud_probe`
+
+提交 `storage, path, fileid, size, mtime`，可选布尔字段 `force`。普通请求可复用同一 MP 存储实例、文件 ID、大小和修改时间的成功实测结果，受限账号额外匹配路径。传 `force=true` 会跳过缓存，但仍执行权限、文件身份、限流和并发检查。成功实测规格最多保留 30 天、10,000 项，失败结果不覆盖成功缓存。缓存读取失败会尝试正常探测。
+
 ### 直接命名入队去重（v2.0.0-beta.10）
 
 文件浏览通过 `POST /task` 或 `POST /cloud_task` 提交普通 `direct` 请求时，自动跳过未结束的命名任务已覆盖的项目。响应的 `data.skipped` 是跳过的输入项数，没有重复项时省略。全部重复返回 `success: true` 和 `data: {id: null, total: 0, skipped: N}`，不会创建空任务。部分重复时 `id` 和 `total` 只对应新任务。预览、纠错、恢复以及未被完整覆盖的父目录仍执行冲突检查。
@@ -80,7 +93,7 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 }
 ```
 
-- 目录：立刻返回后台任务快照（`state=running`），递归最多 500 个媒体文件，每个文件真实 ffprobe，4 并发；
+- 目录预览立刻返回 `state=running, scanning=true`。扫描完成后 `scanning=false` 并提供总数，发现第 501 个视频时以 `state=error` 结束，不签发部分预览令牌。上限内每个文件真实 ffprobe，4 并发。
   前端用 `/preview_job` 轮询。快照包含 `folders: [FolderItem]`（当前目录自身的规范改名项）与 `items: [PreviewItem]`（目录内媒体文件）；
   v0.8 起 `directory_recognition` 仍保留用于兼容，但 UI 不再重复显示目录识别行，而是展示文件夹项。
 
@@ -257,6 +270,8 @@ v0.8 起直接选择的目录还会出现在快照 `folders: [FolderItem]`，点
 
 ### GET `/history`（可带 `?limit=N`，省略即全部）
 
+本地旧版历史接口也支持 `page`、`page_size` 和 `q`。指定 `page` 时按页返回记录及匹配总数，忽略 `limit`。本地与网盘合并的任务记录请使用 `/tasks`。
+
 `data`: `{"items": [...全部记录...], "total": 总记录数}`（按 `ts` 新在前）。
 记录字段：`id, ts, original_path, new_path, original_name, old_name, new_name, title, tmdb_id, media_source, media_id, year, media_type, size, status:"completed"|"undone", undone_at, warnings, lineage_id, origin_path, origin_name, origin_directory, lineage_step`；v0.8 文件夹记录额外 `kind:"folder"`、`media_type:"文件夹"`、`size:null`、`lineage_id:null`。
 
@@ -274,10 +289,9 @@ v0.8 起直接选择的目录还会出现在快照 `folders: [FolderItem]`，点
 同时移除该文件的最初文件名关联与保存的人工修正（下次再规范 A 视为全新首次）。校验 original 不存在、new 存在。
 v0.8 文件夹记录（`kind:"folder"`）：把新目录改回原目录，并把其下子项历史的 `new_path` 与谱系 `current_path` 从新目录迁回原目录。普通文件回滚时若原父目录不存在，会提示先回滚父文件夹。
 
-## 前端组件（v0.9）
+## 前端组件
 
-- `VideoNormalizerPanel.vue`：外壳 → 页标题 + 两个标签「文件管理」「改名记录」+ 文件管理页顶部刷新图标；
-  `RenameWorkspace` 用 `v-show` 保留浏览状态，`HistoryWorkspace` 每次进入重新拉取 `/history`。
+- `VideoNormalizerPanel.vue` 提供「文件浏览」和「任务记录」两个标签。`RenameWorkspace` 用 `v-show` 保留浏览状态，`HistoryWorkspace` 每次进入时查询 `/tasks`。
 - `RenameWorkspace.vue`：**v0.7 复刻 MP 文件管理**：深/浅主题跟随；「本地」+ 面包屑 + 返回上一级，点击「本地」展开绝对路径输入；
   工具条含「目录树」懒加载侧栏（展开当前路径并高亮）、通配符搜索（`*` `?`）、`Aa` 忽略大小写开关、「选择」多选模式；
   列表列文件名/大小/修改时间/三点菜单，表头可排序，首批 200 项、加载更多每次 +200；
@@ -295,10 +309,7 @@ v0.8 文件夹记录（`kind:"folder"`）：把新目录改回原目录，并把
   v0.6 在多选/递归目录任务完成后增加「电视剧批次基准」面板：基准集选择、TMDB 剧集 ID 加载、剧集组与组内季选择、输出季号、
   共享原文件名信息、应用到全部；跨季制作组冲突时显示继续统一/取消分批二选一；应用后显示批次标签、映射标签与差异列表；
   需确认差异项在筛选栏单独计数并从「确认一致项」批量按钮中排除。
-- `HistoryWorkspace.vue`：**像 MP 媒体整理**：顶部统计 + 搜索 + 分组（按日期/按作品/按状态/不分组，可折叠）；
-  每条记录卡片展示作品名、类别/年份、状态、修改前路径 → 修改后路径、文件大小、时间、「重新规范」与「回滚」；
-  每页 20/50/100 条，底部分页。「重新规范」切到改名页并预览该记录当前最新文件路径，仍以最初文件名 A 为识别基准；
-  文件已被外部改名时提示路径不存在。回滚后切回改名页会刷新当前目录。
+- `HistoryWorkspace.vue` 提供状态筛选、跨页搜索、任务树、规格例外、重新命名和恢复原名。每页 20、50 或 100 条。运行期间每 1.8 秒增量更新当前页和已展开的任务，切到后台暂停轮询，恢复可见后立即更新。
 - `Config.vue`：只有启用开关；不再编辑根目录。
 - `Page.vue` / `AppPage.vue`：复用上述面板，分别用于插件详情弹窗与侧栏全页。
 

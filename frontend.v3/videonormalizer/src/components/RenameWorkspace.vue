@@ -40,6 +40,7 @@ const storageError = ref('')
 let localPath = ''
 let browseVersion = 0
 function switchStorage(id, target) {
+  forceProbe.value = false
   if (!cloud.value) localPath = currentPath.value
   storage.value = id
   cloudIds.clear()
@@ -1452,6 +1453,7 @@ function submitted() {
 const submitting = ref(false)
 const cloudPreview = ref(false)
 const probeCloud = ref(true)
+const forceProbe = ref(false)
 const cloudProgress = reactive({ done:0, total:0, stop:false })
 const measured = item => !!item.probe?.ok && !item.probe._from_filename
 const cloudSummary = computed(() => {
@@ -1471,10 +1473,12 @@ function previewCloud(paths, records = null) {
     const items = []
     const lookup = new Map((records || entries.value).map(entry => [entry.path, entry]))
     const useProbe = probeCloud.value
+    const force = useProbe && forceProbe.value
+    forceProbe.value = false
     for (const path of paths) {
       if (version !== requestVersion || cloudProgress.stop) break
       previewLabel.value = '115 · 正在识别 ' + (items.length + 1) + ' / ' + paths.length
-      const input = useProbe && probeInput(store, lookup.get(path))
+      const input = useProbe && probeInput(store, lookup.get(path), force)
       let item
       if (input) {
         try {
@@ -1657,9 +1661,14 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="vn-fm-toolbar">
-        <label v-if="cloud" class="vn-small" title="只在预览时分段读取视频。关闭后仅按名称推算。">
-          <input type="checkbox" v-model="probeCloud" /> 预览时探测视频规格
-        </label>
+        <template v-if="cloud">
+          <label class="vn-small" title="只在预览时分段读取视频。关闭后仅按名称推算。">
+            <input type="checkbox" v-model="probeCloud" @change="forceProbe = false" /> 预览时探测视频规格
+          </label>
+          <label v-if="probeCloud" class="vn-small" title="下一次预览会跳过缓存，重新分段读取视频。成功后更新缓存。">
+            <input type="checkbox" v-model="forceProbe" /> 下次预览强制重新探测
+          </label>
+        </template>
         <button v-else type="button" class="vn-fm-outline-btn vn-fm-tree-btn" :aria-pressed="showTree" aria-label="目录树" @click="toggleTree">
           <v-icon icon="mdi-file-tree-outline" size="18" />
           <span>目录树</span>
@@ -1826,15 +1835,16 @@ onBeforeUnmount(() => {
 
           <template v-if="preview">
             <div v-if="isJobRunning" class="vn-jobbar">
-              <div class="vn-job-head">
+              <div v-if="preview.scanning" class="vn-job-head" role="status">正在扫描目录…</div>
+              <div v-else class="vn-job-head">
                 <span><strong>正在探测</strong> <span class="vn-muted vn-small">{{ preview.processed || 0 }} / {{ preview.total || 0 }} 项</span></span>
                 <span class="vn-job-pct">{{ jobPercent }}%</span>
               </div>
-              <div class="vn-progress" role="progressbar" :aria-valuenow="jobPercent" aria-valuemin="0" aria-valuemax="100">
+              <div v-if="!preview.scanning" class="vn-progress" role="progressbar" :aria-valuenow="jobPercent" aria-valuemin="0" aria-valuemax="100">
                 <span :style="{ width: jobPercent + '%' }"></span>
               </div>
             </div>
-            <div v-if="preview.state === 'error'" class="vn-error">{{ preview.error || '预览任务失败' }}</div>
+            <div v-if="preview.state === 'error' && !previewError" class="vn-error">{{ preview.error || '预览任务失败' }}</div>
 
             <PreviewHeading v-if="!isJobRunning && mediaItems.length" :items="mediaItems" :fallback="primaryPreviewRecognition">
               <button v-if="showBatchPanel" type="button" class="vn-btn vn-btn-sm" :aria-expanded="batchOpen" @click="batchOpen = !batchOpen">{{ batchOpen ? '收起编辑' : mediaItems.length > 1 ? '整批指定剧集 / TMDB' : '指定剧集 / TMDB' }}</button>

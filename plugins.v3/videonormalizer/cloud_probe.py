@@ -1,4 +1,6 @@
 """Read-only range sampling via MoviePilot's own u115 storage instance."""
+import hashlib
+import json
 from collections import OrderedDict
 from copy import deepcopy
 from math import isfinite
@@ -8,7 +10,7 @@ from threading import Lock
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
-from . import probe
+from . import probe, probe_cache
 
 HEAD = 4 * 1024 * 1024
 TAIL = 8 * 1024 * 1024
@@ -201,25 +203,45 @@ def fetch(key):
 
 class ProbeCache:
     """One active sampler per MP process. Never cache credentials, URLs or media bytes."""
-    def __init__(self):
+    def __init__(self, database=None):
+        self.database = database
         self.lock = Lock()
         self.results = OrderedDict()
         self.next_start = 0
         self.cooldown = 0
 
-    def read(self, key):
+    def remember(self, identity, result, ttl=TTL):
+        self.results[identity] = monotonic() + ttl, deepcopy(result)
+        self.results.move_to_end(identity)
+        if len(self.results) > 512:
+            self.results.popitem(last=False)
+
+    def read(self, key, *, force=False, restricted=False, database=None):
         if not resolve_store(key[0]):
             raise ValueError
         if PurePosixPath(key[1]).suffix.lower() not in FORMATS:
             return None, "该格式暂不支持分段探测"
+        store, path, fid, size, stamp = key
+        # For scoped users a cached response must also prove that the supplied
+        # ID was measured at this exact, authorized path.
+        signature = (store, fid, size, stamp, path if restricted else None)
+        fingerprint = hashlib.sha256(json.dumps(signature).encode()).hexdigest()
+        database = database or self.database
+        memory_key = (database, fingerprint)
         if not self.lock.acquire(timeout=LOCK_TIMEOUT):
             raise ProbeBusy("已有探测正在执行，稍后再试")
         try:
             now = monotonic()
-            cached = self.results.get(key)
-            if cached and now < cached[0]:
-                self.results.move_to_end(key)
-                return deepcopy(cached[1]), "缓存"
+            if not force:
+                cached = self.results.get(memory_key)
+                if cached and now < cached[0]:
+                    self.results.move_to_end(memory_key)
+                    return deepcopy(cached[1]), "缓存"
+                saved = probe_cache.load(database, fingerprint)
+                if saved:
+                    result, remaining = saved
+                    self.remember(memory_key, result, min(TTL, remaining))
+                    return result, "缓存"
             if self.cooldown > now:
                 return None, f"探测已暂停，约 {int(self.cooldown-now)+1} 秒后可再试"
             if now < self.next_start:
@@ -234,9 +256,8 @@ class ProbeCache:
                 # Network exceptions can include signed URLs.
                 self.cooldown = monotonic() + 60
                 return None, "远程探测暂时不可用，已暂停 60 秒"
-            self.results[key] = monotonic() + TTL, deepcopy(result)
-            if len(self.results) > 512:
-                self.results.popitem(last=False)
+            self.remember(memory_key, result)
+            probe_cache.save(database, fingerprint, result)
             return result, "实测"
         finally:
             self.lock.release()
