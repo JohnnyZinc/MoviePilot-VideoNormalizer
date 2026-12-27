@@ -783,7 +783,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "2.0.0-beta.14"
+    plugin_version = "2.0.0-beta.15"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1653,6 +1653,8 @@ class VideoNormalizer(_PluginBase):
             if status == cloud_probe.AUTH_REQUIRED:
                 item["cloud_error"] = "auth_required"
             item["warnings"].insert(0, status + "，仅按文件名推断")
+        elif notice := cloud_probe.container_notice(result, path.suffix.lower()):
+            item["warnings"].insert(0, notice)
         return _ok(item)
 
     async def api_cloud_preview(self, request: Request) -> Dict[str, Any]:

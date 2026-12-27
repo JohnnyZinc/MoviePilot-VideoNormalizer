@@ -52,6 +52,10 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 自 v2.0.0-beta.14 起，MP 原生 115 明确抛出登录检查异常时，预览按名称推断并返回 `cloud_error: "auth_required"`，`cloud_status` 和 `warnings` 给出操作提示。随后 60 秒内，该存储实例的手动预览可读缓存，未命中或强制实测时仍返回授权提示。其他存储实例不受这次授权异常影响。后台任务遇到该异常会中断，等待手动继续。普通网络错误、视频流的 HTTP 401/403 及空列表不会被归为该异常。
 
+自 v2.0.0-beta.15 起，预览和后台任务根据文件结构选择探测方式。EBML 文件头优先进入 Matroska 探测。对 [ISO 基础媒体文件的顶层数据块](https://mp4ra.org/registered-types/boxes)，插件验证完整的 `ftyp` 和 `moov` 或 `mdat` 的边界，支持 32 位及 64 位长度。若 `mdat` 跨过首段且剩余内容在预算内，直接补读其后的数据，在临时稀疏文件里保留原偏移，再交给 ffprobe。最多读取两段，错标为 `.mkv` 的 MP4 仍限制在 16 MiB 内。
+
+实测结果和缓存中的可选字段 `probe.container` 只记录 ffprobe 确认的封装系列 `mp4` 或 `matroska`。与当前文件扩展名不符时，预览的 `warnings` 会说明差异。不根据后缀补齐旧缓存，也不自动改动扩展名。
+
 ### 直接命名入队去重（v2.0.0-beta.10）
 
 文件浏览通过 `POST /task` 或 `POST /cloud_task` 提交普通 `direct` 请求时，自动跳过未结束的命名任务已覆盖的项目。响应的 `data.skipped` 是跳过的输入项数，没有重复项时省略。全部重复返回 `success: true` 和 `data: {id: null, total: 0, skipped: N}`，不会创建空任务。部分重复时 `id` 和 `total` 只对应新任务。预览、纠错、恢复以及未被完整覆盖的父目录仍执行冲突检查。

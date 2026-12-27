@@ -28,6 +28,8 @@ def measured(data):
     result = {k: v for k, v in data.items() if k in _FIELDS and _safe(v)}
     if not all(isinstance(result.get(k), str) and result[k] for k in ("video_format", "video_codec")):
         return None
+    if data.get("container") in ("mp4", "matroska"):
+        result["container"] = data["container"]
     if isinstance(data.get("effects"), list):
         result["effects"] = [e for e in data["effects"] if isinstance(e, str) and _safe(e)]
     for field in ("audio_tracks", "subtitle_tracks"):

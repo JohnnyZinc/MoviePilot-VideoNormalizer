@@ -11,12 +11,14 @@ from threading import Lock
 from time import monotonic, sleep, time
 from urllib.parse import urlsplit
 
-from . import matroska, probe, probe_cache
+from . import isobmff, matroska, probe, probe_cache
 
 HEAD = 4 * 1024 * 1024
 TAIL = 8 * 1024 * 1024
 MP4_LIMIT = 32 * 1024 * 1024
 MATROSKA_LIMIT = 16 * 1024 * 1024
+MP4_SUFFIXES = (".mp4", ".mov", ".m4v")
+MATROSKA_SUFFIXES = (".mkv", ".webm")
 TTL = 6 * 3600
 INTERVAL = 3
 LOCK_TIMEOUT = 4
@@ -167,43 +169,41 @@ def _inspect(sample):
         return None
     result = probe.parse_ffprobe(data)
     if result.get("ok") and result.get("video_format") and result.get("video_codec"):
+        # Only report the demuxer actually used by ffprobe, never an extension hint.
+        formats = ((data.get("format") or {}).get("format_name") or "").split(",")
+        if "mov" in formats or "mp4" in formats:
+            result["container"] = "mp4"
+        elif "matroska" in formats or "webm" in formats:
+            result["container"] = "matroska"
         return result
     return None
 
 
-def _mp4_extra_range(head, size):
+def container_notice(result, suffix):
+    """Compare a measured container with the current name, including after a move."""
+    family = result.get("container")
+    if family == "mp4" and suffix not in MP4_SUFFIXES:
+        label = "MP4 系列"
+    elif family == "matroska" and suffix not in MATROSKA_SUFFIXES:
+        label = "Matroska 系列"
+    else:
+        return None
+    return f"实际为 {label}封装，已按文件内容读取规格。改名时保留原扩展名 {suffix}。"
+
+
+def _mp4_extra_range(head, size, *, layout=None, limit=None):
     """Return one non-overlapping [start, stop) range using top-level ISO BMFF boxes."""
     length = len(head)
-    budget = MP4_LIMIT - length
-    offset = 0
-    # Only follow declared boundaries. An mdat payload may itself contain "moov".
-    for _ in range(256):
-        if offset + 8 > length:
-            break
-        span = int.from_bytes(head[offset:offset + 4], "big")
-        kind = head[offset + 4:offset + 8]
-        header = 8
-        if span == 1:
-            header = 16
-            if offset + header > length:
-                break
-            span = int.from_bytes(head[offset + 8:offset + 16], "big")
-        elif span == 0:
-            span = size - offset
-        end = offset + span
-        if span < header or end > size:
-            break
-        if kind == b"moov":
-            if end > MP4_LIMIT:
-                raise ProbeFailure("MP4 片头索引超出 32 MiB 探测上限")
-            # Even a complete fast-start index can leave too little of the
-            # first video packet for ffprobe to report the pixel format.
-            return length, min(size, max(length, end) + HEAD, MP4_LIMIT)
-        if end >= length:
-            if kind == b"mdat" and 0 < size - end <= budget:
-                return end, size
-            break
-        offset = end
+    limit = MP4_LIMIT if limit is None else limit
+    layout = layout or isobmff.layout(head, size)
+    budget = limit - length
+    if layout.moov_end is not None:
+        if layout.moov_end > limit:
+            raise ProbeFailure(f"MP4 片头索引超出 {limit / 1024**2:g} MiB 探测上限")
+        # A complete fast-start index may still leave a truncated first video packet.
+        return length, min(size, max(length, layout.moov_end) + HEAD, limit)
+    if layout.mdat_end is not None and 0 < size - layout.mdat_end <= budget:
+        return layout.mdat_end, size
     # Unknown layout, fragmented video or malformed header: bounded legacy fallback.
     return max(length, size - min(TAIL, budget)), size
 
@@ -227,11 +227,17 @@ def sample_stream(url, size, suffix):
     if urlsplit(url).scheme not in ("http", "https"):
         raise ProbeFailure("MP 未提供可用的 HTTP 视频流", 60)
     with TemporaryDirectory(prefix="vn115-") as tmp:
-        sample = Path(tmp) / ("sample" + suffix)
         length = min(size, HEAD)
         head = _read_range(url, 0, length - 1, size)
-        mkv = (suffix in (".mkv", ".webm") and head.startswith(b"\x1a\x45\xdf\xa3")
-               and length < min(size, MATROSKA_LIMIT))
+        # Choose the sampling strategy from the bytes. The user's stored
+        # file name and extension never change during a probe.
+        ebml = head.startswith(b"\x1a\x45\xdf\xa3")
+        layout = isobmff.Layout() if ebml else isobmff.layout(head, size)
+        mp4 = not ebml and (layout.branded or suffix in MP4_SUFFIXES)
+        limit = MP4_LIMIT if suffix in MP4_SUFFIXES else min(MATROSKA_LIMIT, MP4_LIMIT)
+        sample_suffix = ".mkv" if ebml else ".mp4" if mp4 else suffix
+        sample = Path(tmp) / ("sample" + sample_suffix)
+        mkv = ebml and length < min(size, MATROSKA_LIMIT)
         if mkv:
             # A truncated attachment precedes all video packets. Do not ask
             # ffprobe to process its incomplete payload.
@@ -239,7 +245,11 @@ def sample_stream(url, size, suffix):
             if jump:
                 return _probe_past_attachment(url, size, sample, length, jump)
         sample.write_bytes(head)
-        result = _inspect(sample)
+        # If mdat fills the prefix and no preceding moov exists, probing the
+        # prefix alone cannot read the index. Seek first and run ffprobe once.
+        index_after_media = (layout.branded and layout.mdat_end is not None
+                             and 0 < size - layout.mdat_end <= limit - length)
+        result = None if index_after_media else _inspect(sample)
         needs_more = not result or not result.get("video_bit") or not result.get("fps")
         if needs_more and mkv:
             end = min(size, MATROSKA_LIMIT)
@@ -249,8 +259,8 @@ def sample_stream(url, size, suffix):
             if not result:
                 raise ProbeFailure(f"ffprobe 读取前 {end / 1024**2:g} MiB 仍未识别视频规格，可能是片头过大或封装异常")
         # Non-faststart MP4 often stores moov at EOF. Keep original offsets via a sparse file.
-        if needs_more and suffix in (".mp4", ".mov", ".m4v") and size > length:
-            offset, stop = _mp4_extra_range(head, size)
+        if needs_more and mp4 and length < min(size, limit):
+            offset, stop = _mp4_extra_range(head, size, layout=layout, limit=limit)
             tail = _read_range(url, offset, stop - 1, size)
             with sample.open("r+b") as out:
                 out.seek(offset)
@@ -260,7 +270,9 @@ def sample_stream(url, size, suffix):
                 amount = (length + len(tail)) / 1024**2
                 raise ProbeFailure(f"MP4 已分段读取 {amount:.2f} MiB，仍无法确认视频规格，请检查索引或封装")
         if not result:
-            raise ProbeFailure("有限分段不足以识别视频规格")
+            if length == size:
+                raise ProbeFailure("已读取完整文件，未识别到有效视频规格，请检查文件能否正常播放")
+            raise ProbeFailure("无法从文件头识别视频规格，请检查实际封装和文件完整性")
         return result
 
 
