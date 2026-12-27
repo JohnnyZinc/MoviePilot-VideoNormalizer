@@ -1,6 +1,7 @@
 """Read-only range sampling via MoviePilot's own u115 storage instance."""
 import hashlib
 import json
+import ssl
 from collections import OrderedDict
 from copy import deepcopy
 from email.utils import parsedate_to_datetime
@@ -131,7 +132,27 @@ def _range_headers(start, end):
             "User-Agent": "W115Storage/2.0"}
 
 
+def _stream_tls_errors():
+    # requests wraps handshake failures. Reading response.raw may instead
+    # raise urllib3's or the standard library's SSL exception directly.
+    try:
+        from requests import exceptions as req
+        from urllib3 import exceptions as raw
+    except ImportError:
+        return (ssl.SSLError,)
+    return ssl.SSLError, req.SSLError, raw.SSLError
+
+
 def _read_range(url, start, end, size):
+    try:
+        return _request_range(url, start, end, size)
+    except _stream_tls_errors():
+        # This signed stream may use a different server from the next file.
+        # Leave provider login, lookup failures and HTTP backoff to the caller.
+        raise ProbeFailure("该视频流的 HTTPS 连接失败，请稍后重试") from None
+
+
+def _request_range(url, start, end, size):
     import requests
 
     # Only consume the requested range, even if a CDN ignores Range or a link expires.
