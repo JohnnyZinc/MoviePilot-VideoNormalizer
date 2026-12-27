@@ -9,11 +9,40 @@ import time
 import uuid
 from collections import Counter
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 log = logging.getLogger(__name__)
 ACTIVE = {"queued", "running", "paused", "interrupted"}
 DONE = {"ok", "failed", "same", "cancelled"}
+
+
+def queued_selection(jobs, storage=None):
+    """Items already covered by unfinished direct naming, before scanning new roots."""
+    path_type = PurePosixPath if storage else Path
+    items, folders = set(), set()
+    for job in jobs:
+        if job.get("storage") != storage or job["state"] not in ACTIVE or job["mode"] != "direct":
+            continue
+        for row in job["rows"]:
+            path = path_type(row["path"])
+            items.add(row["fileid"] if storage else path)
+            if row["folder"] and not job.get("exact", True):
+                folders.add(path)
+            # Successful rows retain their original paths until the batch finishes.
+            if row["state"] == "ok" and row.get("target"):
+                current = path.with_name(row["target"])
+                if not storage:
+                    items.add(current)
+                if path in folders:
+                    folders.add(current)
+    return items, folders
+
+
+def submission_result(job, skipped):
+    result = dict(id=job["id"] if job else None, total=len(job["rows"]) if job else 0)
+    if skipped:
+        result["skipped"] = skipped
+    return result
 
 
 def identity(path):
@@ -285,6 +314,7 @@ class TaskQueue:
         mode = body.get("mode")
         rows = {}
         settings = {}
+        skipped = 0
         history = {r["id"]: r for r in self.plugin._load_history() if r.get("status") == "completed"}
         by_path = {r["new_path"]: r for r in history.values()}
 
@@ -319,10 +349,19 @@ class TaskQueue:
             paths = body.get("paths")
             if not isinstance(paths, list) or not 1 <= len(paths) <= 2 * DIRECTORY_MAX_FILES:
                 raise ValueError("请选择文件或文件夹")
+            # Never silently change the scope/order of a correction or preview.
+            simple = not (body.get("exact") or body.get("reset_correction")
+                          or body.get("overrides") or body.get("candidate"))
+            busy, folders = queued_selection(self.jobs.values()) if simple else (set(), set())
+            selected = set()
             for raw in paths:
                 path = self.plugin._resolve_allowed(raw)
                 if Path(raw).is_symlink():
                     raise ValueError("不能直接处理符号链接")
+                if simple and (path in busy or path in selected or any(p in folders for p in path.parents)):
+                    skipped += 1
+                    continue
+                selected.add(path)
                 if path.is_dir() and not body.get("exact"):
                     children = self.plugin._collect_media_files(path, DIRECTORY_MAX_FILES + 1)
                     if not children or len(children) > DIRECTORY_MAX_FILES:
@@ -332,6 +371,8 @@ class TaskQueue:
                 add(path)
                 if len(rows) > 2 * DIRECTORY_MAX_FILES:
                     raise ValueError("选中的项目过多，请分批处理")
+            if not rows and skipped:
+                return submission_result(None, skipped)
             roots = [Path(key) for key, row in rows.items() if row["folder"]]
             files = [Path(key) for key, row in rows.items() if not row["folder"]]
             if not body.get("exact") or body.get("include_seasons"):
@@ -362,7 +403,7 @@ class TaskQueue:
         self.save(job)
         self.jobs[job["id"]] = job
         self.start()
-        return {"id": job["id"], "total": len(ordered)}
+        return submission_result(job, skipped)
 
     def start(self):
         if not self.worker or self.worker.done():

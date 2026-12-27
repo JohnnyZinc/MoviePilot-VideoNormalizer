@@ -1396,6 +1396,137 @@ def test_115_partial_probe_keeps_measured_fields_without_guessing(monkeypatch, s
     assert list(results) == []
 
 
+@pytest.mark.parametrize("state", ["queued", "running", "paused", "interrupted"])
+def test_native_drop_queued_directory(drive, state):
+    import asyncio
+
+    async def check():
+        q = drive.api._queue()
+        root = drive.add("/Film", 1, True)
+        child = drive.add("/Film/A.mkv", 2)
+        first = await _native_action(drive, mode="direct", items=[root])
+        key = first["data"]["id"]
+        original = q.jobs[key]
+        if state == "paused":
+            q.control(key, "pause")
+        elif state == "interrupted":
+            q.stop()
+            q = plugin.task_mod.TaskQueue(drive.api)
+            drive.api._rename_queue = q
+            original = q.jobs[key]
+        elif state == "running":
+            await asyncio.sleep(0)
+        assert original["state"] == state
+        worker = q.worker
+        for item in [root, child, dict(root, path="/NewName")]:
+            result = await _native_action(drive, mode="direct", items=[item])
+            assert result["success"] and result["data"] == {"id": None, "total": 0, "skipped": 1}, result
+        assert q.worker is worker and list(q.jobs) == [key] and q.jobs[key] is original
+        assert original["state"] == state
+        if state in ("paused", "interrupted"):
+            q.control(key, "resume")
+        await q.worker
+        assert [fid for fid, _ in drive.calls] == ["2", "1"]
+        assert len(drive.notices) == 1 and len(plugin.task_mod.TaskQueue(drive.api).listing()) == 1
+    asyncio.run(check())
+
+
+def test_local_drop_queued_directory_before_scanning(tmp_path, monkeypatch):
+    import asyncio
+    api, notices = _local_queue(tmp_path)
+    folder = tmp_path / "Film"
+    folder.mkdir()
+    video = folder / "A.mp4"
+    other = tmp_path / "B.mp4"
+    for path in (video, other):
+        path.write_bytes(b"video")
+
+    async def check():
+        q = api._queue()
+        first = q.submit(dict(mode="direct", paths=[str(folder)]))
+        q.control(first["id"], "pause")
+        monkeypatch.setattr(api, "_collect_media_files", lambda *args: pytest.fail("rescanned queued directory"))
+        skipped = q.submit(dict(mode="direct", paths=[str(folder), str(video)]))
+        assert skipped == dict(id=None, total=0, skipped=2)
+        assert len(q.jobs) == 1
+        mixed = q.submit(dict(mode="direct", paths=[str(folder), str(other)]))
+        assert mixed["total"] == mixed["skipped"] == 1
+        assert q.jobs[mixed["id"]]["rows"][0]["path"] == str(other)
+        q.control(mixed["id"], "pause")
+        await q.worker
+        assert not notices and len(plugin.task_mod.TaskQueue(api).jobs) == 2
+    asyncio.run(check())
+
+
+def test_native_drop_queued_directory_keeps_unrelated_selection(drive):
+    import asyncio
+
+    async def check():
+        root = drive.add("/Film", 1, True)
+        drive.add("/Film/A.mkv", 2)
+        other = drive.add("/Films/B.mkv", 3)
+        await _native_action(drive, mode="direct", items=[root])
+        result = await _native_action(drive, mode="direct", items=[root, other, other])
+        assert result["success"], result
+        data = result["data"]
+        assert data["total"] == 1 and data["skipped"] == 2
+        q = drive.api._queue()
+        assert q.jobs[data["id"]]["title"] == "B.mkv"
+        assert not q.jobs[data["id"]]["scan"]
+        await q.worker
+        assert [fid for fid, _ in drive.calls] == ["2", "1", "3"]
+        assert not any(j["pending"] for j in q.listing())
+    asyncio.run(check())
+
+
+def test_native_skipped_root_stays_dropped_if_it_finishes_during_lookup(drive, monkeypatch):
+    import asyncio
+
+    async def check():
+        first = await drive.run(mode="direct", items=[drive.add("/Other.mkv", 3)])
+        del drive.files[first["items"][0]["path"]]
+        moved = drive.add("/Elsewhere/Other.mkv", 3)
+        root = drive.add("/Film", 1, True)
+        drive.add("/Film/A.mkv", 2)
+        q = drive.api._queue()
+        await _native_action(drive, mode="direct", items=[root])
+        lookup = drive.mod.lookup
+
+        async def finish_first(job, path):
+            if "id" not in job and str(path) == moved["path"]:
+                await q.worker
+            return await lookup(job, path)
+
+        monkeypatch.setattr(drive.mod, "lookup", finish_first)
+        result = await _native_action(drive, mode="direct", items=[root, moved])
+        assert result["success"], result
+        assert result["data"]["total"] == result["data"]["skipped"] == 1
+        await q.worker
+        assert [fid for fid, _ in drive.calls] == ["3", "2", "1", "3"]
+        assert not any(j["pending"] for j in q.listing())
+    asyncio.run(check())
+
+
+def test_native_duplicate_check_is_scoped_to_store_and_keeps_numbering_safe(drive, monkeypatch):
+    import asyncio
+
+    async def check():
+        q = drive.api._queue()
+        item = drive.add("/Film", 1, True)
+        first = await _native_action(drive, mode="direct", items=[item])
+        q.control(first["data"]["id"], "pause")
+        monkeypatch.setattr(drive.mod.cloud_probe, "resolve_store", lambda s: s in ("native", "another"))
+        other = drive.mod.submit(q, dict(storage="another", mode="direct", items=[item]), True)
+        assert other["id"] and other["total"] == 1
+        q.control(other["id"], "pause")
+        conflict = await _native_action(drive, mode="direct", items=[item, drive.add("/B.mkv", 2)],
+                                        overrides=dict(episode=2))
+        assert not conflict["success"] and "重复提交" in conflict["message"]
+        await q.worker
+        assert len(q.jobs) == 2 and not drive.calls
+    asyncio.run(check())
+
+
 def test_native_queue_fifo_and_conflicts(drive):
     import asyncio
 
@@ -1414,12 +1545,13 @@ def test_native_queue_fifo_and_conflicts(drive):
         await asyncio.sleep(0)
         assert queue.jobs[first]["state"] == "running"
         assert queue.jobs[second]["state"] == "queued"
-        for conflict in [a, b, dict(a, path="/other.mkv"), dict(b, fileid="42"), drive.add("/A", 3, True)]:
+        for duplicate in [a, b, dict(a, path="/other.mkv")]:
+            assert submit(duplicate) is None
+        for conflict in [dict(b, fileid="42"), drive.add("/A", 3, True)]:
             with pytest.raises(ValueError, match="重复提交"):
                 submit(conflict)
         folder = submit(drive.add("/series", 4, True))
-        with pytest.raises(ValueError, match="重复提交"):
-            submit(drive.add("/series/season/video.mkv", 5))
+        assert submit(drive.add("/series/season/video.mkv", 5)) is None
         queue.control(folder, "cancel")
         assert queue.worker is worker
         await worker

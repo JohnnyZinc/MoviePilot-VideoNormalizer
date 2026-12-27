@@ -1,7 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { cloudDirectory, cloudInput, cloudOptions, probeInput, cloudSelection, cloudRecords } from '../src/cloud.js'
-import { createClient } from '../src/api.js'
+import { createClient, submissionNotice } from '../src/api.js'
+
+test('duplicate submissions report only newly queued items and never promise a second notification', () => {
+  const duplicate = submissionNotice({id:null, total:0, skipped:2}, true)
+  assert.equal(duplicate.kind, 'info')
+  assert.match(duplicate.text, /2 项已在队列中/)
+  assert.doesNotMatch(duplicate.text, /通知|已加入/)
+  const mixed = submissionNotice({id:'new', total:3, skipped:1}, true)
+  assert.equal(mixed.kind, 'success')
+  assert.match(mixed.text, /115.*3 项.*跳过 1 个重复项/)
+  assert.doesNotMatch(submissionNotice({total:2}, false).text, /115|跳过/)
+})
 
 test('expired selection replies signal a refresh without creating another task', async () => {
   const client = createClient({ get: async()=>{}, post:async()=>({

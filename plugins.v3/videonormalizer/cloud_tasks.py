@@ -18,9 +18,10 @@ DIRECTORY_CHANGED = "目录已发生变化，请刷新后重新提交"
 class CheckSelection(ValueError):
     """Browser selection differs from our last snapshot of the same native ID."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, skipped):
         super().__init__("网盘列表中的名称或文件信息已过期，本次未提交。请刷新目录后重新选择。")
         self.rows = rows
+        self.skipped = skipped
 
 
 class DirectoryChanged(ValueError):
@@ -93,7 +94,7 @@ def check_conflicts(queue, store, rows):
                 raise ValueError("已有任务包含相同网盘项目或上、下级目录，请勿重复提交")
 
 
-def submit(queue, body, admin, *, checked=()):
+def submit(queue, body, admin, *, checked=(), skipped=()):
     from . import DIRECTORY_MAX_FILES, _now_iso
     store = body.get("storage")
     mode = body.get("mode")
@@ -111,7 +112,13 @@ def submit(queue, body, admin, *, checked=()):
     rows = []
     changed = []
     exact = False
-    for spec in specs:
+    simple = records is None and not (body.get("overrides") or body.get("candidate"))
+    busy, folders = tasks.queued_selection(queue.jobs.values(), store) if simple else (set(), set())
+    selected = {}
+    skipped = set(skipped)
+    for index, spec in enumerate(specs):
+        if index in skipped:
+            continue
         operation, old = known.get(spec["fileid"], (None, None))
         if records is not None:
             if queue.jobs.get(spec.get("operation_id"), {}).get("stale_selection"):
@@ -127,6 +134,13 @@ def submit(queue, body, admin, *, checked=()):
         if records is not None and (not row["folder"] or old.get("folder_only")):
             exact = True
         check_scope(store, row["path"], admin)
+        if simple:
+            fid = row["fileid"]
+            if (fid in busy or selected.get(fid) == row
+                    or any(p in folders for p in P(row["path"]).parents)):
+                skipped.add(index)
+                continue
+            selected[fid] = row
         if records is None and old and (operation, row["fileid"]) not in checked:
             if (row["fileid"] in stale_ids or
                     any(row[k] != old.get(k) for k in ("path", "folder", "mtime", "size"))):
@@ -134,13 +148,15 @@ def submit(queue, body, admin, *, checked=()):
         if mode == "restore":
             row["target"] = row["initial"]
         rows.append(row)
+    if not rows:
+        return tasks.submission_result(None, len(skipped))
     if len({r["fileid"] for r in rows}) != len(rows) or len({r["path"] for r in rows}) != len(rows):
         raise ValueError("存在重复项目，请刷新目录")
     if sum(not r["folder"] for r in rows) > DIRECTORY_MAX_FILES:
         raise ValueError("单次最多处理 500 个视频")
     check_conflicts(queue, store, rows)
     if changed:
-        raise CheckSelection(changed)
+        raise CheckSelection(changed, skipped)
     job = dict(id=uuid.uuid4().hex, created=_now_iso(), title=P(rows[0]["path"]).name,
                storage=store, admin=admin, mode=mode, settings=tasks.options(body),
                scan=mode == "direct" and any(r["folder"] for r in rows),
@@ -150,7 +166,7 @@ def submit(queue, body, admin, *, checked=()):
     queue.save(job)
     queue.jobs[job["id"]] = job
     queue.start()
-    return dict(id=job["id"], total=len(rows))
+    return tasks.submission_result(job, len(skipped))
 
 
 async def submit_checked(queue, body, admin):
@@ -166,8 +182,9 @@ async def submit_checked(queue, body, admin):
             if not matches(current, row, path, True):
                 raise
             checked.add((operation, row["fileid"]))
-        # Another task may have completed while the provider was queried.
-        return submit(queue, body, admin, checked=checked)
+        # Recheck the queue after the await, but never re-add something already
+        # skipped, even if its original job finished during the lookup.
+        return submit(queue, body, admin, checked=checked, skipped=exc.skipped)
 
 
 def order(rows):

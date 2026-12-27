@@ -32,6 +32,16 @@ function errText(err) {
 	if (err && err.message) return err.message;
 	return "请求失败";
 }
+function submissionNotice({ total, skipped = 0 }, cloud) {
+	if (!total && skipped) return {
+		kind: "info",
+		text: `所选 ${skipped} 项已在队列中，本次未新增任务。`
+	};
+	return {
+		kind: "success",
+		text: `${cloud ? "已加入 115 命名队列" : "已提交后台命名"} · ${total} 项${skipped ? `，已跳过 ${skipped} 个重复项` : ""}，完成后将发送通知。`
+	};
+}
 function appendQuery(url, params) {
 	if (!params) return url;
 	const q = new URLSearchParams();
@@ -1289,10 +1299,11 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 		const flash = __mf_45(null);
 		let flashSeq = 0;
 		let flashTimer = null;
-		function notify(kind, text) {
+		function notify(kind, text, showTask = kind === "success") {
 			flash.value = {
 				kind,
-				text
+				text,
+				showTask
 			};
 			const seq = ++flashSeq;
 			if (flashTimer) clearTimeout(flashTimer);
@@ -2691,8 +2702,9 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			try {
 				const result = await client.value.post(endpoint, body);
 				clearSelection();
-				notify("success", (body.storage ? "已加入 115 命名队列 · " : "已提交后台命名 · ") + result.total + " 项，完成后将发送通知");
-				emit("changed");
+				const notice = submissionNotice(result, body.storage);
+				notify(notice.kind, notice.text, true);
+				if (result.total) emit("changed");
 			} catch (e) {
 				if (body.storage && e?.code === "stale_selection" && version === browseVersion && storage.value === body.storage) {
 					clearSelection();
@@ -2758,7 +2770,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 					_cache[48] || (_cache[48] = __mf_84("h3", null, "在 115 网盘执行后台命名？", -1)),
 					__mf_84("strong", null, __mf_61(cloudRequest.value.items.length === 1 ? cloudRequest.value.items[0].path : "已选 " + cloudRequest.value.items.length + " 项"), 1),
 					cloudRequest.value.items.some((r) => r.folder) ? (__mf_132(), __mf_83("p", _hoisted_2$2, "将递归处理所选目录中的视频，并命名分季目录和所选目录。")) : __mf_82("", true),
-					_cache[49] || (_cache[49] = __mf_84("p", null, "仅在实测规格并确认作品后改名。同名目标会跳过，可在任务记录里恢复原名。", -1)),
+					_cache[49] || (_cache[49] = __mf_84("p", null, "已在队列中的项目会自动跳过。其余项目实测并确认作品后改名，遇到同名目标会跳过，可在任务记录里恢复原名。", -1)),
 					__mf_84("div", null, [__mf_84("button", {
 						class: "vn-btn",
 						onClick: _cache[0] || (_cache[0] = ($event) => cloudConfirm.value.close())
@@ -2785,7 +2797,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 					role: "status"
 				}, [
 					__mf_84("span", null, __mf_61(flash.value.text), 1),
-					flash.value.kind === "success" ? (__mf_132(), __mf_83("button", {
+					flash.value.showTask ? (__mf_132(), __mf_83("button", {
 						key: 0,
 						type: "button",
 						class: "vn-fm-text-btn",
@@ -3887,7 +3899,7 @@ var RenameWorkspace_default = /*#__PURE__*/ _plugin_vue_export_helper_default({
 			]);
 		};
 	}
-}, [["__scopeId", "data-v-9c21c94f"]]);
+}, [["__scopeId", "data-v-3a7ee8ab"]]);
 // src/components/HistoryWorkspace.vue
 var _hoisted_1$1 = { class: "jobs" };
 var _hoisted_2$1 = ["aria-pressed", "onClick"];

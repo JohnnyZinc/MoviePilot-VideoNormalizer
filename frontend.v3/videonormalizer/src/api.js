@@ -38,6 +38,15 @@ export function errText(err) {
   return '请求失败'
 }
 
+export function submissionNotice({ total, skipped = 0 }, cloud) {
+  if (!total && skipped) {
+    return { kind:'info', text:`所选 ${skipped} 项已在队列中，本次未新增任务。` }
+  }
+  const label = cloud ? '已加入 115 命名队列' : '已提交后台命名'
+  const extra = skipped ? `，已跳过 ${skipped} 个重复项` : ''
+  return { kind:'success', text:`${label} · ${total} 项${extra}，完成后将发送通知。` }
+}
+
 function appendQuery(url, params) {
   if (!params) return url
   const q = new URLSearchParams()

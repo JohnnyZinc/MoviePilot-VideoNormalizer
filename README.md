@@ -4,7 +4,13 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v2.0.0-beta.9 操作指南
+## v2.0.0-beta.10 操作指南
+
+### 重复提交
+
+从「文件浏览」直接命名时，插件会先检查排队中、执行中、已暂停和已中断的任务。本地按路径、115 按同一网盘内的项目 ID 去重。已被递归任务覆盖的子项也会跳过。全部重复时不会新增任务、记录或完成通知。混选时只提交新项目，并显示跳过的数量。
+
+如果只有子项在处理，提交整个父目录仍会提示冲突，请在子项结束后再提交。人工纠错、预览确认、恢复原名保留整批冲突检查，避免改变已确认的范围和集号顺序。
 
 ### 115 目录已变化
 
@@ -184,5 +190,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 后端单元测试与任务回归测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=2.0.0-beta.9）
+package.v3.json               # V3 插件市场索引（version=2.0.0-beta.10）
 ```

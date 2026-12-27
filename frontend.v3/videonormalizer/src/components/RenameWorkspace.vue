@@ -4,7 +4,7 @@ import { compareEpisodes } from '../nameDiff.js'
 import NamingDialog from './NamingDialog.vue'
 import PreviewHeading from './PreviewHeading.vue'
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { createClient, errText, formatSize } from '../api.js'
+import { createClient, errText, formatSize, submissionNotice } from '../api.js'
 
 const props = defineProps({
   api: { type: Object, default: () => ({}) },
@@ -18,8 +18,8 @@ const client = computed(() => createClient(props.api, props.pluginId))
 const flash = ref(null)
 let flashSeq = 0
 let flashTimer = null
-function notify(kind, text) {
-  flash.value = { kind, text }
+function notify(kind, text, showTask = kind === 'success') {
+  flash.value = { kind, text, showTask }
   const seq = ++flashSeq
   if (flashTimer) clearTimeout(flashTimer)
   flashTimer = setTimeout(() => {
@@ -1526,8 +1526,9 @@ async function sendDirect(endpoint, body) {
   try {
     const result = await client.value.post(endpoint, body)
     clearSelection()
-    notify('success', (body.storage ? '已加入 115 命名队列 · ' : '已提交后台命名 · ') + result.total + ' 项，完成后将发送通知')
-    emit('changed')
+    const notice = submissionNotice(result, body.storage)
+    notify(notice.kind, notice.text, true)
+    if (result.total) emit('changed')
   } catch (e) {
     if (body.storage && e?.code === 'stale_selection' && version === browseVersion && storage.value === body.storage) {
       clearSelection()
@@ -1591,7 +1592,7 @@ onBeforeUnmount(() => {
         <h3>在 115 网盘执行后台命名？</h3>
         <strong>{{ cloudRequest.items.length === 1 ? cloudRequest.items[0].path : '已选 ' + cloudRequest.items.length + ' 项' }}</strong>
         <p v-if="cloudRequest.items.some(r => r.folder)">将递归处理所选目录中的视频，并命名分季目录和所选目录。</p>
-        <p>仅在实测规格并确认作品后改名。同名目标会跳过，可在任务记录里恢复原名。</p>
+        <p>已在队列中的项目会自动跳过。其余项目实测并确认作品后改名，遇到同名目标会跳过，可在任务记录里恢复原名。</p>
         <div><button class="vn-btn" @click="cloudConfirm.close()">取消</button>
           <button class="vn-btn vn-btn-primary" :disabled="submitting" @click="cloudConfirm.close(); sendDirect('cloud_task', cloudRequest)">加入队列</button></div>
       </template>
@@ -1599,7 +1600,7 @@ onBeforeUnmount(() => {
     <NamingDialog ref="namingDialog" :client="client" @preview="previewOptions" @submitted="submitted" @dismiss="emit('history')" />
     <div v-if="flash" class="vn-flash" :class="'vn-flash-' + flash.kind" role="status">
       <span>{{ flash.text }}</span>
-      <button v-if="flash.kind === 'success'" type="button" class="vn-fm-text-btn" @click="showHistory">查看任务</button>
+      <button v-if="flash.showTask" type="button" class="vn-fm-text-btn" @click="showHistory">查看任务</button>
       <button type="button" class="vn-flash-close" aria-label="关闭提示" @click="flash = null">×</button>
     </div>
 

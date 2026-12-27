@@ -18,6 +18,10 @@ Vue 页面用宿主注入的 `props.api`，baseURL 已包含 `/api/v1/`，所以
 
 ## 端点
 
+### 直接命名入队去重（v2.0.0-beta.10）
+
+文件浏览通过 `POST /task` 或 `POST /cloud_task` 提交普通 `direct` 请求时，自动跳过未结束的命名任务已覆盖的项目。响应的 `data.skipped` 是跳过的输入项数，没有重复项时省略。全部重复返回 `success: true` 和 `data: {id: null, total: 0, skipped: N}`，不会创建空任务。部分重复时 `id` 和 `total` 只对应新任务。预览、纠错、恢复以及未被完整覆盖的父目录仍执行冲突检查。
+
 ### 115 目录失效处理（v2.0.0-beta.9）
 
 - `POST /cloud_task` 提交的旧名称与同一网盘、同一 ID 的历史记录不符时，先查询所选路径。核对失败返回 `success: false` 和 `code: "stale_selection"`，不创建任务。
