@@ -178,7 +178,7 @@ function restore(items) {
   const records = items.filter(r=>r.id).map(({id,operation_id})=>({id,operation_id}))
   const cloud = items[0]?.storage
   const payload = cloud ? cloudRecords(items.filter(r=>r.id)) : {records}
-  if (records.length) ask('将 ' + records.length + (cloud ? ' 个 115 网盘项目' : ' 项') + '恢复为最初名称？同名目标将跳过。', () => send({mode:'restore',...payload}))
+  if (records.length) ask('将 ' + records.length + (cloud ? ' 个 115 网盘项目' : ' 项') + '恢复最初名称和附加视频原位置？同名目标将跳过。', () => send({mode:'restore',...payload}))
 }
 function forget(r) {
   ask('仅删除该记录，文件保持原样。之后无法再按最初名称识别或恢复，确定继续？',
@@ -258,6 +258,7 @@ function elapsed(j) {
           <span>识别通过 {{ j.progress.recognized }} / {{ j.progress.files }}</span>
         </template>
         <span v-if="!active(j) || j.done">成功 {{ j.success }}</span>
+        <span v-if="j.extras">含附加内容 {{ j.extras }} 项</span>
         <span v-if="j.same">无需修改 {{ j.same }}</span>
         <span v-if="j.failed" :class="{warning:j.pending}">失败 {{ j.failed }} · 待处理 {{ j.pending }}</span>
         <button v-if="j.exceptions && !active(j)" class="exceptions" :aria-pressed="expanded===j.id && onlyExceptions"
@@ -282,7 +283,7 @@ function elapsed(j) {
             :checked="chosen.length===scope(j).length" @change="selected=$event.target.checked?scope(j).map(r=>r.path):[]" />
             {{ onlyExceptions ? '全选例外' : '全选' }} {{ scope(j).length }} 项</label>
           <button :disabled="!chosen.length" @click="reopen(chosen,j)">重新命名（{{ chosen.length }}）</button>
-          <button :disabled="busy || !chosen.some(r=>r.id)" @click="restore(chosen)">恢复原名</button>
+          <button :disabled="busy || !chosen.some(r=>r.id)" @click="restore(chosen)">恢复原名或位置</button>
         </div>
         <div class="row" v-for="{node,r,open,count} in rows" :key="r.path"
           :style="{ '--level': Math.min(node.depth, 5) }" :class="{ branch:r.folder }">
@@ -300,6 +301,7 @@ function elapsed(j) {
                 v-if="part.changed" :title="part.expected ? '本季常见规格为 ' + part.expected : '本集新增'">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></strong>
               <strong v-else>{{ basename(r.path) }}</strong>
               <small v-if="r.diff?.missing.length"><mark class="missing">缺少 {{ r.diff.missing.join('、') }}</mark></small>
+              <small v-if="r.extra">附加内容 · {{ r.extra }} · {{ r.state==='ok' ? (j.mode==='restore' ? '已恢复原位' : '已归类') : r.state==='same' ? '保留原位' : '未归类' }}</small>
               <small v-if="r.original && r.original!==basename(r.path)">最初　{{ r.original }}</small>
               <span class="warning" v-if="r.error">{{ r.error }}</span>
             </span>
@@ -318,7 +320,7 @@ function elapsed(j) {
               <div class="menu">
                 <button class="mobile" @click="reopen(node.branch,j)">重新命名</button>
                 <button @click="emit('reopen',{storage:r.storage,directory:directory(r.path)})">打开所在目录</button>
-                <button v-if="r.id" @click="restore([r])">恢复原名</button>
+                <button v-if="r.id" @click="restore([r])">{{ r.extra ? '恢复原位' : '恢复原名' }}</button>
                 <button v-if="r.id && !r.storage" @click="forget(r)">删除记录</button>
               </div>
             </details>

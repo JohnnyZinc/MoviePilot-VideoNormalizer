@@ -4,7 +4,29 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v2.0.0-beta.16 操作指南
+## v2.0.0-beta.17 操作指南
+
+### 电影附加内容
+
+默认使用「自动归类到影片子目录」。在插件配置中可改为「保留原位，跳过正片识别」。两种模式都保留视频，不探测附加视频的规格，也不使用它们推断电影目录名。
+
+在「文件浏览」选中单部电影的目录并点「直接命名」。后台任务确认同级正片后，把明确匹配的附加视频移到电影目录下，保留原文件名和扩展名。手动预览只标注类别。仅选单个视频、无法核实正片、同级有多部不同作品或已在分类目录内时，保留原位置。
+
+| 内容 | 目录或处理方式 |
+| --- | --- |
+| 导演访谈、演员专访 | `Interviews` |
+| 预告、先导片 | `Trailers` |
+| 幕后花絮 | `Behind The Scenes` |
+| 删减片段 | `Deleted Scenes` |
+| 制作特辑 | `Featurettes` |
+| 精彩片段、附赠短片 | `Scenes`、`Shorts` |
+| 通用特典 | `Extras` |
+| Sample、样片 | 原位跳过 |
+
+分类参考 [Emby](https://emby.media/support/articles/Movie-Naming.html)、[Jellyfin](https://jellyfin.org/docs/general/server/media/movies/) 和 [Plex](https://support.plex.tv/articles/local-files-for-trailers-and-extras/)。Plex 对通用特典使用 `Other`，插件默认采用 `Extras`。识别依赖文件名和目录名，含义不明确时建议先预览。
+
+旧任务若只剩访谈和电影目录失败，点「重新命名」并保留默认失败项。插件会核对同级已成功的正片。归类后从任务明细点「恢复原位」可将文件移回当前电影目录，保留空分类目录。同名冲突不覆盖。115 移动结果不明确时，点「继续」先核实文件 ID。
+
 
 ### 任务记录
 
@@ -92,7 +114,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 - 复用 MoviePilot 的 `MetaInfoPath` / `MediaChain` 做 TMDB 识别，不重复造识别器。
 - `ffprobe` 读取真实技术参数：分辨率、视频编码、位深、HDR/DoVi、帧率、主音轨、声道、音轨数。
 - 从原始文件名 / 目录名解析剪辑版本、平台、来源、REMUX、发布修订、制作组。
-- 预览每个字段的值与来源；确认后只改文件名（不移动目录，不改扩展名），保存历史并支持回滚。
+- 预览每个字段的值与来源；手动预览确认后在同目录改名并保留扩展名，保存历史并支持回滚。
 - 支持目录模式：剧情文件名缺少信息时综合目录名识别。
 - **目录预览对每个媒体文件真实调用 ffprobe**，并在后台以最多 4 并发执行；大目录（实测 291 个文件）在页面显示完成进度。
 - **内嵌字幕流列表**：`ffprobe` 读取 ASS / PGS / SRT 等字幕的编码、语言、标题、默认/强制/SDH 标记（外挂字幕文件除外）。
@@ -133,7 +155,7 @@ GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
   - 发布修订 `revision` 与 ffprobe 技术参数保持每集独立；与基准集不同时列出差异，并标为「需确认差异」从批量确认中排除（可展开逐集确认）
   - 跨季/批次中检测到不同制作组时显示警告；点应用后要求选择「继续统一应用基准」或「取消，改为分批规范」
 
-> 目前仍未包含：Sample 过滤、合集目录 fallback 收窄、CD/Part 多段命名；这些计划在后续处理。
+> 目前仍未包含：合集目录 fallback 收窄、CD/Part 多段命名；这些计划在后续处理。
 
 ### 截图
 
@@ -221,5 +243,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 后端单元测试与任务回归测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=2.0.0-beta.16）
+package.v3.json               # V3 插件市场索引（version=2.0.0-beta.17）
 ```

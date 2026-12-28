@@ -783,7 +783,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "2.0.0-beta.16"
+    plugin_version = "2.0.0-beta.17"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -797,6 +797,7 @@ class VideoNormalizer(_PluginBase):
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         cfg = config if isinstance(config, dict) else {}
         self._enabled = bool(cfg.get("enabled", False))
+        self.extras_mode = "preserve" if cfg.get("extras_mode") == "preserve" else "organize"
         if not isinstance(getattr(self, "_preview_cache", None), dict):
             self._preview_cache = {}
         self._prune_preview_cache()
@@ -830,7 +831,7 @@ class VideoNormalizer(_PluginBase):
 
     def get_form(self) -> Tuple[Optional[List[Dict[str, Any]]], Dict[str, Any]]:
         # Vue 模式下不需要 Vuetify JSON 表单，只要返回默认配置模型。
-        return None, {"enabled": self.get_state()}
+        return None, {"enabled": self.get_state(), "extras_mode": getattr(self, "extras_mode", "organize")}
 
     def get_page(self) -> Optional[List[Dict[str, Any]]]:
         return []
@@ -1638,6 +1639,10 @@ class VideoNormalizer(_PluginBase):
             if user is not None:
                 from . import cloud_tasks
                 cloud_tasks.check_scope(key[0], key[1], admin)
+            if kind := task_mod.extras.classify(Path(key[1])):
+                if not cloud_probe.resolve_store(key[0]) or not _is_media_path(Path(key[1])):
+                    raise ValueError
+                return _ok(task_mod.extras.preview(Path(key[1]), kind))
             result, status = await self.read_cloud_probe(key, admin, body.get("force", False))
         except cloud_probe.ProbeBusy as exc:
             result, status = None, str(exc)
@@ -1691,6 +1696,8 @@ class VideoNormalizer(_PluginBase):
         overrides_provided: bool = False,
         reset_correction: bool = False,
     ) -> Dict[str, Any]:
+        if not candidate and not overrides and (kind := task_mod.extras.classify(path)):
+            return task_mod.extras.preview(path, kind)
         old_name = path.name
         ext = path.suffix
         item: Dict[str, Any] = {
@@ -1928,7 +1935,12 @@ class VideoNormalizer(_PluginBase):
         item["status"] = "error"
         item["error"] = None
         try:
-            children = [c for c in (children or []) if isinstance(c, Mapping)]
+            has_extras = any(isinstance(c, Mapping) and c.get("extra") for c in children or [])
+            children = [c for c in (children or []) if isinstance(c, Mapping) and not c.get("extra")]
+            if has_extras and not children and known is None:
+                item.update(status="same", new_name=folder.name, new_path=str(folder),
+                            warnings=["仅含附加内容，保留目录"])
+                return item
             if known is not None:
                 selected = {Path(c["path"]) for c in children}
                 siblings = await asyncio.to_thread(task_mod.local_siblings, folder, selected, known)
@@ -2850,11 +2862,20 @@ class VideoNormalizer(_PluginBase):
                 if not new_name or "/" in new_name or "\\" in new_name or new_name in (".", ".."):
                     return _fail("预览记录中的新文件夹名非法" if is_folder else "预览记录中的新文件名非法")
 
+            category = record.get("extra_dir")
             try:
-                new_target = self._resolve_allowed(str(current.with_name(new_name)))
+                if category:
+                    # Only the internal task plan can supply a destination.
+                    if is_folder or new_name != old_name or task_mod.extras.classify(current) != category:
+                        return _fail("附加内容类型或名称已变化")
+                    new_target = task_mod.extras.destination(dict(move_into=category, target=new_name), current)
+                    if self._resolve_allowed(str(new_target)) != new_target or new_target.parent.is_symlink():
+                        return _fail("分类目录不能是链接")
+                else:
+                    new_target = self._resolve_allowed(str(current.with_name(new_name)))
             except ValueError as exc:
                 return _fail(str(exc))
-            if new_target.parent != current.parent:
+            if not category and new_target.parent != current.parent:
                 return _fail("只允许在同一目录内改名")
             if new_target.name != new_name:
                 return _fail("新名称非法")
@@ -2888,7 +2909,11 @@ class VideoNormalizer(_PluginBase):
             if old_record and old_record.get("identity") and old_record["identity"] != stamp:
                 return _fail("同名文件已被替换，请核对并清理旧记录")
             try:
-                current.rename(new_target)
+                if category:
+                    new_target.parent.mkdir(exist_ok=True)
+                    task_mod.extras.move_local(current, new_target)
+                else:
+                    current.rename(new_target)
             except OSError as exc:
                 return _fail("重命名失败：%s" % exc)
 
@@ -3065,6 +3090,7 @@ class VideoNormalizer(_PluginBase):
                 else uuid.uuid4().hex
             )
             new_record: Dict[str, Any] = {
+                "extra_dir": category,
                 "id": entry_id,
                 "identity": stamp,
                 "operation_id": operation_id,
@@ -3105,7 +3131,7 @@ class VideoNormalizer(_PluginBase):
                     raise
             except Exception as exc:
                 try:
-                    new_target.rename(current)
+                    task_mod.extras.move_local(new_target, current) if category else new_target.rename(current)
                 except Exception:
                     pass
                 logger.exception("VideoNormalizer 写历史/谱系失败，已尝试回退: %s", exc)
@@ -3165,7 +3191,8 @@ class VideoNormalizer(_PluginBase):
                 new_path = self._resolve_allowed(record.get("new_path"))
                 if str(new_path) != record["new_path"] or (record.get("identity") and task_mod.identity(new_path) != record["identity"]):
                     return _fail("目标已被替换，无法恢复")
-                original_path = new_path.with_name(Path(record["original_path"]).name)
+                original_path = task_mod.extras.destination(
+                    dict(move_back=record.get("extra_dir"), target=Path(record["original_path"]).name), new_path)
             except ValueError as exc:
                 return _fail(str(exc))
 
@@ -3249,7 +3276,7 @@ class VideoNormalizer(_PluginBase):
                 return _fail("原始目录不存在（可能已被重命名）；请先回滚父文件夹")
 
             try:
-                new_path.rename(original_path)
+                task_mod.extras.move_local(new_path, original_path) if record.get("extra_dir") else new_path.rename(original_path)
             except OSError as exc:
                 return _fail("回滚失败：%s" % exc)
 
@@ -3285,7 +3312,7 @@ class VideoNormalizer(_PluginBase):
                     raise
             except Exception as exc:
                 try:
-                    original_path.rename(new_path)
+                    task_mod.extras.move_local(original_path, new_path) if record.get("extra_dir") else original_path.rename(new_path)
                 except Exception:
                     pass
                 logger.exception("VideoNormalizer 回滚写历史/谱系失败，已尝试恢复: %s", exc)

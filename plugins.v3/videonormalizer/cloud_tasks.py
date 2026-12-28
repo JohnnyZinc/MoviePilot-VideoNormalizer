@@ -7,6 +7,7 @@ from collections import Counter
 from pathlib import Path, PurePosixPath as P
 from types import SimpleNamespace
 
+from . import extras
 from . import cloud_probe, naming, tasks
 
 
@@ -118,7 +119,7 @@ def make_row(store, spec, previous=None):
     origin = (previous or {}).get("origin", path)
     return dict(path=path, fileid=fid, folder=folder, origin=origin, initial=P(origin).name,
                 size=None if folder else spec["size"], mtime=None if folder else key[4],
-                state="pending")
+                state="pending", extra_dir=(previous or {}).get("extra_dir"))
 
 
 def existing(queue, store):
@@ -183,6 +184,8 @@ def submit(queue, body, admin, *, checked=(), skipped=()):
         elif set(spec) - {"path", "fileid", "size", "mtime", "folder"}:
             raise ValueError("不支持自定义网盘目标")
         row = make_row(store, spec, old)
+        if records is not None and old.get("move_into") and old["state"] == "failed":
+            row["retry_move"] = True
         if records is not None and old.get("inferred"):
             row["inferred"] = True
         if records is not None and (not row["folder"] or old.get("folder_only")):
@@ -201,6 +204,9 @@ def submit(queue, body, admin, *, checked=(), skipped=()):
                 changed.append((operation, row))
         if mode == "restore":
             row["target"] = row["initial"]
+            if row.get("extra_dir"):
+                row.update(move_back=row["extra_dir"], extra=row["extra_dir"])
+                extras.destination(row, P(row["path"]))
         rows.append(row)
     if not rows:
         return tasks.submission_result(None, len(skipped))
@@ -216,6 +222,10 @@ def submit(queue, body, admin, *, checked=(), skipped=()):
                scan=mode == "direct" and any(r["folder"] for r in rows),
                exact=exact,
                rows=rows, state="queued")
+    if mode == "direct":
+        job["extras_mode"] = getattr(queue.plugin, "extras_mode", "organize")
+        if not job["scan"]:
+            extras.mark(rows, job["extras_mode"])
     order(rows)
     queue.save(job)
     queue.jobs[job["id"]] = job
@@ -436,7 +446,7 @@ async def scan(queue, job):
         for root in roots:
             siblings = {}
             for path in files:
-                if path in selected or root not in path.parents:
+                if path in selected or root not in path.parents or extras.classify(path):
                     continue
                 current = entries[path]
                 old = prior.get(current["fileid"], (None, {}))[1]
@@ -448,6 +458,7 @@ async def scan(queue, job):
         for path in seasons:
             entries[path]["inferred"] = True
         rows = [entries[p] for p in files + seasons + roots]
+    extras.mark(rows, job.get("extras_mode", "preserve"), files)
     order(rows)
     job.update(rows=rows, scan=False)
     queue.save(job)
@@ -503,19 +514,61 @@ async def prepare(queue, job, row, index):
 
 def confirmed(row, item):
     row["state"] = "ok"
+    if row.get("move_into") or row.get("move_back"):
+        row["extra_dir"] = row.get("move_into")
     if not row["folder"]:
         row["mtime"] = item.modify_time or row["mtime"]
 
 
+def move_stream(fileitem, path, new_name):
+    # StorageChain only exposes rename. Use MP's exact native 115 instance
+    # and its strict no-replay move, never a copy/delete fallback.
+    from app.modules.filemanager.storages.u115 import U115Pan
+    return U115Pan(storage_id=fileitem.storage).move_item(fileitem, path, new_name)
+
+
+async def ensure_category(queue, job, row, src, dst):
+    check_scope(job["storage"], dst, job["admin"])
+    directory = await lookup(job, dst.parent)
+    if not directory and row.get("creating"):
+        raise Uncertain("115 未确认分类目录是否已创建，请核对后继续或取消")
+    if not directory and row.get("move_into"):
+        before = await lookup(job, src)
+        parent = await lookup(job, src.parent)
+        if not matches(before, row, src, True) or not parent or parent.type != "dir":
+            raise ValueError("源文件或所在目录已变化，未归类")
+        if not reading(job):
+            raise ControlChanged
+        row.update(creating=True, state="writing")
+        queue.save(job, row)
+        queue.next_cloud_write = time.monotonic() + WRITE_INTERVAL
+        try:
+            await call(native().create_folder, fileitem=parent, name=dst.parent.name)
+        except Uncertain:
+            pass
+        directory = await lookup(job, dst.parent)
+        if not directory:
+            raise Uncertain("115 未确认分类目录是否已创建，请核对后继续或取消")
+    if not directory or directory.type != "dir" or directory.name != dst.parent.name or not directory.fileid:
+        raise ValueError("分类目标不是有效目录，未移动")
+    if row.pop("creating", False):
+        row["state"] = "pending"
+        queue.save(job, row)
+        deadline = getattr(queue, "next_cloud_write", time.monotonic() + WRITE_INTERVAL)
+        await queue.progress.delay(deadline - time.monotonic(), "spacing")
+    return str(directory.fileid)
+
+
 async def apply(queue, job, row):
     src = P(row["path"])
-    dst = src.with_name(row["target"])
+    dst = extras.destination(row, src)
     if not valid_name(row["target"]):
         raise ValueError("无效的目标名称")
     if src == dst:
         row["state"] = "same"
         return
-    if row["state"] == "writing":
+    moving = dst.parent != src.parent
+    if row["state"] == "writing" and not row.get("creating"):
         # A lost reply is not a failed write. Reconcile before cancellation too.
         queue.progress.stage = "verify"
         current = await lookup(job, dst)
@@ -533,7 +586,15 @@ async def apply(queue, job, row):
     if job["state"] != "running" or job.get("cancel"):
         return
 
+    directory_id = await ensure_category(queue, job, row, src, dst) if moving else None
+    if not reading(job):
+        return
+
     async def check_pair():
+        if moving:
+            folder = await lookup(job, dst.parent)
+            if not folder or folder.type != "dir" or str(folder.fileid) != directory_id:
+                raise ValueError("分类目录已变化，未移动")
         before = await lookup(job, src)
         if not reading(job):
             raise ControlChanged
@@ -551,7 +612,11 @@ async def apply(queue, job, row):
     queue.save(job, row)
     queue.next_cloud_write = time.monotonic() + WRITE_INTERVAL
     try:
-        await call(native().rename_file, fileitem=before, name=dst.name)
+        if moving:
+            await call(getattr(native(), "move_item", move_stream), fileitem=before,
+                       path=Path(dst.parent), new_name=dst.name)
+        else:
+            await call(native().rename_file, fileitem=before, name=dst.name)
     except Uncertain:
         pass  # Verify even if the provider returned no response.
     queue.progress.stage = "verify"
@@ -585,7 +650,7 @@ async def execute(queue, job):
             return
     rows = job["rows"]
     if job["mode"] == "direct":
-        for index, row in enumerate(rows):
+        for index, row in extras.numbered(rows):
             if job["state"] != "running":
                 return
             if job.get("cancel") or row["state"] != "pending" or "target" in row:
@@ -598,11 +663,14 @@ async def execute(queue, job):
                 row.update(state="failed", error=str(exc) or "无法确认视频规格")
             queue.progress.sample(row)
             queue.save(job, row)
+        extras.validate_moves(rows, P)
+        if any(r.get("extra") for r in rows):
+            queue.save(job)
         tasks.mark_exceptions(rows)
         titles = {r["child"]["recognized"]["title"] for r in rows if "child" in r}
         if titles:
             job["title"] = next(iter(titles)) if len(titles) == 1 else f"{len(titles)} 部作品"
-    targets = Counter(P(r["path"]).with_name(r["target"]) for r in rows if r.get("target"))
+    targets = Counter(extras.destination(r, P(r["path"])) for r in rows if r.get("target"))
     for row in rows:
         if job["state"] != "running":
             return
@@ -611,13 +679,13 @@ async def execute(queue, job):
         path = P(row["path"])
         job["current"] = path.name
         queue.progress.begin("check", getattr(queue, "next_cloud_write", 0))
-        if job.get("cancel") and row["state"] != "writing":
+        if job.get("cancel") and (row["state"] != "writing" or row.get("creating")):
             row["state"] = "cancelled"
             continue
         try:
             if row["folder"] and any(r["state"] == "failed" and path in P(r["path"]).parents for r in rows):
                 raise ValueError("子项未完成，已保留目录")
-            if targets[path.with_name(row["target"])] > 1:
+            if targets[extras.destination(row, path)] > 1:
                 raise ValueError("批次内目标重名，已跳过")
             await apply(queue, job, row)
         except ValueError as exc:
@@ -651,7 +719,7 @@ def compact(queue, job):
         for row in previous["rows"]:
             path = P(row["path"])
             if previous is job and row["state"] == "ok" and not row["folder"]:
-                path = path.with_name(row["target"])
+                path = extras.destination(row, path)
             for old, new in moves:
                 if path == old or old in path.parents:
                     path = new / path.relative_to(old)
@@ -664,6 +732,7 @@ def compact(queue, job):
             updates.append(previous)
     job["rows"] = handled
     job.pop("admin", None)
+    job.pop("extras_mode", None)
     job.pop("scan", None)
     return updates
 
@@ -683,7 +752,7 @@ def public_rows(job, seen):
         if active and (moves or row["state"] == "ok"):
             path = P(path)
             if row["state"] == "ok":
-                path = path.with_name(row["target"])
+                path = extras.destination(row, path)
             for src, dst in moves:
                 if src in path.parents:
                     path = dst / path.relative_to(src)
@@ -693,5 +762,6 @@ def public_rows(job, seen):
                    folder_only=row.get("folder_only", False),
                    fileid=row["fileid"], size=row["size"], modified=row["mtime"],
                    is_media=not row["folder"], state=row["state"], error=row.get("error"),
-                   exception=row.get("exception"), id=row["fileid"] if not stale and original != path.rsplit("/", 1)[-1] else None,
+                   exception=row.get("exception"), extra=row.get("extra"),
+                   id=row["fileid"] if not stale and (row.get("extra_dir") or original != path.rsplit("/", 1)[-1]) else None,
                    operation_id=job["id"])

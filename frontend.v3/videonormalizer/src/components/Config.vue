@@ -11,11 +11,14 @@ const props = defineProps({
 const emit = defineEmits(['save', 'close', 'switch'])
 
 const enabled = ref(false)
+const extrasMode = ref('organize')
+const readMode = cfg => cfg?.extras_mode === 'preserve' ? 'preserve' : 'organize'
 const submitted = ref('')
 
 watch(
   () => props.initialConfig,
   (cfg) => {
+    extrasMode.value = readMode(cfg)
     enabled.value = !!(cfg && cfg.enabled === true)
     submitted.value = ''
   },
@@ -23,7 +26,7 @@ watch(
 )
 
 function doSave() {
-  const next = { ...(props.initialConfig || {}), enabled: enabled.value }
+  const next = { ...(props.initialConfig || {}), enabled: enabled.value, extras_mode: extrasMode.value }
   // v0.4 起取消根目录白名单：所有 MoviePilot 容器可达的绝对路径都可操作。
   delete next.allowed_roots
   emit('save', next)
@@ -31,6 +34,7 @@ function doSave() {
 }
 
 function reset() {
+  extrasMode.value = readMode(props.initialConfig)
   enabled.value = !!(props.initialConfig && props.initialConfig.enabled === true)
   submitted.value = ''
 }
@@ -42,7 +46,7 @@ function reset() {
       <div class="vn-config-mark" aria-hidden="true">VN</div>
       <div>
         <h2>视频规范命名 · 插件配置</h2>
-        <p>只需决定是否启用；不再设置根目录白名单。</p>
+        <p>设置后台命名时如何处理电影附加视频。</p>
       </div>
     </header>
 
@@ -54,7 +58,15 @@ function reset() {
       </span>
     </label>
 
-  <p class="vn-config-note vn-config-info">
+    <label class="vn-extra-option">
+      <strong>电影附加内容</strong>
+      <select v-model="extrasMode">
+        <option value="organize">自动归类到影片子目录</option>
+        <option value="preserve">保留原位，跳过正片识别</option>
+      </select>
+      <small>直接命名时，访谈、预告片和花絮可分别移入 Interviews、Trailers 和 Behind The Scenes。样片保留原位。可从任务记录恢复位置。</small>
+    </label>
+    <p class="vn-config-note vn-config-info">
     默认允许访问 MoviePilot 容器内所有可达路径：以 <code>/</code> 为根的绝对路径都可以在「文件管理」页中点击「本地」输入或通过面包屑、目录树浏览。
       网页端调用接口仍需 MoviePilot 登录权限；插件不会绕过容器的文件系统权限。
     </p>
@@ -70,6 +82,10 @@ function reset() {
 </template>
 
 <style scoped>
+.vn-extra-option { display:grid; gap:8px; margin:16px 0 }
+.vn-extra-option select { color:inherit; background:transparent; border:1px solid #8888; padding:9px; border-radius:8px; appearance:auto }
+.vn-extra-option option { color:CanvasText; background:Canvas }
+.vn-extra-option small { opacity:.8; line-height:1.6 }
 .vn-config-root {
   display: flex;
   flex-direction: column;

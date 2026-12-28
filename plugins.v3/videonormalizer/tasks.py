@@ -11,6 +11,7 @@ from collections import Counter
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 
+from . import extras
 from .task_progress import TaskProgress
 
 log = logging.getLogger(__name__)
@@ -115,12 +116,15 @@ def folder_children(rows, folder, siblings):
     children = []
     path_type = type(folder)
     for row in rows:
-        if row["folder"] or folder not in path_type(row["path"]).parents:
+        if row["folder"] or row.get("extra") or folder not in path_type(row["path"]).parents:
             continue
         if "child" not in row:
             raise ValueError("子项未完成，已保留目录")
         children.append(row["child"])
     children.extend(sibling_items(siblings))
+    extras.movie_context(rows, children, path_type)
+    if not children and any(r.get("extra") and folder in path_type(r["path"]).parents for r in rows):
+        return []
     if not children:
         raise ValueError("缺少可用的子文件，已保留目录")
     return [] if multiple_works(children) else children
@@ -145,7 +149,7 @@ def local_siblings(folder, selected, known):
             count += 1
             if count > DIRECTORY_MAX_FILES:
                 raise ValueError("目录视频过多，已保留目录")
-            if path not in selected:
+            if path not in selected and not extras.classify(path):
                 old = known.get(path)
                 valid = old and not path.is_symlink() and old.get("stamp") == identity(path)
                 siblings[str(path)] = old["media"] if valid else None
@@ -199,7 +203,7 @@ class Payload:
 
 def counts(job):
     states = Counter(row["state"] for row in job["rows"])
-    return dict(total=len(job["rows"]), done=sum(states[k] for k in DONE),
+    return dict(total=len(job["rows"]), extras=sum(bool(r.get("extra")) for r in job["rows"]), done=sum(states[k] for k in DONE),
                 success=states["ok"], failed=states["failed"], same=states["same"],
                 exceptions=sum(bool(row.get("exception")) for row in job["rows"]))
 
@@ -209,7 +213,7 @@ def mark_exceptions(rows):
     for row in rows:
         name = row.get("target", "")
         match = re.search(r"\b(S\d+)E\d+\b", name, re.I)
-        if row["folder"] or not match:
+        if row["folder"] or row.get("extra") or not match:
             continue
         pattern = re.sub(r"\bS\d+E\d+\b", "{}", name, count=1, flags=re.I)
         key = (Path(row["path"]).parent, match.group(1).upper())
@@ -422,7 +426,8 @@ class TaskQueue:
                 old = history.get(spec["id"])
                 if not old or old.get("operation_id") != spec.get("operation_id"):
                     raise ValueError("记录已更新，请刷新后重试")
-                add(Path(old["new_path"]), operation=old.get("operation_id"), target=old["original_name"])
+                add(Path(old["new_path"]), operation=old.get("operation_id"), target=old["original_name"],
+                    move_back=old.get("extra_dir"), extra=old.get("extra_dir"))
         else:
             raise ValueError("未知任务类型")
         return rows, settings, skipped
@@ -442,6 +447,12 @@ class TaskQueue:
                     p = Path(row["path"])
                     if p in selected or p in parents or any(parent in selected for parent in p.parents):
                         raise ValueError("已有任务正在处理这些路径，请先完成或取消该任务")
+        if mode == "direct":
+            prior_files = []
+            if body.get("exact"):
+                known = self.local_media()
+                prior_files = [p for p, old in known.items() if old and any(parent in selected for parent in p.parents)]
+            extras.mark(rows.values(), getattr(self.plugin, "extras_mode", "organize"), prior_files, local=True)
         ordered = sorted(rows.values(), key=lambda r: (r["folder"], -len(Path(r["path"]).parts) if r["folder"] else 0))
         for pos, row in enumerate(ordered):
             row["pos"] = pos
@@ -583,10 +594,10 @@ class TaskQueue:
         rows = job["rows"]
         if job["mode"] == "direct":
             known = None
-            for index, row in enumerate(rows):
+            for index, row in extras.numbered(rows):
                 if job["state"] != "running":
                     return
-                if job.get("cancel") or row["state"] != "pending" or "plan" in row:
+                if job.get("cancel") or row["state"] != "pending" or "plan" in row or row.get("extra"):
                     continue
                 job["current"] = Path(row["path"]).name
                 self.progress.begin("folder" if row["folder"] else "probe")
@@ -602,13 +613,16 @@ class TaskQueue:
         if job["state"] != "running":
             return
         if job["mode"] != "restore":
+            extras.validate_moves(rows, Path)
+            if any(r.get("extra") for r in rows):
+                self.save(job)
             mark_exceptions(rows)
             titles = {r["plan"].get("title") for r in rows if r.get("plan") and r["plan"].get("title")}
             if len(titles) == 1:
                 job["title"] = next(iter(titles))
             elif len(titles) > 1:
                 job["title"] = f"{len(titles)} 部作品"
-        targets = Counter(str(Path(r["path"]).parent / r["target"]) for r in rows if r.get("target"))
+        targets = Counter(str(extras.destination(r, Path(r["path"]))) for r in rows if r.get("target"))
         for row in rows:
             if job["state"] != "running":
                 return
@@ -623,7 +637,7 @@ class TaskQueue:
             try:
                 if row["folder"] and any(r["state"] == "failed" and path in Path(r["path"]).parents for r in rows):
                     raise ValueError("子项未完成，已暂缓文件夹改名")
-                if targets[str(path.parent / row["target"])] > 1:
+                if targets[str(extras.destination(row, path))] > 1:
                     raise ValueError("批次内有多个同名目标，已跳过")
                 await self.apply(job, row)
             except (OSError, ValueError) as exc:
@@ -640,7 +654,7 @@ class TaskQueue:
         if row["state"] == "writing":
             self.progress.stage = "verify"
             # A restart may have happened after the rename but before checkpoint.
-            dest = path.with_name(row["target"])
+            dest = extras.destination(row, path)
             if not path.exists() and dest.exists() and identity(dest) == row["identity"]:
                 records = self.plugin._load_history()
                 if restore and not any(r["id"] == row["record_id"] for r in records):
@@ -662,7 +676,11 @@ class TaskQueue:
         else:
             token = uuid.uuid4().hex
             cache = self.plugin._cache()
-            cache[token] = dict(row["plan"], created_at=time.time())
+            plan = row.get("plan")
+            if row.get("move_into"):
+                plan = dict(path=str(path), old_name=path.name, new_name=path.name,
+                            identity=row["identity"], extra_dir=row["move_into"])
+            cache[token] = dict(plan, created_at=time.time())
             try:
                 result = await self.plugin.api_rename(Payload(path=str(path), preview_token=token,
                                                             new_name=row["target"], operation_id=job["id"]))
@@ -770,6 +788,8 @@ class TaskQueue:
             title = "115 · " + title
         text = [*names, f'成功 {stats["success"]} · 无需修改 {stats["same"]} · 失败 {stats["failed"]} · 规格例外 {stats["exceptions"]}']
         records = {r["id"]: r for r in self.plugin._load_history()}
+        if stats.get("extras"):
+            text.append(f'含附加内容 {stats["extras"]} 项')
         if stats["exceptions"]:
             exception_names = [records.get(r.get("record_id"), {}).get("new_name") or Path(r.get("path") or "").name
                      for r in job["rows"] if r.get("exception")]
@@ -840,7 +860,7 @@ class TaskQueue:
                     continue
                 seen.add(path)
                 public["items"].append(dict(path=path, original=rec.get("original_name") or Path(path).name,
-                    folder=row["folder"], state=row["state"], error=row.get("error"),
+                    folder=row["folder"], state=row["state"], error=row.get("error"), extra=row.get("extra"),
                     folder_only=row.get("folder_only", False),
                     exception=row.get("exception"), id=rid, operation_id=rec.get("operation_id")))
             if not active:

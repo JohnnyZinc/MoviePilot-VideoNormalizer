@@ -226,6 +226,7 @@ function itemStatusKey(item) {
   return (item && item.status) || 'error'
 }
 function itemStatusText(item) {
+  if (item?.extra) return '附加内容 · ' + item.extra
   if (item && item._renamed) return '已改名'
   if (item && item.needs_review && canRenameNow(item)) return '需确认差异'
   if (item && item.status === 'collection') return canRenameNow(item) ? '可改名' : '合集目录'
@@ -1461,7 +1462,8 @@ const cloudSummary = computed(() => {
   const items = mediaItems.value
   const cached = items.filter(item => item.cloud_status === '缓存').length
   const total = items.filter(measured).length
-  return '实测 ' + (total - cached) + ' · 缓存 ' + cached + ' · 名称推断 ' + (items.length - total) + ' · 只读'
+  const extras = items.filter(item => item.extra).length
+  return '实测 ' + (total - cached) + ' · 缓存 ' + cached + ' · 名称推断 ' + (items.length - total - extras) + (extras ? ' · 附加内容 ' + extras : '') + ' · 只读'
 })
 function previewCloud(paths, records = null) {
   const store = records?.[0]?.storage || storage.value
@@ -1491,7 +1493,7 @@ function previewCloud(paths, records = null) {
       if (!item) {
         try {
           item = await client.value.post('cloud_preview', cloudInput(path))
-          if (useProbe) item.warnings.unshift('探测不可用，仅按名称推断。请检查 MP 存储权限和目录信息。')
+          if (useProbe && !item.extra) item.warnings.unshift('探测不可用，仅按名称推断。请检查 MP 存储权限和目录信息。')
         } catch (e) {
           if (!items.length) throw e
           if (version === requestVersion) previewError.value = '请求中断，仅显示已完成的预览。'
@@ -1597,7 +1599,7 @@ onBeforeUnmount(() => {
         <h3>在 115 网盘执行后台命名？</h3>
         <strong>{{ cloudRequest.items.length === 1 ? cloudRequest.items[0].path : '已选 ' + cloudRequest.items.length + ' 项' }}</strong>
         <p v-if="cloudRequest.items.some(r => r.folder)">将递归处理所选目录中的视频，并命名分季目录和所选目录。</p>
-        <p>已在队列中的项目会自动跳过。其余项目实测并确认作品后改名，遇到同名目标会跳过，可在任务记录里恢复原名。</p>
+        <p>已在队列中的项目会自动跳过。电影附加视频按插件设置归类或保留原位，样片跳过。同名目标不会覆盖，任务记录可恢复原名和位置。</p>
         <div><button class="vn-btn" @click="cloudConfirm.close()">取消</button>
           <button class="vn-btn vn-btn-primary" :disabled="submitting" @click="cloudConfirm.close(); sendDirect('cloud_task', cloudRequest)">加入队列</button></div>
       </template>
@@ -2087,7 +2089,7 @@ onBeforeUnmount(() => {
                     <span v-if="item._renameError || item.error || item.needs_review" class="vn-issue">{{ item._renameError || item.error || item.batch_differences?.[0] || '请核对差异后单独确认' }}</span>
                   </span>
                   <span v-if="item._renamed || itemStatusKey(item) !== 'ready'" class="vn-status-badge" :class="'vn-st-' + itemStatusKey(item)">{{ itemStatusText(item) }}</span>
-                  <span v-if="cloudPreview" class="vn-status-badge">{{ measured(item) ? item.cloud_status : '名称推断' }}</span>
+                  <span v-if="cloudPreview && !item.extra" class="vn-status-badge">{{ measured(item) ? item.cloud_status : '名称推断' }}</span>
                   <span class="vn-open-hint">{{ isDetailOpen(item) ? '收起' : inspecting ? '详情' : isIssue(item) ? '处理' : '编辑' }}</span>
 
                 </summary>
