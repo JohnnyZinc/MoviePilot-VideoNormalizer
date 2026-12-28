@@ -25,7 +25,7 @@ provenance::
     同样兼容 webSource/resourceType/releaseGroup 等别名。
 
 file_ext::
-    带点的扩展名，如 ``.strm`` / ``.mkv``；不经过 clean，原样拼在末尾。
+    带点的扩展名，如 ``.strm`` / ``.mkv``；不经过 clean，统一小写后拼在末尾。
 
 返回结构
 --------
@@ -464,7 +464,7 @@ def _normalise_ext(file_ext: Any) -> str:
         return ""
     if not ext.startswith("."):
         ext = "." + ext
-    return ext
+    return ext.lower()
 
 
 # ---------------------------------------------------------------------------

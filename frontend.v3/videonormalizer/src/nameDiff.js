@@ -1,5 +1,7 @@
 const episode = /\b(S\d+)E\d+\b/i
 const pattern = name => name.replace(episode, '{季集}')
+const filenamePattern = name => pattern(name).replace(/\.[^.]+$/, ext => ext.toLowerCase())
+const fieldPattern = part => part.key === 'file_ext' ? part.text.toLowerCase() : pattern(part.text)
 
 // Keep dotted titles, channel layouts and release groups intact. Never render
 // reconstructed text if the user has edited the generated name.
@@ -19,11 +21,17 @@ function tokens(name) {
   return name.match(/WEB-DL|\d+\.\d+(?:fps)?(?=[.-]|$)|[^.-]+|[.-]/gi).map(text => ({ text, prefix: '' }))
 }
 
+function tokenPatterns(parts) {
+  const keys = parts.map(p => pattern(p.text))
+  if (keys.at(-2) === '.') keys[keys.length - 1] = keys.at(-1).toLowerCase()
+  return keys
+}
+
 function tokenDiff(sample, name) {
   const original = tokens(sample)
-  const a = original.map(p => pattern(p.text))
+  const a = tokenPatterns(original)
   const parts = tokens(name)
-  const b = parts.map(p => pattern(p.text))
+  const b = tokenPatterns(parts)
   const lengths = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1))
   for (let i = a.length - 1; i >= 0; i--)
     for (let j = b.length - 1; j >= 0; j--)
@@ -64,7 +72,7 @@ function compareSeason(items, nameOf) {
   for (const item of items) {
     const name = nameOf(item)
     if (!name || (!episode.test(name) && !episode.test(item.new_name))) continue
-    const key = pattern(name)
+    const key = filenamePattern(name)
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push({ item, name })
   }
@@ -73,7 +81,7 @@ function compareSeason(items, nameOf) {
   if (!common || (groups.size === 1 && common.length < 2)) return { sample: null, exceptions }
   const { item, name } = common[0]
   const fields = fieldsFor(item, name)
-  const values = new Map(fields?.map(p => [p.key, pattern(p.text)]))
+  const values = new Map(fields?.map(p => [p.key, fieldPattern(p)]))
   for (const group of groups.values()) {
     if (group === common) continue
     for (const row of group) {
@@ -83,7 +91,7 @@ function compareSeason(items, nameOf) {
         continue
       }
       for (const p of parts) {
-        p.changed = values.get(p.key) !== pattern(p.text)
+        p.changed = values.get(p.key) !== fieldPattern(p)
         p.expected = fields.find(f => f.key === p.key)?.text
       }
       const missing = fields.filter(f => !parts.some(p => p.key === f.key)).map(f => f.text)

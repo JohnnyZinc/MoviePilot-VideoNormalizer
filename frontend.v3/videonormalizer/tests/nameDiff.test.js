@@ -13,6 +13,22 @@ function episode(n, bit = '10bit', hdr = 'HDR') {
   return { fields, new_name }
 }
 
+test('extension case is ignored in preview and history without hiding real differences', () => {
+  const rows = [episode(1), episode(2), episode(3, '8bit')]
+  for (const row of rows.slice(1)) {
+    row.fields.at(-1).value = '.MP4'
+    row.new_name = row.new_name.replace('.mp4', '.MP4')
+  }
+  const job = { items: rows.map(row => ({ path: '/show/' + row.new_name })) }
+  compareRecords(job)
+  const { exceptions } = compareEpisodes(rows, nameOf)
+  for (const diffs of [rows.map(row => exceptions.get(row)), job.items.map(r => r.diff)]) {
+    assert.ok(!diffs[0] && !diffs[1])
+    assert.deepEqual(diffs[2].parts.filter(p => p.changed).map(p => p.text), ['8bit'])
+    assert.equal(render(diffs[2].parts), rows[2].new_name)
+  }
+})
+
 test('batch comparison counts rows, not differences, across pages', () => {
   const rows = Array.from({ length: 120 }, (_, i) => episode(i + 1))
   rows[107] = episode(108, '8bit', '')

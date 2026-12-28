@@ -598,6 +598,14 @@ def test_season_scope_and_failed_root_notice(tmp_path):
     assert lines == ["原文件夹：before", "现文件夹：before（未改名）"]
 
 
+def test_extension_case_is_not_a_spec_exception():
+    rows = [dict(path=f"/show/{i}.{ext}", folder=False,
+                 target=f"Office.S01E0{i}.1080p.{ext}")
+            for i, ext in enumerate(("mp4", "MP4"), 1)]
+    plugin.task_mod.mark_exceptions(rows)
+    assert not any(row["exception"] for row in rows)
+
+
 def test_exception_baseline_per_season_in_shared_directory():
     rows = [
         dict(path=f"/show/{season}-{i}.mkv", folder=False,

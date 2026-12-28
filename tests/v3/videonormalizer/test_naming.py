@@ -618,7 +618,8 @@ def test_movie_ignores_season_episode_parsed_from_filename():
         "audio_count": 1,
     }
     prov = {"resource_type": "WEB-DL", "release_group": "QHstudIo"}
-    preview = naming.build_preview(media, probe, prov, "x.mp4", file_ext=".mp4")
+    preview = naming.build_preview(media, probe, prov, "x.MP4", file_ext=".MP4")
+    assert next(f["value"] for f in preview["fields"] if f["key"] == "file_ext") == ".mp4"
     assert ".S01E01." not in preview["filename"]
     assert preview["filename"] == "瘦身十律.10.Things.You.Need.to.Know.About.Losing.Weight.2009.1080p.WEB-DL.H264.8bit.25fps.AAC.2.0-QHstudIo.mp4"
     episode_field = next(field for field in preview["fields"] if field["key"] == "episode")

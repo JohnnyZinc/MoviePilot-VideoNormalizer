@@ -279,7 +279,8 @@ def mark_exceptions(rows):
             continue
         pattern = re.sub(r"\bS\d+E\d+\b", "{}", name, count=1, flags=re.I)
         key = (Path(row["path"]).parent, match.group(1).upper())
-        groups.setdefault(key, []).append((row, pattern))
+        stem, ext = os.path.splitext(pattern)
+        groups.setdefault(key, []).append((row, (stem, ext.lower())))
     for group in groups.values():
         common = Counter(pattern for _, pattern in group).most_common(1)[0][0]
         for row, pattern in group:

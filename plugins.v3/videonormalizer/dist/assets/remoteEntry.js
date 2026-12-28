@@ -43,7 +43,7 @@ var virtual_mf_exposes___mfe_internal__VideoNormalizer__assets_remoteEntry_js_de
 	"./Page": async () => {
 		await injectCssAssets("./Page");
 		await Promise.all([]);
-		const importModule = await loadExposedModule("./Page", () => __vitePreload(() => import("./Page-CRBIRYIT.js"), __vite__mapDeps([0,1])));
+		const importModule = await loadExposedModule("./Page", () => __vitePreload(() => import("./Page-B9hpGB-l.js"), __vite__mapDeps([0,1])));
 		const dependencyPending = importModule && importModule.__mf_remote_dependency_pending;
 		if (dependencyPending && typeof dependencyPending.then === "function") await dependencyPending;
 		const exportModule = {};
@@ -71,7 +71,7 @@ var virtual_mf_exposes___mfe_internal__VideoNormalizer__assets_remoteEntry_js_de
 	"./AppPage": async () => {
 		await injectCssAssets("./AppPage");
 		await Promise.all([]);
-		const importModule = await loadExposedModule("./AppPage", () => __vitePreload(() => import("./AppPage-Dp5GyBCw.js"), __vite__mapDeps([0,3])));
+		const importModule = await loadExposedModule("./AppPage", () => __vitePreload(() => import("./AppPage-xb8wwsjB.js"), __vite__mapDeps([0,3])));
 		const dependencyPending = importModule && importModule.__mf_remote_dependency_pending;
 		if (dependencyPending && typeof dependencyPending.then === "function") await dependencyPending;
 		const exportModule = {};
