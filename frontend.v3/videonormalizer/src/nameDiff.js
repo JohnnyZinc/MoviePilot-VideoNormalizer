@@ -1,5 +1,5 @@
-const episode = /\b(S\d+)E\d+\b/i
-const pattern = name => name.replace(episode, '{季集}')
+const episode = /\b(S\d+)E\d+(?:-E\d+)?\b/i
+const pattern = name => name.replace(episode, '{瀛ｉ泦}')
 const filenamePattern = name => pattern(name).replace(/\.[^.]+$/, ext => ext.toLowerCase())
 const fieldPattern = part => part.key === 'file_ext' ? part.text.toLowerCase() : pattern(part.text)
 
@@ -17,8 +17,9 @@ function fieldsFor(item, name) {
 
 // Manual names may have no field metadata. Align unchanged tokens on either
 // side of insertions/deletions instead of marking the whole suffix.
+const tokenMatcher = new RegExp(episode.source + String.raw`|WEB-DL|\d+\.\d+(?:fps)?(?=[.-]|$)|[^.-]+|[.-]`, 'gi')
 function tokens(name) {
-  return name.match(/WEB-DL|\d+\.\d+(?:fps)?(?=[.-]|$)|[^.-]+|[.-]/gi).map(text => ({ text, prefix: '' }))
+  return name.match(tokenMatcher).map(text => ({ text, prefix: '' }))
 }
 
 function tokenPatterns(parts) {

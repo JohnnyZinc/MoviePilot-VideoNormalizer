@@ -270,17 +270,27 @@ def counts(job):
                 exceptions=sum(bool(row.get("exception")) for row in job["rows"]))
 
 
+_EPISODE = re.compile(r"\b(S\d+)E\d+(?:-E\d+)?\b", re.I | re.ASCII)
+
+
+def episode_spec(name):
+    match = _EPISODE.search(name)
+    if not match:
+        return None
+    pattern = name[:match.start()] + "{}" + name[match.end():]
+    stem, ext = os.path.splitext(pattern)
+    return match[1].upper(), (stem, ext.lower())
+
+
 def mark_exceptions(rows):
     groups = {}
     for row in rows:
         name = row.get("target", "")
-        match = re.search(r"\b(S\d+)E\d+\b", name, re.I)
-        if row["folder"] or row.get("extra") or not match:
+        if row["folder"] or row.get("extra") or not (spec := episode_spec(name)):
             continue
-        pattern = re.sub(r"\bS\d+E\d+\b", "{}", name, count=1, flags=re.I)
-        key = (Path(row["path"]).parent, match.group(1).upper())
-        stem, ext = os.path.splitext(pattern)
-        groups.setdefault(key, []).append((row, (stem, ext.lower())))
+        season, pattern = spec
+        key = (Path(row["path"]).parent, season)
+        groups.setdefault(key, []).append((row, pattern))
     for group in groups.values():
         common = Counter(pattern for _, pattern in group).most_common(1)[0][0]
         for row, pattern in group:
@@ -859,7 +869,7 @@ class TaskQueue:
             exception_names = [records.get(r.get("record_id"), {}).get("new_name") or Path(r.get("path") or "").name
                      for r in job["rows"] if r.get("exception")]
             text.append("规格例外：" + "、".join(
-                m.group() if (m := re.search(r"\bS\d+E\d+\b", name, re.I)) else name for name in exception_names[:8]))
+                m.group() if (m := _EPISODE.search(name)) else name for name in exception_names[:8]))
         for row in errors[:4]:
             record = records.get(row.get("record_id"), {})
             name = Path(row.get("path") or record.get("new_path") or "文件").name

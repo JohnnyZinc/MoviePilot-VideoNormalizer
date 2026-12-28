@@ -4,7 +4,11 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v2.0.0-beta.19 操作指南
+## v2.0.0-beta.20 操作指南
+
+### 多集文件
+
+同季合并集保留 S05E01-E02 这样的命名。规格对比会忽略完整集号范围，位深、音轨等差异仍会提示。
 
 ### 扩展名
 
@@ -253,5 +257,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 后端单元测试与任务回归测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=2.0.0-beta.19）
+package.v3.json               # V3 插件市场索引（version=2.0.0-beta.20）
 ```

@@ -187,8 +187,8 @@ function cloudRecords(items) {
 	};
 }
 // src/nameDiff.js
-var episode = /\b(S\d+)E\d+\b/i;
-var pattern = (name) => name.replace(episode, "{季集}");
+var episode = /\b(S\d+)E\d+(?:-E\d+)?\b/i;
+var pattern = (name) => name.replace(episode, "{瀛ｉ泦}");
 var filenamePattern = (name) => pattern(name).replace(/\.[^.]+$/, (ext) => ext.toLowerCase());
 var fieldPattern = (part) => part.key === "file_ext" ? part.text.toLowerCase() : pattern(part.text);
 function fieldsFor(item, name) {
@@ -205,8 +205,9 @@ function fieldsFor(item, name) {
 	}
 	return parts.map((p) => p.prefix + p.text).join("") === name ? parts : null;
 }
+var tokenMatcher = new RegExp(episode.source + String.raw`|WEB-DL|\d+\.\d+(?:fps)?(?=[.-]|$)|[^.-]+|[.-]`, "gi");
 function tokens(name) {
-	return name.match(/WEB-DL|\d+\.\d+(?:fps)?(?=[.-]|$)|[^.-]+|[.-]/gi).map((text) => ({
+	return name.match(tokenMatcher).map((text) => ({
 		text,
 		prefix: ""
 	}));

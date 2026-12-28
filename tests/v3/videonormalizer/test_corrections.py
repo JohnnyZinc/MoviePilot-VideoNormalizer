@@ -598,12 +598,25 @@ def test_season_scope_and_failed_root_notice(tmp_path):
     assert lines == ["原文件夹：before", "现文件夹：before（未改名）"]
 
 
+@pytest.mark.parametrize("spec, expected", [("10bit", 0), ("8bit", 1)])
+def test_multi_episode_exceptions(spec, expected):
+    names = [f"Mad.Men.S05E01-E02.{spec}.mkv", "Mad.Men.S05E03.10bit.mkv",
+             "Mad.Men.S05E04.10bit.mkv"]
+    rows = [dict(path=f"/show/{name}", target=name, folder=False, state="ok") for name in names]
+    plugin.task_mod.mark_exceptions(rows)
+    assert [r["exception"] for r in rows] == [bool(expected), False, False]
+    assert plugin.task_history.exception_count(rows) == expected
+    assert [r["target"] for r in rows] == names
+
+
 def test_extension_case_is_not_a_spec_exception():
     rows = [dict(path=f"/show/{i}.{ext}", folder=False,
                  target=f"Office.S01E0{i}.1080p.{ext}")
             for i, ext in enumerate(("mp4", "MP4"), 1)]
     plugin.task_mod.mark_exceptions(rows)
     assert not any(row["exception"] for row in rows)
+    assert plugin.task_history.exception_count([
+        dict(path="/show/" + row["target"], folder=False, state="ok") for row in rows]) == 0
 
 
 def test_exception_baseline_per_season_in_shared_directory():

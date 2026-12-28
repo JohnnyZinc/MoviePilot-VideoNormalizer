@@ -13,6 +13,20 @@ function episode(n, bit = '10bit', hdr = 'HDR') {
   return { fields, new_name }
 }
 
+test('multi-episode ranges stay intact and only actual spec changes are highlighted', () => {
+  const rows = [episode('03'), episode('04'), episode('01-E02')]
+  assert.equal(compareEpisodes(rows, nameOf).exceptions.size, 0)
+  rows[2] = episode('01-E02', '8bit')
+  const job = { items: rows.map(row => ({ path: '/show/' + row.new_name })) }
+  compareRecords(job)
+  assert.equal(job.exceptions, 1)
+  for (const diff of [compareEpisodes(rows, nameOf).exceptions.get(rows[2]), job.items[2].diff]) {
+    assert.equal(render(diff.parts), rows[2].new_name)
+    assert.deepEqual(diff.parts.filter(p => p.changed).map(p => p.text), ['8bit'])
+    assert.deepEqual(diff.missing, [])
+  }
+})
+
 test('extension case is ignored in preview and history without hiding real differences', () => {
   const rows = [episode(1), episode(2), episode(3, '8bit')]
   for (const row of rows.slice(1)) {

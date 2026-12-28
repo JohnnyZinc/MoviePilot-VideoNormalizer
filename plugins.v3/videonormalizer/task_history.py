@@ -1,14 +1,11 @@
 """Read-only task views. The SQLite search index is disposable, never a second history."""
-import re
 import sqlite3
 import time
 import uuid
 from collections import Counter
 from threading import Lock
 
-from .tasks import ACTIVE
-
-_EPISODE = re.compile(r"\b(S\d+)E\d+\b", re.I | re.ASCII)
+from .tasks import ACTIVE, episode_spec
 
 
 def exception_count(items):
@@ -18,10 +15,9 @@ def exception_count(items):
         if item["folder"] or item["state"] == "failed":
             continue
         directory, _, name = item["path"].rpartition("/")
-        episode = _EPISODE.search(name)
-        if episode:
-            group = groups.setdefault((directory, episode[1].upper()), Counter())
-            group[_EPISODE.sub("{季集}", name, count=1)] += 1
+        if spec := episode_spec(name):
+            season, pattern = spec
+            groups.setdefault((directory, season), Counter())[pattern] += 1
     return sum(sum(counts.values()) - max(counts.values()) for counts in groups.values())
 
 
