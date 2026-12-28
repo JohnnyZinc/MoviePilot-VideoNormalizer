@@ -454,10 +454,11 @@ async def scan(queue, job):
                 siblings[str(path)] = old.get("media") if valid else None
             entries[root]["siblings"] = siblings
     else:
-        seasons = tasks.season_folders(roots, files, remote=True)
-        for path in seasons:
-            entries[path]["inferred"] = True
-        rows = [entries[p] for p in files + seasons + roots]
+        seasons = set(tasks.season_folders(roots, files, remote=True))
+        inferred = sorted(seasons | tasks.movie_folders(roots, files), key=str)
+        for path in inferred:
+            entries[path].update(inferred=True, movie_candidate=path not in seasons)
+        rows = [entries[p] for p in files + inferred + roots]
     extras.mark(rows, job.get("extras_mode", "preserve"), files)
     order(rows)
     job.update(rows=rows, scan=False)
@@ -468,7 +469,7 @@ async def prepare(queue, job, row, index):
     path = P(row["path"])
     if row["folder"]:
         children = tasks.folder_children(job["rows"], path, row.pop("siblings", {}))
-        if not children or (row.get("inferred") and not tasks.single_season(children)):
+        if not children or (row.get("inferred") and not (tasks.single_season(children) or tasks.single_movie(path, children))):
             row.update(state="same", target=path.name)
             return
         computed = naming.build_folder_name_for_items(children, fallback_media=children[0]["recognized"])
@@ -650,7 +651,7 @@ async def execute(queue, job):
             return
     rows = job["rows"]
     if job["mode"] == "direct":
-        for index, row in extras.numbered(rows):
+        for index, row in tasks.prepare_order(queue, job):
             if job["state"] != "running":
                 return
             if job.get("cancel") or row["state"] != "pending" or "target" in row:
@@ -663,6 +664,8 @@ async def execute(queue, job):
                 row.update(state="failed", error=str(exc) or "无法确认视频规格")
             queue.progress.sample(row)
             queue.save(job, row)
+        if job["state"] != "running":
+            return
         extras.validate_moves(rows, P)
         if any(r.get("extra") for r in rows):
             queue.save(job)

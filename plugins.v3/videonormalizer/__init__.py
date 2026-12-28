@@ -783,7 +783,7 @@ class VideoNormalizer(_PluginBase):
         "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/"
         "refs/heads/main/icons/ffmpeg.png"
     )
-    plugin_version = "2.0.0-beta.17"
+    plugin_version = "2.0.0-beta.18"
     plugin_author = "johnn"
     author_url = "https://github.com/johnn"
     plugin_config_prefix = "videonormalizer_"
@@ -1422,7 +1422,8 @@ class VideoNormalizer(_PluginBase):
             all_items = [slot for slot in slots if isinstance(slot, dict)]
             folder_items: List[Dict[str, Any]] = []
             targets = [Path(p) for p in job.get("_folder_targets") or []]
-            inferred = task_mod.season_folders(targets, files) if job.get("_include_seasons") else []
+            inferred = (list(task_mod.inferred_previews(targets, files, all_items, movies=not job["_exact"]))
+                        if job.get("_include_seasons") else [])
             known = self._queue().local_media() if job["_exact"] and targets else None
             for raw_folder in targets + inferred:
                 try:
@@ -1433,8 +1434,6 @@ class VideoNormalizer(_PluginBase):
                         for it in all_items
                         if _as_text(it.get("path")).startswith(prefix)
                     ]
-                    if folder_path in inferred and not task_mod.single_season(child_items):
-                        continue
                     folder_items.append(
                         await self._preview_folder(folder_path, children=child_items, known=known)
                     )
@@ -1540,10 +1539,9 @@ class VideoNormalizer(_PluginBase):
                     children=job.get("items") or [],
                 )
             ]
-            for season in task_mod.season_folders([directory], files):
-                children = [it for it in job["items"] if season in Path(it["path"]).parents]
-                if task_mod.single_season(children):
-                    job["folders"].append(await self._preview_folder(season, children=children))
+            for sub in task_mod.inferred_previews([directory], files, job["items"]):
+                children = [it for it in job["items"] if sub in Path(it["path"]).parents]
+                job["folders"].append(await self._preview_folder(sub, children=children))
             job["_base_items"] = copy.deepcopy(job.get("items") or [])
             job["batch_analysis"] = batch_mod.analyze_batch(job["_base_items"])
             job["state"] = "done"
@@ -1974,7 +1972,7 @@ class VideoNormalizer(_PluginBase):
             computed = naming_mod.build_folder_name_for_items(
                 children, fallback_media=rec
             )
-            if task_mod.multiple_works(children):
+            if task_mod.multiple_works(children) or task_mod.movie_container(folder, children):
                 computed["collection"] = True
             if usable_children:
                 primary_type = _as_text(computed.get("media_type"))

@@ -88,6 +88,68 @@ def season_folders(roots, files, remote=False):
     return sorted(result, key=str)
 
 
+def movie_folders(roots, files):
+    """Consider only direct children with a loose main feature under a selected root."""
+    roots = set(roots)
+    return {p.parent for p in files if p.parent.parent in roots and p.parent not in roots
+            and not extras.classify(p) and not _EXTRAS.match(p.parent.name)
+            and p.parent.name.casefold() not in {"bdmv", "video_ts", "stream", "certificate"}}
+
+
+def single_movie(folder, children):
+    return (bool(children) and not multiple_works(children)
+            and all((c.get("recognized") or {}).get("type") == "电影"
+                    and type(folder)(c["path"]).parent == folder and c.get("new_name")
+                    for c in children))
+
+
+def movie_container(folder, children):
+    # A wrapper stays intact even if it currently contains only one film.
+    return bool(children) and all((c.get("recognized") or {}).get("type") == "电影"
+                                  and type(folder)(c["path"]).parent != folder for c in children)
+
+
+def inferred_previews(roots, files, items, *, movies=True):
+    seasons = set(season_folders(roots, files))
+    candidates = movie_folders(roots, files) if movies else set()
+    for folder in sorted(seasons | candidates, key=str):
+        children = [it for it in items if not it.get("extra") and folder in Path(it["path"]).parents]
+        if single_movie(folder, children) or (folder in seasons and single_season(children)):
+            yield folder
+
+
+def prepare_order(queue, job):
+    """Freeze directory identities at scan time, then admit only proven movie folders."""
+    rows = job["rows"]
+    for index, row in extras.numbered(rows):
+        if row["folder"]:
+            break
+        yield index, row
+    if not any(r.get("movie_candidate") for r in rows):
+        yield from ((i, r) for i, r in enumerate(rows) if r["folder"])
+        return
+    if job["state"] != "running" or job.get("cancel"):
+        return
+    path_type = PurePosixPath if job.get("storage") else Path
+    candidates = {path_type(r["path"]): [] for r in rows if r.get("movie_candidate")}
+    for file in rows:
+        if not file["folder"] and not file.get("extra"):
+            for parent in path_type(file["path"]).parents:
+                if parent in candidates:
+                    candidates[parent].append(file.get("child") or {})
+    kept = []
+    for row in rows:
+        if row.pop("movie_candidate", False):
+            folder = path_type(row["path"])
+            if not single_movie(folder, candidates[folder]):
+                continue
+        row["pos"] = len(kept)
+        kept.append(row)
+    rows[:] = kept
+    queue.save(job)
+    yield from ((i, r) for i, r in enumerate(rows) if r["folder"])
+
+
 def single_season(items):
     series = set()
     for item in items:
@@ -127,7 +189,7 @@ def folder_children(rows, folder, siblings):
         return []
     if not children:
         raise ValueError("缺少可用的子文件，已保留目录")
-    return [] if multiple_works(children) else children
+    return [] if multiple_works(children) or movie_container(folder, children) else children
 
 
 def local_siblings(folder, selected, known):
@@ -419,8 +481,10 @@ class TaskQueue:
             roots = [Path(key) for key, row in rows.items() if row["folder"]]
             files = [Path(key) for key, row in rows.items() if not row["folder"]]
             if not body.get("exact") or body.get("include_seasons"):
-                for season in season_folders(roots, files):
-                    add(season, inferred=True)
+                seasons = set(season_folders(roots, files))
+                movies = movie_folders(roots, files) if not body.get("exact") else set()
+                for folder in sorted(seasons | movies, key=str):
+                    add(folder, inferred=True, movie_candidate=folder not in seasons)
         elif mode == "restore":
             for spec in body.get("records") or []:
                 old = history.get(spec["id"])
@@ -570,7 +634,7 @@ class TaskQueue:
                 selected = {Path(r["path"]) for r in job["rows"] if not r["folder"]}
                 siblings = await asyncio.to_thread(local_siblings, path, selected, known)
             children = folder_children(job["rows"], path, siblings)
-            if not children or (row.get("inferred") and not single_season(children)):
+            if not children or (row.get("inferred") and not (single_season(children) or single_movie(path, children))):
                 row.update(state="same", target=path.name)
                 return
             item = await self.plugin._preview_folder(path, children=children)
@@ -594,7 +658,7 @@ class TaskQueue:
         rows = job["rows"]
         if job["mode"] == "direct":
             known = None
-            for index, row in extras.numbered(rows):
+            for index, row in prepare_order(self, job):
                 if job["state"] != "running":
                     return
                 if job.get("cancel") or row["state"] != "pending" or "plan" in row or row.get("extra"):
@@ -761,7 +825,7 @@ class TaskQueue:
                 row["media"] = {k: rec.get(k) for k in ("type", "title", "tmdb_id", "media_id", "season")}
                 if not job.get("storage"):
                     row["stamp"] = row["identity"]
-            for key in ("child", "plan", "target", "operation", "identity", "pos", "initial", "probe_status"):
+            for key in ("movie_candidate", "child", "plan", "target", "operation", "identity", "pos", "initial", "probe_status"):
                 row.pop(key, None)
             if row.get("record_id") or row["state"] == "cancelled":
                 row.pop("path", None)
