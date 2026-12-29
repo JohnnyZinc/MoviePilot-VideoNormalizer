@@ -208,9 +208,8 @@ def pick_titles(media: Any) -> dict[str, Any]:
     规则：
     - ``lang = (original_language or '').lower()``
     - ``zh_original = lang.startswith('zh') or lang == 'cn'``
-    - 中文原语种：主标题 = ``original_title``（空则 ``title``）；
-      第二标题 = ``en_title``。
-    - 非中文原语种：主标题 = ``title``；第二标题 = ``original_title``。
+    - 中文作品优先用原名作为主标题，其他作品优先用本地化标题。
+    - 第二标题统一使用英文名，英语作品缺少英文名时使用原名。
     - 第二标题为空，或与主标题相同（清洗后不区分大小写），则 ``second`` 为 ``""``。
 
     返回 dict 的稳定键：
@@ -240,12 +239,16 @@ def pick_titles(media: Any) -> dict[str, Any]:
         main = original_title or en_title or ""
         main_field = "original_title" if original_title else ("en_title" if en_title else "")
 
-    second_raw = en_title if zh_original else original_title
-    second = "" if (not second_raw or _same_title(second_raw, main)) else second_raw
-
-    if second:
-        second_field = "en_title" if zh_original else "original_title"
-    else:
+    second_raw = en_title
+    second_field = "en_title"
+    if not second_raw and lang.split("-")[0] == "en":
+        second_raw = original_title
+        second_field = "original_title"
+    # MP 有时将原名回填到英文名字段，避免再次拼入中日韩文字。
+    second = second_raw
+    if re.search(r"[ぁ-ヿ㐀-鿿가-힣]", second) or _same_title(second, main):
+        second = ""
+    if not second:
         second_field = ""
 
     return {
@@ -488,6 +491,11 @@ def _complete_fields(fields: list[dict[str, str]]) -> list[dict[str, str]]:
     return completed
 
 
+def _second_segment(title: str) -> str:
+    # MP 会将 12.12.The.Day 等开头的数字误读为剧集号。
+    return re.sub(r"^(\d{2})\.(?=\d{2}(?:\.|$))", r"\1·", clean_segment(title))
+
+
 def _compose(
     media: Any,
     probe: Any,
@@ -507,7 +515,7 @@ def _compose(
 
     titles = pick_titles(media)
     main = clean_segment(titles["main"])
-    second = clean_segment(titles["second"])
+    second = _second_segment(titles["second"])
     if main:
         push("main_title", "主标题", main, SOURCE_TMDB)
     else:
@@ -641,7 +649,7 @@ def build_folder_name(media: Any) -> str:
     if not main:
         return ""
     segments = [main]
-    second = clean_segment(titles["second"])
+    second = _second_segment(titles["second"])
     if second and second.casefold() != main.casefold():
         segments.append(second)
     year = clean_segment(_first(media, "year", "release_year", "releaseYear"))

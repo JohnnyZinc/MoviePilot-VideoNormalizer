@@ -72,7 +72,21 @@ def test_pick_titles_chinese_original_uses_original_title_plus_en_title():
     assert result["second_source_field"] == "en_title"
 
 
-def test_pick_titles_non_chinese_original_uses_title_plus_original_title():
+@pytest.mark.parametrize("title, original, lang, english, expected", [
+    ("棋魂", "ヒカルの碁", "ja", "Hikaru no Go", "棋魂.Hikaru.no.Go"),
+    ("首尔之春", "서울의 봄", "ko", "12.12: The Day", "首尔之春.12·12.The.Day"),
+    ("首尔之春", "서울의 봄", "ko", "서울의 봄", "首尔之春"),
+    ("棋魂", "ヒカルの碁", "ja", "", "棋魂"),
+    ("出租车司机", "택시운전사", "ko", "A Taxi Driver", "出租车司机.A.Taxi.Driver"),
+    ("盗梦空间", "Inception", "en", "", "盗梦空间.Inception"),
+])
+def test_english_second_title_in_files_and_folders(title, original, lang, english, expected):
+    media = dict(title=title, original_title=original, original_language=lang, en_title=english, year=2023)
+    assert naming.build_folder_name(media) == expected + ".2023"
+    assert naming.build_filename(media, file_ext=".mkv").startswith(expected + ".2023")
+
+
+def test_pick_titles_non_chinese_original_uses_title_plus_english_title():
     media = {
         "title": "盗梦空间",
         "original_title": "Inception",
@@ -84,7 +98,7 @@ def test_pick_titles_non_chinese_original_uses_title_plus_original_title():
     assert result["second"] == "Inception"
     assert result["zh_original"] is False
     assert result["main_source_field"] == "title"
-    assert result["second_source_field"] == "original_title"
+    assert result["second_source_field"] == "en_title"
 
 
 def test_pick_titles_chinese_original_with_empty_en_title():
@@ -119,7 +133,7 @@ def test_pick_titles_skips_second_when_same_as_main():
         "en_title": "Cars",
         "original_language": "en",
     }
-    # 非中文：main=Cars, 第二标题=original_title=cars，大小写不同但清洗后相同 -> 跳过
+    # 主标题与英文名相同，跳过重复的第二标题。
     assert naming.pick_titles(media2)["second"] == ""
 
 

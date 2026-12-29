@@ -4,7 +4,11 @@ MoviePilot V3 的独立第三方插件：在 MoviePilot 面板里选择文件或
 
 GitHub 仓库：https://github.com/JohnnyZinc/MoviePilot-VideoNormalizer
 
-## v2.0.0-beta.20 操作指南
+## v2.0.0-beta.21 操作指南
+
+### 第二标题
+
+自动命名时，文件和目录的第二标题优先使用英文名，例如 `棋魂.Hikaru.no.Go.2001`。英语作品缺少英文名时使用原名。英文名为空、含中日韩文字或与主标题相同时省略第二标题。像《首尔之春》的 `12·12.The.Day` 会用中点分隔开头的两组两位数字，避免 MoviePilot 误识别为剧集。
 
 ### 多集文件
 
@@ -257,5 +261,5 @@ plugins.v3/videonormalizer/   # 插件后端：__init__.py + naming.py/probe.py/
 frontend.v3/videonormalizer/  # Vue 联邦前端源码（Page/Config/AppPage/VideoNormalizerPanel）
 tests/v3/videonormalizer/     # 后端单元测试与任务回归测试
 docs/                         # SPEC、API_CONTRACT、调研、TEST_REPORT、screenshots/
-package.v3.json               # V3 插件市场索引（version=2.0.0-beta.20）
+package.v3.json               # V3 插件市场索引（version=2.0.0-beta.21）
 ```

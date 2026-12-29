@@ -138,13 +138,14 @@ MoviePilot V3（本机 v3.3.8）的独立第三方插件 **VideoNormalizer**（�
 
 **不能从媒体流可靠反推的字段只能来自原始文件名，没有就省略，不要猜。**
 
-## 标题规则（沿用此前已确认的 MP 模板逻辑）
+## 标题规则
 
 - `lang = (__mediainfo__.original_language or '').lower()`
 - `zh_original = lang.startswith('zh') or lang == 'cn'`
 - 主标题 = 原语种是中文时用 `original_title`（为空则 `title`）；否则用 `title`。
-- 第二标题 = 原语种是中文时用 `en_title`；否则用 `original_title`。
-- 第二标题为空，或与主标题相同 → 不输出。
+- 第二标题统一取 `en_title`。英语作品缺少英文名时取 `original_title`。
+- 第二标题为空、含中日韩文字或与主标题相同时省略。
+- 第二标题清洗后如以两组两位数字开头，用中点隔开这两组数字，例如 `12·12.The.Day`，避免 MP 误判为剧集。
 - `clean(s)`：把 `：:！!？?，,、；;。.·•…—–（）()【】[]{}「」『』“”‘’"《》〈〉` 换成空格，
   再 `split()` 后 `join('.')`；`-`、撇号保留（如 `Spider-Man`）。
 - `videoCodec` 内部重复 token 去重（`x265 10bit 10bit` → `x265.10bit`）。
